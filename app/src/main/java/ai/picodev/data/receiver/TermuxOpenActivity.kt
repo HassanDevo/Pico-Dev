@@ -1,9 +1,9 @@
 package ai.picodev.data.receiver
 
-import android.app.Activity
+import ai.picodev.SafeActivity
 import android.os.Bundle
 
-open class TermuxOpenActivity : Activity() {
+open class TermuxOpenActivity : SafeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

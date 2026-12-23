@@ -33,7 +33,7 @@ object PluginBridge {
 
     private fun call(request: Request): String = http.newCall(request).execute().use { response ->
         val text = response.body?.string().orEmpty()
-        if (!response.isSuccessful) throw IllegalStateException(runCatching { JSONObject(text).optString("error") }.getOrNull()?.ifBlank { null } ?: "IDE bridge HTTP ${response.code}")
+        if (!response.isSuccessful) throw IllegalStateException(runCatching { JSONObject(text).optString("error") }.getOrNull()?.ifBlank { null } ?: ai.picodev.i18n.L.settings.extensions.transport(response.code))
         text
     }
 
@@ -43,7 +43,7 @@ object PluginBridge {
     private fun zipBody(context: Context, uri: Uri) = object : RequestBody() {
         override fun contentType() = zip
         override fun writeTo(sink: BufferedSink) {
-            (context.contentResolver.openInputStream(uri) ?: error("Cannot read ZIP")).use { sink.writeAll(it.source()) }
+            (context.contentResolver.openInputStream(uri) ?: error(ai.picodev.i18n.L.settings.extensions.zipRead)).use { sink.writeAll(it.source()) }
         }
     }
 
@@ -77,8 +77,22 @@ object PluginBridge {
         val body = post("repo/list", JSONObject().put("repo", repo))
         val plugins = body.optJSONArray("plugins") ?: JSONArray()
         RepoListing(body.optString("title"), (0 until plugins.length()).map { i ->
-            plugins.getJSONObject(i).let { RepoPlugin(it.getString("path"), it.optString("id"), it.optString("name"), it.optString("version"), it.optString("description"), it.optString("iconUrl")) }
+            plugins.getJSONObject(i).let { RepoPlugin(it.getString("path"), it.optString("id"), it.optString("name"), it.optString("version"), it.optString("description"), it.optString("iconUrl"),
+                it.optString("owner"), it.optString("upstream"), it.optString("author")) }
         }, body.optBoolean("fromIndex"))
+    }
+
+    /** Who made plugin [path] of [repo], where it comes from and what its manifest asks for (shown before installing). */
+    suspend fun repoDetails(repo: String, path: String): RepoPluginDetails = withContext(Dispatchers.IO) {
+        val d = post("repo/details", JSONObject().put("repo", repo).put("path", path))
+        fun list(key: String) = d.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }
+        RepoPluginDetails(
+            d.optString("id"), d.optString("name"), d.optString("version"), d.optString("description"), d.optString("author"),
+            d.optString("homepage"), d.optString("license"), d.optString("owner"), d.optString("upstream"),
+            list("permissions").orEmpty(), list("hostPermissions").orEmpty(), list("sites").orEmpty(),
+            list("tools").orEmpty(), if (d.isNull("skills")) null else list("skills"), d.optInt("files"), d.optLong("bytes"),
+            d.optString("sourceUrl"), d.optString("issuesUrl"), d.optString("authorUrl")
+        )
     }
 
     suspend fun commit(folder: String) = withContext(Dispatchers.IO) { post("commit", JSONObject().put("folder", folder)); Unit }
@@ -98,7 +112,7 @@ object PluginBridge {
     /** Downloads a plugin as a shareable ZIP into [directory], named like the bridge suggests (folder-version.zip). */
     suspend fun export(id: String, directory: File): File = withContext(Dispatchers.IO) {
         http.newCall(Request.Builder().url(url("export").toHttpQuery("id" to id)).get().build()).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException(runCatching { JSONObject(response.body!!.string()).optString("error") }.getOrNull() ?: "IDE bridge HTTP ${response.code}")
+            if (!response.isSuccessful) throw IllegalStateException(runCatching { JSONObject(response.body!!.string()).optString("error") }.getOrNull() ?: ai.picodev.i18n.L.settings.extensions.transport(response.code))
             val name = Regex("filename=\"([^\"]+)\"").find(response.header("Content-Disposition").orEmpty())?.groupValues?.get(1)
                 ?.replace(Regex("[^A-Za-z0-9._-]"), "_") ?: "$id.zip"
             directory.mkdirs()

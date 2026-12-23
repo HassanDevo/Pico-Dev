@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# PicoDev chroot control. Runs as root (Magisk / KernelSU / APatch su); the app writes it to files/chroot/ and runs
+# Pico Dev chroot control. Runs as root (Magisk / KernelSU / APatch su); the app writes it to files/chroot/ and runs
 #   su -c 'sh <files>/chroot/chrootctl.sh <command> --root <rootfs> [options]'
 # Every argument is a plain path / name / number or base64 (commands, folders), so nothing is re-quoted by a shell.
 #
@@ -245,7 +245,7 @@ sdcard_link() {
     t="$ROOT/sdcard"
     if [ -L "$t" ]; then
         [ "$(readlink "$t")" = "$SDCARD_LINK" ] && return 0
-        echo "$t is a symlink PicoDev did not make: leaving it" >&2
+        echo "$t is a symlink Pico Dev did not make: leaving it" >&2
         return 1
     fi
     if [ -d "$t" ]; then
@@ -258,7 +258,7 @@ sdcard_link() {
 sdcard_bind() {
     t="$ROOT/sdcard"
     if [ -L "$t" ]; then
-        [ "$(readlink "$t")" = "$SDCARD_LINK" ] || { echo "$t is a symlink PicoDev did not make: not mounting /sdcard" >&2; return 0; }
+        [ "$(readlink "$t")" = "$SDCARD_LINK" ] || { echo "$t is a symlink Pico Dev did not make: not mounting /sdcard" >&2; return 0; }
         rm -f "$t"
     fi
     src=$(sdcard_source)
@@ -494,10 +494,30 @@ write_exec_file() {  # $1 = uid, $2 = gid
     ( set -C; : > "$f" ) 2>/dev/null || die "cannot create $f"
     cwd=""
     [ -n "$CWD_B64" ] && cwd=$(b64d "$CWD_B64")
+    # ls's colors, once per user (a marker in .picodev, made like the file above: never through a symlink): see below
+    lsfix=0
+    if [ "$1" != 0 ] && [ -d "$META" ] && [ ! -e "$META/dircolors.$1" ] && [ ! -L "$META/dircolors.$1" ]; then
+        ( set -C; : > "$META/dircolors.$1" ) 2>/dev/null && lsfix=1
+    fi
     {
         echo "rm -f /tmp/$name"
         echo "export TERM=$(sq "$TERM_ARG") COLORTERM=truecolor"
         echo '[ -n "$LANG" ] || export LANG=C.UTF-8'
+        # ls without the colored boxes behind some names (777 and sticky folders, setuid files...): unreadable in most
+        # themes. Once per user a ~/.dircolors of Ubuntu's own colors without them (its .bashrc loads that file); a
+        # user who edits or deletes it keeps that. Then those colors for every shell (zsh, fish) too.
+        if [ "$lsfix" = 1 ]; then
+            cat <<'EOS'
+if [ ! -e "$HOME/.dircolors" ] && command -v dircolors >/dev/null 2>&1; then
+    { echo "# ls colors made by Pico Dev: the defaults without colored boxes behind some names. Edit or delete it freely."
+      dircolors -p | sed -e 's/^OTHER_WRITABLE .*/OTHER_WRITABLE 01;34/' -e 's/^STICKY_OTHER_WRITABLE .*/STICKY_OTHER_WRITABLE 01;34/' \
+          -e 's/^STICKY .*/STICKY 01;34/' -e 's/^SETUID .*/SETUID 01;31/' -e 's/^SETGID .*/SETGID 01;33/' \
+          -e 's/^ORPHAN .*/ORPHAN 01;31/' -e 's/^BLK .*/BLK 01;33/' -e 's/^CHR .*/CHR 01;33/' -e 's/^FIFO .*/FIFO 33/'
+    } > "$HOME/.dircolors" 2>/dev/null
+fi
+EOS
+        fi
+        echo '[ -r "$HOME/.dircolors" ] && command -v dircolors >/dev/null 2>&1 && eval "$(dircolors -b "$HOME/.dircolors")"'
         if [ -n "$cwd" ]; then echo "cd -- $(sq "$cwd") 2>/dev/null || cd"; else echo "cd"; fi
         if [ -n "$RUN_B64" ]; then b64d "$RUN_B64"; echo; else echo 'exec "${SHELL:-/bin/bash}" -l'; fi
     } >> "$f"
@@ -527,7 +547,16 @@ write_resolv() {  # $1 = comma separated servers
     set -- $1
     IFS=$old_ifs
     mkdir -p "$ROOT/etc"
-    for s in "$@"; do [ -n "$s" ] && echo "nameserver $s"; done | write_file "$ROOT/etc/resolv.conf"
+    # replaced in one step (rewritten while programs run when the phone's network changes: a lookup never finds it
+    # missing); a dead server (the last network's) costs 2 s instead of glibc's 5 s
+    tmp="$ROOT/etc/.resolv.conf.picodev.$$"  # own name: start and dns may run at the same time
+    rm -f "$tmp"
+    {
+        for s in "$@"; do [ -n "$s" ] && echo "nameserver $s"; done
+        echo "options timeout:2 attempts:2"
+    } > "$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$ROOT/etc/resolv.conf"
 }
 
 set_tz() {
@@ -677,6 +706,14 @@ cmd_start() {
     echo "started ns=$NS_MODE"
 }
 
+cmd_dns() {  # the phone's network changed: its DNS servers into resolv.conf (a custom DNS stays)
+    read_conf
+    if [ "$DNS_MODE" = custom ]; then echo "dns=custom"; return 0; fi
+    [ -n "$DNS_ARG" ] || die "no --dns given"
+    write_resolv "$DNS_ARG"
+    echo "dns=written"
+}
+
 cmd_exec() {
     read_conf
     start_mounts
@@ -803,7 +840,7 @@ cmd_mounts_all() {
 }
 
 # stdout = an uncompressed tar of the rootfs (the app compresses it). --clean: a shareable image without the homes,
-# logins, history, logs, apt lists and PicoDev's own files. Messages go to stderr only: stdout is the archive.
+# logins, history, logs, apt lists and Pico Dev's own files. Messages go to stderr only: stdout is the archive.
 cmd_backup() {
     read_conf
     # private mode: the chroot's mounts are not in this namespace, so tar sees plain empty folders even while it runs.
@@ -927,7 +964,7 @@ cmd_kill() {
 }
 
 cmd_delete() {
-    owned_rootfs || die "$ROOT has no PicoDev manifest: refusing to delete it"
+    owned_rootfs || die "$ROOT has no Pico Dev manifest: refusing to delete it"
     ( cmd_stop ) >/dev/null 2>&1
     umount_everywhere
     left=$(mounts_anywhere)
@@ -961,7 +998,7 @@ cmd__mount() {
     do_mounts
 }
 
-# The X11 desktop: PicoDev's Termux:X11 X server runs as the app, outside the chroot, and puts its socket in a folder of
+# The X11 desktop: Pico Dev's Termux:X11 X server runs as the app, outside the chroot, and puts its socket in a folder of
 # the app's own storage (--path). Bound onto the chroot's /tmp/.X11-unix (in the chroot's mount namespace), X programs
 # in the chroot reach it as display :0. The chroot user has the app's uid, so the socket is theirs to use.
 cmd_x11_bind() {
@@ -1009,6 +1046,7 @@ case "$CMD" in
             extract) cmd_extract;;
             put-meta) cmd_put_meta;;
             start) require_rootfs; cmd_start;;
+            dns) require_rootfs; cmd_dns;;
             exec) require_rootfs; cmd_exec;;
             bridge-start) require_rootfs; cmd_bridge_start;;
             bridge-stop) read_conf; bridge_stop; echo "bridge stopped";;

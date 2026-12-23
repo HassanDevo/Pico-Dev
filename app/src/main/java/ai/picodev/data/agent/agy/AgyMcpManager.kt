@@ -9,7 +9,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ai.picodev.data.preferences.AuthPreferences
+import ai.picodev.data.local.LocalEnvironmentManager
 import ai.picodev.data.remote.AgyHubClient
+import ai.picodev.data.remote.McpDeviceId
 import ai.picodev.domain.model.AiModel
 import ai.picodev.domain.model.ChatMessage
 import ai.picodev.domain.model.ChatAttachment
@@ -38,7 +40,8 @@ import ai.picodev.i18n.L
 /** Antigravity MCP servers and the Cascade MCP plugin marketplace. Moved out of ChatViewModel unchanged. */
 class AgyMcpManager(
     private val backendScope: CoroutineScope,
-    private val agyHubClient: AgyHubClient
+    private val agyHubClient: AgyHubClient,
+    private val appContext: Context
 ) {
 
     private val _mcpServers = MutableStateFlow<List<ai.picodev.domain.model.McpServerState>>(emptyList())
@@ -149,7 +152,8 @@ class AgyMcpManager(
                                         )
                                     )
                                 } else {
-                                    val updatedSpec = existing.spec ?: parsedSpec
+                                    // Use the saved URL and headers even while the daemon still reports its last connection.
+                                    val updatedSpec = if (McpDeviceId.isAppEndpoint(parsedSpec.serverUrl)) parsedSpec else existing.spec ?: parsedSpec
                                     val idx = liveList.indexOf(existing)
                                     liveList[idx] = existing.copy(
                                         spec = updatedSpec,
@@ -270,13 +274,18 @@ class AgyMcpManager(
                 val serverObj: org.json.JSONObject = if (!rawJsonString.isNullOrBlank()) {
                     org.json.JSONObject(rawJsonString)
                 } else {
-                    org.json.JSONObject().apply {
+                    val existing = serversObj.optJSONObject(spec.serverName)?.takeIf {
+                        McpDeviceId.isAppEndpoint(spec.serverUrl) && it.optString("serverUrl") == spec.serverUrl
+                    }
+                    (existing ?: org.json.JSONObject()).apply {
                         if (spec.serverUrl.isNotBlank()) {
                             put("serverUrl", spec.serverUrl)
                             if (spec.headers.isNotEmpty()) {
                                 val hObj = org.json.JSONObject()
                                 spec.headers.forEach { (k, v) -> hObj.put(k, v) }
                                 put("headers", hObj)
+                            } else {
+                                remove("headers")
                             }
                         } else {
                             put("command", spec.command)
@@ -293,12 +302,9 @@ class AgyMcpManager(
                             // A server runs the MCP on its own Linux: those Termux paths would break it there.
                             // the Ubuntu chroot is a plain Linux too: no Termux loader or paths there
                             if (!AuthPreferences.currentRemoteMode && !ai.picodev.data.local.chroot.ChrootManager.isActiveNow()) {
-                                if (!envMap.containsKey("LD_PRELOAD")) {
-                                    envMap["LD_PRELOAD"] = "/data/data/${ai.picodev.BuildConfig.APPLICATION_ID}/files/usr/lib/libtermux-exec.so"
-                                }
-                                if (!envMap.containsKey("PATH")) {
-                                    envMap["PATH"] = "/data/data/${ai.picodev.BuildConfig.APPLICATION_ID}/files/home/.local/bin:/data/data/${ai.picodev.BuildConfig.APPLICATION_ID}/files/usr/bin:/system/bin"
-                                }
+                                val files = LocalEnvironmentManager.termuxFilesDir(appContext).path
+                                envMap.putIfAbsent("LD_PRELOAD", "$files/usr/lib/libtermux-exec.so")
+                                envMap.putIfAbsent("PATH", "$files/home/.local/bin:$files/usr/bin:/system/bin")
                             }
                             if (envMap.isNotEmpty()) {
                                 val envObj = org.json.JSONObject()
@@ -308,6 +314,8 @@ class AgyMcpManager(
                         }
                         if (spec.disabled) {
                             put("disabled", true)
+                        } else {
+                            remove("disabled")
                         }
                     }
                 }
@@ -385,7 +393,7 @@ class AgyMcpManager(
             _mcpErrorMessage.value = null
             _mcpStatusMessage.value = null
             try {
-                val res = agyHubClient.installCascadePlugin(plugin)
+                val res = agyHubClient.installCascadePlugin(plugin, appContext)
                 if (res.isSuccess) {
                     _mcpStatusMessage.value = L.agent.agyMcpManager.installedAndActivatedTitleMcpServer(plugin.title)
                     delay(500)

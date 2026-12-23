@@ -1,32 +1,32 @@
 package ai.picodev.ui.miniapps
 
+import ai.picodev.redirectToAlphaPreview
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import ai.picodev.SafeComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import ai.picodev.theme.ThemeManager
+import ai.picodev.theme.GeminiTheme
 
 /**
  * Pico Dev's mini app installer, the way Android's package installer is for .apk files: tapping an .agapp in
  * WhatsApp, Telegram, Gmail, Files, a browser's downloads or Pico Dev's own file explorer (or sharing one to
  * "Mini app") opens this over the app it came from: install / update screen, then Open / Done.
  */
-class MiniAppInstallActivity : ComponentActivity() {
+class MiniAppInstallActivity : SafeComponentActivity() {
     private var source by mutableStateOf<InstallSource?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (redirectToAlphaPreview()) return
         source = sourceOf(intent)
         if (source == null) { finish(); return }
-        val dark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         setContent {
-            MaterialTheme(colorScheme = ThemeManager.schemeOf(ThemeManager.themeFor(dark))) {
+            GeminiTheme {
                 source?.let { s -> key(s) { PackageInstaller(s) { finish() } } }
             }
         }

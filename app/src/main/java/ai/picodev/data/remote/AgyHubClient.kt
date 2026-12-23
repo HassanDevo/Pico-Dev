@@ -1,10 +1,12 @@
 package ai.picodev.data.remote
 
+import android.content.Context
 import ai.picodev.data.preferences.AuthPreferences
 import ai.picodev.data.remote.core.AgyCsrfManager
 import ai.picodev.data.remote.dto.AgyStreamFrameDto
 import ai.picodev.data.remote.services.*
 import ai.picodev.domain.chat.TrajectoryParser
+import ai.picodev.domain.chat.extractAttachedFiles
 import ai.picodev.domain.model.AiModel
 import ai.picodev.domain.model.ChatMessage
 import ai.picodev.domain.model.Conversation
@@ -100,7 +102,8 @@ class AgyHubClient {
         val upgradeSubscriptionText: String = "",
         val profilePictureUrl: String? = null,
         val grantedScopes: List<String> = emptyList(),
-        val isOffline: Boolean = false
+        val isOffline: Boolean = false,
+        val geminiKey: Boolean = false
     )
 
     suspend fun login(hubUrl: String = AuthPreferences.currentHubUrl): Result<exa.language_server_pb.AuthResult?> =
@@ -190,7 +193,9 @@ class AgyHubClient {
         val durationSeconds: Int = 0,
         val description: String = "Voice note",
         val uri: String? = null,
-        val thumbnail: String? = null
+        val thumbnail: String? = null,
+        // the file's own name (set for files sent to a cloud chat; empty: not sent, as before)
+        val displayName: String = ""
     )
 
     suspend fun startCascade(
@@ -213,20 +218,27 @@ class AgyHubClient {
         deliveryStrategy: exa.language_server_pb.MessageDeliveryStrategy = exa.language_server_pb.MessageDeliveryStrategy.MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE,
         clientMessageId: String? = null,
         rawMedia: List<exa.language_server_pb.Media> = emptyList(),
-        cloud: Boolean = false
+        cloud: Boolean = false,
+        leadingItems: List<exa.language_server_pb.TextOrScopeItem> = emptyList()
     ): Result<Unit> =
-        chatService.sendUserPrompt(cascadeId, text, modelEnum, thinkingBudget, autoExecutionPolicy, media, hubUrl, deliveryStrategy, clientMessageId, rawMedia, cloud)
+        chatService.sendUserPrompt(cascadeId, text, modelEnum, thinkingBudget, autoExecutionPolicy, media, hubUrl, deliveryStrategy, clientMessageId, rawMedia, cloud, leadingItems)
 
     suspend fun deleteAgentMessage(cascadeId: String, messageId: String): Result<Unit> =
         chatService.deleteAgentMessage(cascadeId, messageId)
 
 
+    /** [stepsPage] / [disableRehydration]: only the debug probes of docs/chat_fixes (P1, P2) set them for now. */
     fun streamAgentStateUpdates(
         cascadeId: String,
-        hubUrl: String = AuthPreferences.currentHubUrl
+        hubUrl: String = AuthPreferences.currentHubUrl,
+        stepsPage: exa.language_server_pb.Slice? = null,
+        disableRehydration: Boolean = false,
+        executorPage: exa.language_server_pb.Slice? = null
     ): Flow<exa.language_server_pb.StreamAgentStateUpdatesResponse> =
-        chatService.streamAgentStateUpdates(cascadeId, hubUrl)
+        chatService.streamAgentStateUpdates(cascadeId, hubUrl, stepsPage, disableRehydration, executorPage)
 
+
+    suspend fun listBackgroundTasks(id: String) = chatService.listBackgroundTasks(id)
 
     suspend fun cancelCascadeInvocation(
         cascadeId: String,
@@ -261,12 +273,6 @@ class AgyHubClient {
         hubUrl: String = AuthPreferences.currentHubUrl
     ): Result<Unit> =
         chatService.handleAskQuestionInteraction(cascadeId, stepIndex, trajectoryId, responses, hubUrl)
-
-    suspend fun resolveOutstandingSteps(
-        cascadeId: String,
-        hubUrl: String = AuthPreferences.currentHubUrl
-    ): Result<Unit> =
-        chatService.resolveOutstandingSteps(cascadeId, hubUrl)
 
     // ==================== MODELS & QUOTA ====================
 
@@ -322,6 +328,10 @@ class AgyHubClient {
         hubUrl: String = AuthPreferences.currentHubUrl
     ): Result<String> =
         projectService.saveMediaAsArtifact(mimeType, base64Data, description, thumbnailBase64, hubUrl)
+
+    /** A file on the hub's machine copied into the hub's temp media by the hub itself; returns its uri. */
+    suspend fun saveFileAsArtifact(path: String, mimeType: String, description: String): Result<String> =
+        projectService.saveFileAsArtifact(path, mimeType, description)
 
     suspend fun deleteMediaArtifact(
         uri: String,
@@ -379,14 +389,14 @@ class AgyHubClient {
         TrajectoryParser.findLastUserStepIndex(steps)
 
     fun parseStepsToChatMessages(stepsJson: String, conversationId: String): List<ChatMessage> =
-        TrajectoryParser.parseStepsToChatMessages(stepsJson, conversationId)
+        TrajectoryParser.parseStepsToChatMessages(stepsJson, conversationId, ::extractAttachedFiles)
 
     fun parseStepsArrayToChatMessages(
         steps: JSONArray,
         conversationId: String,
         cascadeStatus: String = ""
     ): List<ChatMessage> =
-        TrajectoryParser.parseStepsArrayToChatMessages(steps, conversationId, cascadeStatus)
+        TrajectoryParser.parseStepsArrayToChatMessages(steps, conversationId, cascadeStatus, ::extractAttachedFiles)
 
     fun extractToolCallFromStep(
         step: JSONObject,
@@ -419,13 +429,6 @@ class AgyHubClient {
         mcpService.toggleMcpServer(serverName, enabled, hubUrl)
 
     // ==================== AUDIO & TRANSCRIPTION ====================
-
-    suspend fun getTranscription(
-        audioBase64: String,
-        prompt: String = "",
-        hubUrl: String = AuthPreferences.currentHubUrl
-    ): Result<String> =
-        audioService.getTranscription(audioBase64, prompt, hubUrl)
 
     fun streamAudioTranscription(
         cascadeId: String = "",
@@ -461,9 +464,10 @@ class AgyHubClient {
 
     suspend fun installCascadePlugin(
         plugin: ai.picodev.data.remote.dto.AvailableCascadePluginDto,
+        context: Context,
         hubUrl: String = AuthPreferences.currentHubUrl
     ): Result<Unit> =
-        pluginService.installCascadePlugin(plugin, hubUrl)
+        pluginService.installCascadePlugin(plugin, context, hubUrl)
 
     suspend fun getBuildWithGooglePlugins(
         hubUrl: String = AuthPreferences.currentHubUrl

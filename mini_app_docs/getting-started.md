@@ -94,7 +94,7 @@ Use the theme variables (`--ag-primary`, `--ag-surface`, `--ag-on-surface`, …)
 const AG = window.PicoDev;
 const countEl = document.getElementById('count');
 
-// picodev.storage: native, synchronous, JSON values, survives restarts
+// PicoDev.storage: native, synchronous, JSON values, survives restarts
 let count = AG.storage.get('count', 0);
 render();
 
@@ -164,7 +164,7 @@ The same console is written to a file, for agents and for `tail -f`:
 tail -f ~/.picodev/mini-apps/com.example.tally/console.log
 ```
 
-Lines look like `14:03:22.418 ERROR Uncaught TypeError: … (/app.js:12)`. Blocked requests, 404s and permission errors are logged there too. From code: `picodev.dev.console()` opens the console, `picodev.dev.devtools()` opens Eruda.
+Lines look like `14:03:22.418 ERROR Uncaught TypeError: … (/app.js:12)`. Blocked requests, 404s and permission errors are logged there too. From code: `PicoDev.dev.console()` opens the console, `PicoDev.dev.devtools()` opens Eruda.
 
 ## 10. Reset the app's data
 
@@ -174,7 +174,7 @@ The data lives in `~/.picodev/mini-apps/<id>/`, outside the app folder, so editi
 
 | File | Holds |
 |---|---|
-| `kv.db` | `localStorage` and `picodev.storage` |
+| `kv.db` | `localStorage` and `PicoDev.storage` |
 | `idb.db` | IndexedDB |
 | `cookies.db` | The app's cookie jar |
 | `files/` | The app's `data/` folder |
@@ -201,8 +201,8 @@ Saving the manifest reloads the app; `request()` shows the native prompt. See [n
 
 - [ ] **Offline first.** Don't load CDNs or web fonts unless the app truly needs the network and declares it. Bundle small libraries into the folder.
 - [ ] **Theme colors only.** Use the UI kit or the `--ag-*` variables for every color; test in light and dark. Never hard-code white or black backgrounds.
-- [ ] **Native UI.** Use `picodev.ui` for dialogs, sheets, pickers and toasts, and `picodev.device.haptic` on important taps.
-- [ ] **Handle back.** Register `picodev.onBack` to close in-page panels and go back to the first tab before the app closes.
+- [ ] **Native UI.** Use `PicoDev.ui` for dialogs, sheets, pickers and toasts, and `PicoDev.device.haptic` on important taps.
+- [ ] **Handle back.** Register `PicoDev.onBack` to close in-page panels and go back to the first tab before the app closes.
 - [ ] **Fewest permissions.** Declare only what you use, the narrowest hosts and folders, and handle `NotAllowedError` with a friendly message.
 - [ ] **No errors.** Test with the console or `console.log`, and fix every error before calling the app done.
 - [ ] **Stable id, growing version.** Never change `id`; bump `version` with every change you ship.
@@ -225,6 +225,6 @@ The tools and their parameters are in [developer-mcp.md](developer-mcp.md). Sign
 
 - [manifest.md](manifest.md): every manifest field.
 - [permissions.md](permissions.md): what each permission allows.
-- [api-reference.md](api-reference.md): the whole `Pico Dev` API.
+- [api-reference.md](api-reference.md): the whole `PicoDev` API.
 - [signing-and-distribution.md](signing-and-distribution.md): ship the app to other phones.
 - The sample apps in `~/mini-apps` (Habits, Pocket Notes, Focus, Gallery, Sky, Explorer, Dev Toolbox, Showcase) show every feature in working code.

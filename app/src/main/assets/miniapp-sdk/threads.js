@@ -1,8 +1,8 @@
 /*
- * Pico Dev Mini Apps SDK: threads. Runs in pages and workers.
+ * PicoDev Mini Apps SDK: threads. Runs in pages and workers.
  *  - Every Worker gets the SDK first (native fetch/XHR/WebSocket/indexedDB/PicoDev inside the thread):
  *    same-origin worker files get it injected by the runtime (?__agw), blob: workers get a small bootstrap.
- *  - picodev.thread: run a function on another CPU core without writing a worker file. Each thread is a real
+ *  - PicoDev.thread: run a function on another CPU core without writing a worker file. Each thread is a real
  *    OS thread with its own V8 engine; a pool sized to the phone's cores is kept warm and reused.
  */
 (function () {
@@ -41,7 +41,7 @@
     AG.define(G, 'Worker', Worker);
   }
 
-  // ------------------------------------------------------------------ picodev.thread
+  // ------------------------------------------------------------------ PicoDev.thread
   // What each pool thread runs: receive {src, args}, call the function, send the result back.
   var RUNNER = '(' + function () {
     var cache = new Map();

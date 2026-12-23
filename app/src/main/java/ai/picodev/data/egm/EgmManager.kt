@@ -51,12 +51,10 @@ object EgmManager {
     private const val KEY_SOURCE = "installed_source"
     private const val KEY_COMMIT = "installed_commit"
 
-    private const val RSS_RAW = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main"
-    const val REPO = "HassanDevo/Pico-Dev-RSS"
-    const val HOMEPAGE = "https://github.com/$REPO/tree/main/EGM"
-    private const val LATEST_URL = "$RSS_RAW/Metadata/egm-releases-latest.json"
-    private const val MAIN_COMMIT_URL = "$RSS_RAW/Metadata/egm-commits-main.json"
-    private const val MAIN_SOURCE_URL = "$RSS_RAW/EGM/elephant-goldfish-model-source-46933754.zip"
+    const val REPO = "google/elephant-goldfish-model"
+    const val HOMEPAGE = "https://github.com/$REPO"
+    private const val LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val MAIN_COMMIT_URL = "https://api.github.com/repos/$REPO/commits/main"
     /** EGM's runtime ZIP (skills, personas, standards, docs) without a host's plugin folder that the app does not use. */
     private const val ASSET_PREFIX = "egm-openai-"
     /**
@@ -285,7 +283,7 @@ object EgmManager {
                     appendLog(L.egm.manager.mainBranchAtValueDevelopmentVersion(sha.take(7)))
                     progress(L.egm.manager.downloadingEgmMainValue(sha.take(7)))
                     // That exact commit, so what is installed is what was looked up
-                    download(MAIN_SOURCE_URL, zip)
+                    download("https://codeload.github.com/$REPO/zip/$sha", zip)
                     appendLog(L.egm.manager.downloadedValueKb(zip.length() / 1024))
                     null to sha.take(7)
                 }
@@ -390,9 +388,8 @@ object EgmManager {
 
     /** The main branch's newest commit (the full SHA). */
     private suspend fun latestMainCommit(): String {
-        val body = httpGet(MAIN_COMMIT_URL, accept = "application/vnd.github+json").trim()
-        val sha = if (body.startsWith("{")) JSONObject(body).optString("sha").trim() else body
-        if (!Regex("[0-9a-f]{40}").matches(sha)) throw IllegalStateException("Could not read EGM's main branch from our repository.")
+        val sha = httpGet(MAIN_COMMIT_URL, accept = "application/vnd.github.sha").trim()
+        if (!Regex("[0-9a-f]{40}").matches(sha)) throw IllegalStateException("Could not read EGM's main branch from GitHub.")
         return sha
     }
 
@@ -676,7 +673,7 @@ You keep the project context, work with the user (through Jarvis) and write the 
 
 ## Goldfish reviewers
 
-- Do not spawn subagents yourself (no Agent, Task, spawn_agent, invoke_subagent or task tool), and never review your own document in place of a Goldfish.
+- Do not spawn subagents yourself (no Agent, Task, spawn_agent, invoke_subagent, subagent or task tool), and never review your own document in place of a Goldfish.
 - Whenever an EGM skill says to spawn a Goldfish or a subagent, write, for each reviewer, the exact prompt the skill says to pass into its own file: <EGM artifact directory>/goldfish/r<round>-<reviewer>.prompt.md, with absolute paths inside. Its first line: "Read $root/agents/<persona file> first and follow it." Then the prompt from the skill: the mode, the target document's absolute path and line range, the standard file, the context files. Nothing from your conversation: no summary, no opinions, no hints about what you think is wrong.
 - egm-lite's Goldfish (the spec review, the diff review) works the same way: the prompt file holds the whole reviewer prompt the skill describes (the checklist, the change list, the rubric), without a persona line.
 - Then end your turn with a reply whose first line is GOLDFISH REQUEST, followed by the prompt files, one absolute path per line, and stop. Jarvis answers GOLDFISH REPORTS with one report per prompt file (the same name ending in .report.md instead of .prompt.md). Read them all and continue the skill where you stopped: merge, deduplicate, write the stage report, resolve.
@@ -701,7 +698,7 @@ You are a Goldfish: a fresh reviewer in the Elephant-Goldfish Model (EGM). You k
 
     const val DEFAULT_CHAT_TEMPLATE = """How to run EGM in this chat:
 - You are the Elephant: you keep the project context, work with the user and write the documents.
-- Goldfish reviewers run in your own fresh-context subagent tool (Claude Code: Agent; Codex: spawn_agent; Antigravity: invoke_subagent; OpenCode: task). For each reviewer spawn a general-purpose subagent and pass the prompt the skill gives, starting with "Read <EGM root>/agents/<persona file> first and follow it.", with absolute paths. Never pass a summary of this conversation, your opinions or hints about what you think is wrong.
+- Goldfish reviewers run in your own fresh-context subagent tool (Claude Code: Agent; Codex: spawn_agent; Antigravity: invoke_subagent; OpenCode: task; DeepSeek Harness: subagent, then wait_agent). For each reviewer spawn a general-purpose subagent and pass the prompt the skill gives, starting with "Read <EGM root>/agents/<persona file> first and follow it.", with absolute paths. Never pass a summary of this conversation, your opinions or hints about what you think is wrong.
 - Tell every reviewer it is read-only (no file changes, no builds or commands that change anything) and must put its whole report in its reply. You write the report files.
 - If you have no fresh-context subagent tool, stop before any Goldfish step and tell the user: a review in this same chat is not a Goldfish review. They can type the same command in a Jarvis chat, where Jarvis starts every reviewer as a separate chat.
 - Ask the user one question at a time (your question tool if you have one, else plain chat), as EGM says."""

@@ -1,5 +1,7 @@
 package ai.picodev.ui.voice
 
+import ai.picodev.ui.components.AppDropdownMenu
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
@@ -42,10 +44,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ClosedCaptionDisabled
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -55,8 +59,10 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -105,8 +111,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import ai.picodev.data.voice.AgyVoice
 import ai.picodev.data.voice.AgyVoiceCall
+import ai.picodev.data.voice.AgyVoiceCall.AudioOutput
 import ai.picodev.data.voice.AgyVoiceCall.Phase
 import ai.picodev.data.voice.AgyVoicePreferences
 import kotlinx.coroutines.delay
@@ -160,23 +181,39 @@ private fun statusLine(st: AgyVoiceCall.State, agentWorking: Boolean): String = 
 fun AgyVoiceCallScreen(agentWorking: Boolean, onOpenAgySettings: () -> Unit) {
     val st by AgyVoiceCall.state.collectAsState()
     if (!st.active || st.minimized) return
+    var panel by remember { mutableStateOf<CallPanel?>(null) }
+    fun dismiss() {
+        when {
+            panel != null -> panel = null
+            st.phase == Phase.FAILED -> AgyVoiceCall.end()
+            else -> AgyVoiceCall.setMinimized(true)
+        }
+    }
     Dialog(
-        onDismissRequest = { if (st.phase == Phase.FAILED) AgyVoiceCall.end() else AgyVoiceCall.setMinimized(true) },
+        onDismissRequest = ::dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)
     ) {
-        CallContent(st, agentWorking, onOpenAgySettings)
+        CallContent(st, agentWorking, onOpenAgySettings, panel, { panel = it }, ::dismiss)
     }
 }
 
+private enum class CallPanel { VOICES, PICKER, LOG }
+
 @Composable
-private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgySettings: () -> Unit) {
+private fun CallContent(
+    st: AgyVoiceCall.State,
+    agentWorking: Boolean,
+    onOpenAgySettings: () -> Unit,
+    panel: CallPanel?,
+    show: (CallPanel?) -> Unit,
+    dismiss: () -> Unit
+) {
     val context = LocalContext.current
     val voice = AgyVoicePreferences.voiceOf(st.voice)
     val captionsOn by AgyVoicePreferences.captions.collectAsState()
     val clock = rememberCallClock(st.connectedAt)
-    var showVoices by remember { mutableStateOf(false) }
-    var showPicker by remember { mutableStateOf(false) }
-    var showLog by remember { mutableStateOf(false) }
+    val showVoices = panel == CallPanel.VOICES
+    val showLog = panel == CallPanel.LOG
 
     // a call keeps the screen on; a light tap when the agent picks up and when the call drops
     val view = LocalView.current
@@ -204,16 +241,22 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
                 radius = size.width * 0.9f, center = Offset(size.width / 2, size.height * 0.38f)
             )
         }
-        Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp)) {
+        Column(
+            Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp)
+                // while the voice panel or the call log is open, TalkBack stays inside it
+                .then(if (showVoices || showLog) Modifier.clearAndSetSemantics { } else Modifier)
+        ) {
             // ---- top bar
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { if (st.phase == Phase.FAILED) AgyVoiceCall.end() else AgyVoiceCall.setMinimized(true) }) {
+                IconButton(onClick = dismiss) {
                     Icon(Icons.Rounded.KeyboardArrowDown, L.voice.agyVoiceCallUi.minimize, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(28.dp))
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                    Text(st.title.ifBlank { L.common.antigravity }, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val isCodex = st.provider == AgyVoiceCall.Provider.CODEX
+                    Text(st.title.ifBlank { if (isCodex) "Codex" else L.common.antigravity }, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        L.voice.agyVoiceCallUi.antigravityVoiceNameValue(voice.name, (if (st.language != AgyVoicePreferences.LANGUAGE_AUTO) " · ${AgyVoicePreferences.languageLabel(st.language)}" else "")),
+                        if (isCodex) "Codex voice"
+                        else L.voice.agyVoiceCallUi.antigravityVoiceNameValue(voice.name, (if (st.language != AgyVoicePreferences.LANGUAGE_AUTO) " · ${AgyVoicePreferences.languageLabel(st.language)}" else "")),
                         color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp, maxLines = 1
                     )
                 }
@@ -226,7 +269,7 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
                         }
                     }
                 }
-                IconButton(onClick = { showLog = true }) {
+                IconButton(onClick = { show(CallPanel.LOG) }) {
                     Icon(Icons.Rounded.Info, L.voice.agyVoiceCallUi.callLog, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
                 }
             }
@@ -236,7 +279,9 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
             Text(
                 statusLine(st, agentWorking),
                 color = Color.White.copy(alpha = if (st.phase == Phase.LIVE) 0.8f else 0.6f),
-                fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
+                fontSize = 14.sp, textAlign = TextAlign.Center,
+                // TalkBack says connecting / reconnecting / ended by itself (not the live talk states: they flip with every turn)
+                modifier = Modifier.fillMaxWidth().semantics { if (st.phase != Phase.LIVE) liveRegion = LiveRegionMode.Polite }
             )
 
             // ---- orb
@@ -244,7 +289,8 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
                 val side = minOf(maxWidth, maxHeight) * 0.92f
                 VoiceOrb(
                     voice = voice, phase = st.phase, muted = st.muted, agentWorking = agentWorking && st.phase == Phase.LIVE,
-                    modifier = Modifier.size(side).clickable(
+                    // decorative for TalkBack: the Mute button does the same
+                    modifier = Modifier.size(side).clearAndSetSemantics { }.clickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null
                     ) { if (st.phase == Phase.LIVE) AgyVoiceCall.toggleMute() }
                 )
@@ -256,7 +302,7 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
                     st,
                     onRetry = { AgyVoiceCall.retry(context) },
                     onUpdate = { AgyVoiceCall.end(); onOpenAgySettings() },
-                    onDetails = { showLog = true },
+                    onDetails = { show(CallPanel.LOG) },
                     onClose = { AgyVoiceCall.end() }
                 )
             } else if (captionsOn) {
@@ -270,17 +316,19 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
             if (st.phase != Phase.FAILED) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     RoundControl(if (st.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, if (st.muted) L.common.unmute else L.common.mute, active = st.muted) { AgyVoiceCall.toggleMute() }
-                    RoundControl(if (st.speaker) Icons.Rounded.VolumeUp else Icons.Rounded.Hearing, if (st.speaker) L.voice.agyVoiceCallUi.speaker else L.voice.agyVoiceCallUi.earpiece, active = st.speaker) { AgyVoiceCall.toggleSpeaker() }
-                    RoundControl(if (captionsOn) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionDisabled, L.voice.agyVoiceCallUi.captions, active = captionsOn) {
+                    AudioOutputControl(st)
+                    RoundControl(if (captionsOn) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionDisabled, L.voice.agyVoiceCallUi.captions, active = captionsOn, toggledOn = captionsOn) {
                         AgyVoicePreferences.setCaptions(!captionsOn)
                     }
-                    RoundControl(Icons.Rounded.Tune, L.common.voice, active = false) { showVoices = true }
+                    if (st.provider != AgyVoiceCall.Provider.CODEX) {
+                        RoundControl(Icons.Rounded.Tune, L.common.voice, active = false) { show(CallPanel.VOICES) }
+                    }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(onClick = { AgyVoiceCall.end() }, shape = CircleShape, color = CallRed, modifier = Modifier.size(64.dp)) {
                             Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.CallEnd, L.voice.agyVoiceCallUi.endCall, tint = Color.White, modifier = Modifier.size(30.dp)) }
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text(L.voice.agyVoiceCallUi.end, color = Color.White.copy(alpha = 0.7f), fontSize = 11.5.sp)
+                        Text(L.voice.agyVoiceCallUi.end, color = Color.White.copy(alpha = 0.7f), fontSize = 11.5.sp, modifier = Modifier.clearAndSetSemantics { })
                     }
                 }
             }
@@ -289,9 +337,9 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
 
         // ---- voice & speed panel
         AnimatedVisibility(visible = showVoices, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clickable(
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clearAndSetSemantics { }.clickable(
                 interactionSource = remember { MutableInteractionSource() }, indication = null
-            ) { showVoices = false })
+            ) { show(null) })
         }
         AnimatedVisibility(
             visible = showVoices,
@@ -303,15 +351,15 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
                 callVoice = st.voice,
                 callLanguage = st.language,
                 inCall = st.inCall,
-                onBrowse = { showVoices = false; showPicker = true }
-            ) { showVoices = false }
+                onBrowse = { show(CallPanel.PICKER) }
+            ) { show(null) }
         }
 
         // ---- call log
         AnimatedVisibility(visible = showLog, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clickable(
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clearAndSetSemantics { }.clickable(
                 interactionSource = remember { MutableInteractionSource() }, indication = null
-            ) { showLog = false })
+            ) { show(null) })
         }
         AnimatedVisibility(
             visible = showLog,
@@ -319,20 +367,20 @@ private fun CallContent(st: AgyVoiceCall.State, agentWorking: Boolean, onOpenAgy
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            CallLogPanel(st.log) { showLog = false }
+            CallLogPanel(st.log) { show(null) }
         }
     }
 
-    if (showPicker) {
+    if (panel == CallPanel.PICKER) {
         AgyVoicePickerDialog(
             initialVoice = AgyVoicePreferences.voice.value,
             subtitle = L.voice.agyVoiceCallUi.swipeToHearEachVoiceThe,
             onChoose = {
                 AgyVoicePreferences.setVoice(it)
                 AgyVoiceCall.changeVoice(it)
-                showPicker = false
+                show(null)
             },
-            onDismiss = { showPicker = false }
+            onDismiss = { show(null) }
         )
     }
 }
@@ -345,24 +393,117 @@ private fun LiveDot(color: Color) {
     Box(Modifier.size(7.dp).clip(CircleShape).background(color.copy(alpha = pulse)))
 }
 
+/**
+ * [toggledOn]: for an on/off control, TalkBack reads it as a switch with its state ([a11yLabel] is then its fixed name,
+ * where the shown [label] says the state).
+ */
 @Composable
-private fun RoundControl(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+private fun RoundControl(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    toggledOn: Boolean? = null,
+    a11yLabel: String = label,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
             onClick = onClick,
+            enabled = enabled,
             shape = CircleShape,
             color = if (active) Color.White else Color.White.copy(alpha = 0.10f),
             border = BorderStroke(1.dp, Color.White.copy(alpha = if (active) 0f else 0.10f)),
-            modifier = Modifier.size(52.dp)
+            modifier = Modifier.size(52.dp).semantics {
+                if (toggledOn != null) {
+                    role = Role.Switch
+                    toggleableState = ToggleableState(toggledOn)
+                } else role = Role.Button
+            }
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, label, tint = if (active) Ink else Color.White, modifier = Modifier.size(23.dp))
+                Icon(icon, a11yLabel, tint = if (active) Ink else Color.White, modifier = Modifier.size(23.dp))
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text(label, color = Color.White.copy(alpha = 0.7f), fontSize = 11.5.sp, maxLines = 1)
+        // the button above already says it
+        Text(label, color = Color.White.copy(alpha = 0.7f), fontSize = 11.5.sp, maxLines = 1, modifier = Modifier.clearAndSetSemantics { })
     }
 }
+
+@Composable
+private fun AudioOutputControl(st: AgyVoiceCall.State) {
+    val context = LocalContext.current
+    val output = st.audioOutput
+    val label = output?.label ?: L.voice.agyVoiceCallUi.audioOutput
+    val speakerOn = output == AudioOutput.SPEAKER
+    val speakerToggle = st.audioOutputs.size == 2 &&
+        AudioOutput.EARPIECE in st.audioOutputs && AudioOutput.SPEAKER in st.audioOutputs
+    var showOutputs by remember { mutableStateOf(false) }
+    val selectOutput: (AudioOutput) -> Unit = { target ->
+        if (!AgyVoiceCall.selectAudioOutput(target)) {
+            Toast.makeText(context, L.voice.agyVoiceCallUi.couldntSwitchAudioOutput, Toast.LENGTH_SHORT).show()
+        }
+    }
+    Box {
+        RoundControl(
+            icon = output?.icon ?: Icons.Rounded.VolumeUp,
+            label = label,
+            active = speakerOn || (!speakerToggle && output != null),
+            toggledOn = speakerOn.takeIf { speakerToggle },
+            a11yLabel = when {
+                speakerToggle -> L.voice.agyVoiceCallUi.speaker
+                output != null -> L.voice.agyVoiceCallUi.audioOutputValue(label)
+                else -> label
+            },
+            enabled = st.inCall && st.audioOutputs.any { it != output }
+        ) {
+            if (speakerToggle) selectOutput(if (speakerOn) AudioOutput.EARPIECE else AudioOutput.SPEAKER)
+            else showOutputs = true
+        }
+        AppDropdownMenu(
+            expanded = showOutputs && st.inCall,
+            onDismissRequest = { showOutputs = false },
+            containerColor = Color(0xFF1C1D24),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
+        ) {
+            st.audioOutputs.forEach { option ->
+                val isActive = option == output
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    leadingIcon = { Icon(option.icon, contentDescription = null) },
+                    trailingIcon = { if (isActive) Icon(Icons.Rounded.Check, contentDescription = null) },
+                    colors = MenuDefaults.itemColors(
+                        textColor = Color.White,
+                        leadingIconColor = Color.White.copy(alpha = 0.8f),
+                        trailingIconColor = Color.White
+                    ),
+                    modifier = Modifier.semantics { selected = isActive },
+                    onClick = {
+                        showOutputs = false
+                        if (!isActive) selectOutput(option)
+                    }
+                )
+            }
+        }
+    }
+}
+
+private val AudioOutput.label: String
+    get() = when (this) {
+        AudioOutput.EARPIECE -> L.voice.agyVoiceCallUi.earpiece
+        AudioOutput.SPEAKER -> L.voice.agyVoiceCallUi.speaker
+        AudioOutput.BLUETOOTH -> L.voice.agyVoiceCallUi.bluetooth
+        AudioOutput.HEADPHONES -> L.voice.agyVoiceCallUi.headphones
+    }
+
+private val AudioOutput.icon: ImageVector
+    get() = when (this) {
+        AudioOutput.EARPIECE -> Icons.Rounded.Hearing
+        AudioOutput.SPEAKER -> Icons.Rounded.VolumeUp
+        AudioOutput.BLUETOOTH -> Icons.Rounded.Bluetooth
+        AudioOutput.HEADPHONES -> Icons.Rounded.Headphones
+    }
 
 // ------------------------------------------------------------------------------------------------ orb
 
@@ -528,7 +669,7 @@ private fun Captions(st: AgyVoiceCall.State, voice: AgyVoice, modifier: Modifier
 private fun FailureCard(st: AgyVoiceCall.State, onRetry: () -> Unit, onUpdate: () -> Unit, onDetails: () -> Unit, onClose: () -> Unit) {
     Surface(shape = RoundedCornerShape(18.dp), color = Color.White.copy(alpha = 0.08f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text(L.voice.agyVoiceCallUi.theCallCouldntContinue, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(L.voice.agyVoiceCallUi.theCallCouldntContinue, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(6.dp))
             Text(st.error ?: L.voice.agyVoiceCallUi.somethingWentWrong, color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp, lineHeight = 18.sp)
             Spacer(Modifier.height(14.dp))
@@ -569,16 +710,17 @@ private fun VoicePanel(callVoice: String, callLanguage: String, inCall: Boolean,
     Surface(
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = Color(0xFF14161C),
-        modifier = Modifier.fillMaxWidth().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+        // swallows taps so they don't reach the scrim (not a clickable: that would merge the whole panel into one TalkBack item)
+        modifier = Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures {} }
     ) {
         Column(Modifier.systemBarsPadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp)) {
             Box(Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.2f)))
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(L.common.voice, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Text(L.common.voice, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f).semantics { heading() })
                 Text(
                     L.voice.agyVoiceCallUi.browseVoices, color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onBrowse).padding(horizontal = 8.dp, vertical = 4.dp)
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(role = Role.Button, onClick = onBrowse).padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
             Text(
@@ -599,7 +741,7 @@ private fun VoicePanel(callVoice: String, callLanguage: String, inCall: Boolean,
                             shape = RoundedCornerShape(14.dp),
                             color = if (on) rgb(v.core).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f),
                             border = BorderStroke(1.dp, if (on) rgb(v.core) else Color.White.copy(alpha = 0.06f)),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).semantics { selected = on; role = Role.RadioButton }
                         ) {
                             Column(Modifier.padding(10.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -609,7 +751,7 @@ private fun VoicePanel(callVoice: String, callLanguage: String, inCall: Boolean,
                                     when {
                                         sampleLoading == v.name || samplePlaying == v.name ->
                                             Icon(Icons.Rounded.VolumeUp, L.voice.agyVoiceCallUi.playing, tint = rgb(v.glint), modifier = Modifier.size(15.dp))
-                                        inUse -> Icon(Icons.Rounded.Check, L.common.inUse, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        inUse -> Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(15.dp)) // "In use now" below says it
                                     }
                                 }
                                 Text(
@@ -623,11 +765,11 @@ private fun VoicePanel(callVoice: String, callLanguage: String, inCall: Boolean,
                 Spacer(Modifier.height(8.dp))
             }
             Spacer(Modifier.height(6.dp))
-            Text(L.common.language, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(L.common.language, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.semantics { heading() })
             Text(L.voice.agyVoiceCallUi.theLanguageTheVoiceTalksIn, color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             val languageTags = remember { listOf(AgyVoicePreferences.LANGUAGE_AUTO) + AgyVoicePreferences.languages.map { it.first } }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().selectableGroup()) {
                 items(languageTags) { tag ->
                     val on = tag == markedLanguage
                     val inUse = tag == callLanguage
@@ -635,7 +777,8 @@ private fun VoicePanel(callVoice: String, callLanguage: String, inCall: Boolean,
                     Surface(
                         onClick = { markedLanguage = tag },
                         shape = RoundedCornerShape(50),
-                        color = if (on) Color.White else Color.White.copy(alpha = 0.07f)
+                        color = if (on) Color.White else Color.White.copy(alpha = 0.07f),
+                        modifier = Modifier.semantics { selected = on; role = Role.RadioButton }
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (inUse) {
@@ -651,16 +794,16 @@ private fun VoicePanel(callVoice: String, callLanguage: String, inCall: Boolean,
                 }
             }
             Spacer(Modifier.height(14.dp))
-            Text(L.common.speed, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(L.common.speed, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AgyVoicePreferences.speeds.forEach { sp ->
                     val on = sp == speed
                     Surface(
                         onClick = { AgyVoiceCall.setSpeed(sp) },
                         shape = RoundedCornerShape(50),
                         color = if (on) Color.White else Color.White.copy(alpha = 0.07f),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).semantics { selected = on; role = Role.RadioButton }
                     ) {
                         Text(
                             (if (sp % 1.0 == 0.0) sp.toInt().toString() else sp.toString()) + "×",
@@ -721,17 +864,17 @@ private fun CallLogPanel(log: List<String>, onClose: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = Color(0xFF14161C),
-        modifier = Modifier.fillMaxWidth().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+        // swallows taps so they don't reach the scrim (not a clickable: that would merge the whole panel into one TalkBack item)
+        modifier = Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures {} }
     ) {
         Column(Modifier.systemBarsPadding().padding(horizontal = 18.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(L.voice.agyVoiceCallUi.callLog, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Text(L.voice.agyVoiceCallUi.callLog, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f).semantics { heading() })
                 Text(
                     L.common.copy, color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Voice call log", "Pico Dev voice call log\n" + log.joinToString("\n")))
-                        ai.picodev.ui.components.AppToastHelper.showToast(L.voice.agyVoiceCallUi.callLogCopied, ai.picodev.ui.components.ChatToastType.SUCCESS)
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(role = Role.Button) {
+                        if (ai.picodev.data.clipboard.SafeClipboard.copy(context, "Voice call log", "Pico Dev voice call log\n" + log.joinToString("\n")))
+                            ai.picodev.ui.components.AppToastHelper.showToast(L.voice.agyVoiceCallUi.callLogCopied, ai.picodev.ui.components.ChatToastType.SUCCESS)
                     }.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
@@ -827,7 +970,18 @@ fun AgyVoiceFloatingCircle(
     val pulse by animateFloatAsState(1f + 0.22f * max(level, if (st.muted) 0f else mic * 0.7f), tween(120), label = "circle")
     val drag = rememberBubbleDrag(onTap = onTap, onDrag = onDrag, onDragEnd = onDragEnd)
     Box(Modifier.onSizeChanged(onSize).padding(6.dp)) {
-        Box(Modifier.size(58.dp).then(drag), contentAlignment = Alignment.Center) {
+        Box(
+            // raw touch only, so TalkBack gets a name and a double-tap that opens the panel (with "Muted" / "Call ended" below);
+            // remembered: this recomposes with the voice level
+            Modifier.size(58.dp).then(drag).then(remember(onTap) {
+                Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = L.voice.agyVoiceCallUi.voiceCallValue("")
+                    role = Role.Button
+                    onClick(label = L.common.open) { onTap(); true }
+                }
+            }),
+            contentAlignment = Alignment.Center
+        ) {
             Box(
                 Modifier.size(48.dp).graphicsLayer { scaleX = pulse; scaleY = pulse }.clip(CircleShape)
                     .background(Brush.radialGradient(listOf(rgb(voice.glint), rgb(voice.core), rgb(voice.deep))))
@@ -930,7 +1084,7 @@ fun AgyVoiceFloatingPanel(
                     statusLine(st, agentWorking),
                     color = Color.White.copy(alpha = if (st.phase == Phase.LIVE) 0.8f else 0.6f),
                     fontSize = 13.5.sp, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().semantics { if (st.phase != Phase.LIVE) liveRegion = LiveRegionMode.Polite }
                 )
                 // ---- orb (smaller when the captions or the failure share the space)
                 BoxWithConstraints(
@@ -939,7 +1093,7 @@ fun AgyVoiceFloatingPanel(
                 ) {
                     VoiceOrb(
                         voice = voice, phase = st.phase, muted = st.muted, agentWorking = agentWorking && st.phase == Phase.LIVE,
-                        modifier = Modifier.size(minOf(maxWidth, maxHeight) * 0.95f).clickable(
+                        modifier = Modifier.size(minOf(maxWidth, maxHeight) * 0.95f).clearAndSetSemantics { }.clickable(
                             interactionSource = remember { MutableInteractionSource() }, indication = null
                         ) { if (st.phase == Phase.LIVE) AgyVoiceCall.toggleMute() }
                     )
@@ -961,8 +1115,8 @@ fun AgyVoiceFloatingPanel(
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         RoundControl(if (st.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, if (st.muted) L.common.unmute else L.common.mute, active = st.muted) { AgyVoiceCall.toggleMute() }
-                        RoundControl(if (st.speaker) Icons.Rounded.VolumeUp else Icons.Rounded.Hearing, if (st.speaker) L.voice.agyVoiceCallUi.speaker else L.voice.agyVoiceCallUi.earpiece, active = st.speaker) { AgyVoiceCall.toggleSpeaker() }
-                        RoundControl(if (captionsOn) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionDisabled, L.voice.agyVoiceCallUi.captions, active = captionsOn) {
+                        AudioOutputControl(st)
+                        RoundControl(if (captionsOn) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionDisabled, L.voice.agyVoiceCallUi.captions, active = captionsOn, toggledOn = captionsOn) {
                             AgyVoicePreferences.setCaptions(!captionsOn)
                         }
                         RoundControl(Icons.AutoMirrored.Rounded.OpenInNew, L.common.open, active = false) { onOpenApp() }
@@ -971,7 +1125,7 @@ fun AgyVoiceFloatingPanel(
                                 Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.CallEnd, L.voice.agyVoiceCallUi.endCall, tint = Color.White, modifier = Modifier.size(26.dp)) }
                             }
                             Spacer(Modifier.height(6.dp))
-                            Text(L.voice.agyVoiceCallUi.end, color = Color.White.copy(alpha = 0.7f), fontSize = 11.5.sp)
+                            Text(L.voice.agyVoiceCallUi.end, color = Color.White.copy(alpha = 0.7f), fontSize = 11.5.sp, modifier = Modifier.clearAndSetSemantics { })
                         }
                     }
                 }

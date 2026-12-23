@@ -3,6 +3,7 @@ package ai.picodev.i18n
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -19,12 +20,11 @@ import java.util.concurrent.TimeUnit
  * Community languages: translations hosted in the Pico-Dev-RSS repository on GitHub. The app ships only English,
  * so every other language comes from here (or is made by the user).
  *
- * The repository's LanguagePacks/index.json lists every pack with its SHA-256; a pack is
- * LanguagePacks/<id>.json, downloaded from that same repository, so the file always matches the hash.
+ * The repository's index.json (rebuilt by its publish workflow) lists every pack with its SHA-256; a pack is
+ * languages/<code>/<id>.json, downloaded from the commit that last changed it, so the file always matches the hash.
  * Downloads are saved byte for byte by [LanguageManager.installRepoPack]: an installed pack's SHA-256 against the
  * index tells whether an update is waiting. Nothing is fetched until the Language page (or a tool) asks for the list,
- * or, while the app is in a community language, the startup update check ([LanguageUpdateCheck]) looks for a newer
- * pack in the same LanguagePacks/index.json (an installed pack's hash is compared with the one listed there).
+ * or, on launch while the app is in a community language, [LanguageUpdateCheck] looks for that language's update.
  */
 object LanguageRepo {
     const val REPO = "HassanDevo/Pico-Dev-RSS"
@@ -32,9 +32,8 @@ object LanguageRepo {
     const val CONTRIBUTING = "$PAGE/blob/main/LanguagePacks/README.md"
     const val SHARE_FORM = "$PAGE/issues/new"
     const val PROBLEM_FORM = "$PAGE/issues/new"
-    const val REQUEST_FORM = "$PAGE/issues/new"
-    private const val RAW = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main"
-    /** The language index in our resource repository. */
+    private const val RAW = "https://raw.githubusercontent.com/$REPO/main"
+    /** The language index in Pico Dev's resource repository. */
     const val INDEX_URL = "$RAW/LanguagePacks/index.json"
     private const val MAX_SIZE = 8L * 1024 * 1024
 
@@ -54,7 +53,7 @@ object LanguageRepo {
         /** The language's id in the app once downloaded. */
         val localId: String get() = LanguageManager.repoId(id)
         val percent: Int get() = if (total <= 0) 0 else (translated * 100L / total).toInt().coerceIn(0, 100)
-        /** The pack file in our resource repository. */
+        /** The pack file in Pico Dev's resource repository. */
         val url: String get() = "$RAW/$path"
         val pageUrl: String get() = "$PAGE/blob/main/$path"
     }
@@ -112,8 +111,7 @@ object LanguageRepo {
         if (loadedCache) return
         loadedCache = true
         if (packs.isNotEmpty()) return
-        runCatching { cacheFile().takeIf { it.exists() }?.readText()?.let { packs = parse(it) } }
-        recheck()
+        runCatching { cacheFile().takeIf { it.exists() }?.readText()?.let { publish(parse(it)) } }
     }
 
     /**
@@ -138,6 +136,18 @@ object LanguageRepo {
     }
 
     /**
+     * Shows [list] with each pack's state, in one step: the rows never show "Download" for a moment before they find
+     * out the pack is installed.
+     */
+    private fun publish(list: List<Pack>) {
+        val s = statesOf(list)
+        Snapshot.withMutableSnapshot {
+            packs = list
+            states = s
+        }
+    }
+
+    /**
      * Fetches the list from GitHub (the Language page calls it each time it opens; [maxAgeMs] skips a fetch made
      * moments ago). On failure the saved list stays and [error] says why.
      */
@@ -152,10 +162,9 @@ object LanguageRepo {
                 val text = fetchIndex()
                 val list = parse(text)
                 runCatching { cacheFile().writeText(text) }
-                packs = list
+                publish(list)
                 fetchedAt = System.currentTimeMillis()
                 error = null
-                recheck()
                 Result.success(list)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -216,8 +225,12 @@ object LanguageRepo {
 
     /** Recomputes [states] from the installed files. Call off the main thread. */
     fun recheck() {
+        states = statesOf(packs)
+    }
+
+    private fun statesOf(list: List<Pack>): Map<String, State> {
         val installed = LanguageManager.repoPackIds().toSet()
-        states = packs.associate { p ->
+        return list.associate { p ->
             p.id to when {
                 p.id !in installed -> State.AVAILABLE
                 installedSha(p.id) == p.sha256 -> State.INSTALLED

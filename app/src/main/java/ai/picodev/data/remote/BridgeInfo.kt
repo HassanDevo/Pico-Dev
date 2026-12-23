@@ -12,14 +12,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import ai.picodev.i18n.L
+import ai.picodev.ui.agents.AgentUninstallInfo
 
 /**
  * What the connected IDE bridge (local or on a server) says about itself:
- *  - its version, which must be the app's version (the bridge bundled with this release keeps the beta number),
+ *  - its version, which must be the app's version (the bridge is built with the app's version.json),
  *  - the Antigravity CLI (`agy`) on its machine: where it is, its `agy --version`, and a way to install it.
  */
 object BridgeInfo {
@@ -119,7 +121,33 @@ object BridgeInfo {
     }
 
     /** Runs the official installer on the bridge's machine and follows its output. */
-    fun installAgy(onFinished: (Boolean) -> Unit = {}) = runAgyJob("install", onFinished)
+    fun installAgy(onFinished: (Boolean) -> Unit = {}) = runAgyJob("install", onFinished = onFinished)
+
+    /** Inspects what uninstalling agy will remove (binary size/paths and optional ~/.gemini data size/paths). */
+    suspend fun agyUninstallInfo(): Result<AgentUninstallInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("${base()}/api/agy/cli/uninstall-info").get().build()
+            AgyBridgeService.instance.client.newCall(req).execute().use { r ->
+                when {
+                    r.code == 404 -> error("The bridge is older than the app (no agy uninstall). Update the bridge.")
+                    !r.isSuccessful -> error("The bridge answered HTTP ${r.code}")
+                    else -> AgentUninstallInfo.fromJson(JSONObject(r.body?.string().orEmpty()))
+                }
+            }
+        }
+    }
+
+    /** Stops the managed agy hub, removes the agy binary (+ leftover .old files), and optionally deletes ~/.gemini. */
+    fun uninstallAgy(deleteData: Boolean, onFinished: (Boolean) -> Unit = {}) {
+        val body = JSONObject().put("delete_data", deleteData).toString()
+        runAgyJob("uninstall", body = body) { ok ->
+            ai.picodev.ui.components.AppToastHelper.showToast(
+                if (ok) "Antigravity CLI uninstalled" else "Antigravity CLI uninstall failed",
+                if (ok) ai.picodev.ui.components.ChatToastType.SUCCESS else ai.picodev.ui.components.ChatToastType.ERROR
+            )
+            onFinished(ok)
+        }
+    }
 
     private val _agyUpdatedTo = MutableStateFlow<String?>(null)
     /** The agy version the last Check for updates installed (the server was restarted for it), or null. */
@@ -148,12 +176,15 @@ object BridgeInfo {
         }
     }
 
-    private fun runAgyJob(action: String, onFinished: (Boolean) -> Unit) {
+    private fun runAgyJob(action: String, body: String = "{}", onFinished: (Boolean) -> Unit = {}) {
         val label = action.replaceFirstChar { it.uppercase() }
-        if (action == "update") _agyUpdatedTo.value = null
+        if (action == "update" || action == "uninstall") _agyUpdatedTo.value = null
         scope.launch {
             val started = runCatching {
-                val req = Request.Builder().url("${base()}/api/agy/cli/$action").post("{}".toRequestBody(null)).build()
+                val req = Request.Builder()
+                    .url("${base()}/api/agy/cli/$action")
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
                 AgyBridgeService.instance.client.newCall(req).execute().use { r ->
                     if (r.code == 404) error("The bridge is older than the app (no agy $action). Update the bridge.")
                     JSONObject(r.body?.string().orEmpty())
@@ -188,14 +219,12 @@ object BridgeInfo {
     /** `-1` when the bridge is older than the app, `1` when newer, `0` when equal. */
     fun compareBridgeToApp(bridge: String): Int {
         if (bridge == appVersion) return 0
-        // Pico Dev 1.0.0 ships the bridge built from the same beta source; keep its numbering, so the two match.
-        if (appVersion == PICO_DEV_RELEASE && bridge == BUNDLED_BRIDGE_VERSION) return 0
         // bridges built before versioning always reported a fixed "2.0.0": that is an old bridge, not a newer one
         if (bridge == LEGACY_VERSION) return -1
         return compareVersions(bridge, appVersion)
     }
 
-    /** Compares versions like "2.0.4" and "2.0.4-beta.2" number by number; a beta comes before its release. */
+    /** Compare the base version, then the stage (alpha < beta < rc < final), then the stage number. */
     fun compareVersions(a: String, b: String): Int {
         fun numbers(v: String) = v.split('.').map { part -> part.filter(Char::isDigit).toIntOrNull() ?: 0 }
         fun compare(x: List<Int>, y: List<Int>): Int {
@@ -210,17 +239,19 @@ object BridgeInfo {
         compare(numbers(aMain), numbers(bMain)).let { if (it != 0) return it }
         return when {
             aPre == bPre -> 0
-            aPre.isEmpty() -> 1 // a is the release, b a beta of it
+            aPre.isEmpty() -> 1
             bPre.isEmpty() -> -1
-            else -> compare(numbers(aPre), numbers(bPre))
+            else -> {
+                // Alphabetical order covers alpha, beta and rc, and gives other stages a consistent order.
+                val stage = aPre.takeWhile { it.isLetter() }.compareTo(bPre.takeWhile { it.isLetter() }, ignoreCase = true)
+                if (stage != 0) stage.compareTo(0) else compare(numbers(aPre), numbers(bPre))
+            }
         }
     }
 
     // -------------------------------------------------------------------------------- "Later"
 
     private const val LEGACY_VERSION = "2.0.0"
-    private const val PICO_DEV_RELEASE = "1.0.0"
-    private const val BUNDLED_BRIDGE_VERSION = "2.0.5-beta.7"
 
     private val _snoozedFor = MutableStateFlow<String?>(null)
     /** The bridge version whose update dialog was answered with "Later". Lives only until the app process ends, so the dialog comes back on the next launch. */
@@ -228,5 +259,34 @@ object BridgeInfo {
 
     fun snooze(bridgeVersion: String) {
         _snoozedFor.value = bridgeVersion
+    }
+
+    // -------------------------------------------------------------------------------- agy minimum version
+
+    /** The oldest agy Pico Dev supports well: an older one gets a one-time "Update Antigravity CLI" dialog. */
+    const val AGY_MIN_VERSION = "1.5.20"
+
+    /** The installed agy is older than [AGY_MIN_VERSION] (false while its version is unknown). */
+    fun isAgyOutdated(cli: AgyCli?): Boolean =
+        cli != null && cli.installed && cli.version.isNotBlank() && compareVersions(cli.version, AGY_MIN_VERSION) < 0
+
+    private val _agyUpdateSnoozed = MutableStateFlow(false)
+    /** The agy update dialog was answered or closed: hidden until the app process ends. */
+    val agyUpdateSnoozed: StateFlow<Boolean> = _agyUpdateSnoozed.asStateFlow()
+
+    fun snoozeAgyUpdate() {
+        _agyUpdateSnoozed.value = true
+    }
+
+    private const val AGY_PREFS = "agy_cli"
+    private const val KEY_UPDATE_DECLINED_FOR = "update_declined_for"
+
+    /** "No, don't ask again" was answered for this [AGY_MIN_VERSION]: a higher minimum asks once more. Reads disk. */
+    fun isAgyUpdateDeclined(context: Context): Boolean =
+        context.getSharedPreferences(AGY_PREFS, Context.MODE_PRIVATE).getString(KEY_UPDATE_DECLINED_FOR, null) == AGY_MIN_VERSION
+
+    fun declineAgyUpdate(context: Context) {
+        _agyUpdateSnoozed.value = true
+        context.getSharedPreferences(AGY_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_UPDATE_DECLINED_FOR, AGY_MIN_VERSION).apply()
     }
 }

@@ -13,21 +13,15 @@ import (
 
 // Android has no /etc/resolv.conf, so Go's own resolver (CGO is off) falls back to [::1]:53 and every lookup
 // fails. Use the nameservers of the Termux prefix instead, or public ones as a last resort.
-func init() {
+func Configure() {
 	if _, err := os.Stat("/etc/resolv.conf"); err == nil {
 		return
 	}
 	var files []string
-	prefix := os.Getenv("PREFIX")
-	if prefix == "" {
-		// The bridge is launched with PREFIX, but keep a home-derived fallback: never another app's private directory.
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			prefix = filepath.Join(filepath.Dir(home), "usr")
-		}
-	}
-	if prefix != "" {
+	if prefix := os.Getenv("PREFIX"); prefix != "" {
 		files = append(files, filepath.Join(prefix, "etc", "resolv.conf"))
 	}
+	files = append(files, "/data/data/com.termux/files/usr/etc/resolv.conf")
 	var servers []string
 	for _, f := range files {
 		if servers = readNameservers(f); len(servers) > 0 {

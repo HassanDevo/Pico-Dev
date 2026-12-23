@@ -168,10 +168,10 @@ sudo apt install -y nodejs
 Create the user (skip if you already have one) and make sure it can log in over SSH:
 
 ```bash
-sudo adduser Pico Dev
+sudo adduser picodev
 ```
 
-Everything below is done **as that user** (`su - Pico Dev` or SSH in as `Pico Dev`).
+Everything below is done **as that user** (`su - picodev` or SSH in as `picodev`).
 
 ---
 
@@ -212,9 +212,9 @@ The app looks for the bridge at `~/.picodev/agy_ide_bridge` by default (`~` is t
 
 ```bash
 # from your PC
-ssh Pico Dev@your.server 'mkdir -p ~/.picodev'
-scp agy_ide_bridge_linux_amd64 Pico Dev@your.server:~/.picodev/agy_ide_bridge
-ssh Pico Dev@your.server 'chmod +x ~/.picodev/agy_ide_bridge'
+ssh picodev@your.server 'mkdir -p ~/.picodev'
+scp agy_ide_bridge_linux_amd64 picodev@your.server:~/.picodev/agy_ide_bridge
+ssh picodev@your.server 'chmod +x ~/.picodev/agy_ide_bridge'
 ```
 
 `chmod +x` is required: a file copied with `scp` is often not executable.
@@ -301,8 +301,8 @@ On your PC (or on the phone with any SSH app):
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/picodev_server -C "picodev-phone"
-ssh-copy-id -i ~/.ssh/picodev_server.pub Pico Dev@your.server
-ssh -i ~/.ssh/picodev_server Pico Dev@your.server        # must log in without a password
+ssh-copy-id -i ~/.ssh/picodev_server.pub picodev@your.server
+ssh -i ~/.ssh/picodev_server picodev@your.server        # must log in without a password
 ```
 
 Then get the **private** key (`~/.ssh/picodev_server`, the file without `.pub`) to the phone: copy its text and use
@@ -719,8 +719,8 @@ The app never updates anything on the server. You update these yourself:
 * **The bridge** (after you update the app or the source): build the new binary (step 3.1), then in the app tap
   **Stop**, copy it over, **Start**:
   ```bash
-  scp agy_ide_bridge_linux_amd64 Pico Dev@your.server:~/.picodev/agy_ide_bridge.new
-  ssh Pico Dev@your.server 'chmod +x ~/.picodev/agy_ide_bridge.new && mv -f ~/.picodev/agy_ide_bridge.new ~/.picodev/agy_ide_bridge'
+  scp agy_ide_bridge_linux_amd64 picodev@your.server:~/.picodev/agy_ide_bridge.new
+  ssh picodev@your.server 'chmod +x ~/.picodev/agy_ide_bridge.new && mv -f ~/.picodev/agy_ide_bridge.new ~/.picodev/agy_ide_bridge'
   ```
   Copying to `.new` and then `mv` avoids "Text file busy" and half-written files. Tap **Restart server** (or **Start**)
   in the app afterwards. The app compares the bridge's version with its own on every launch and shows an

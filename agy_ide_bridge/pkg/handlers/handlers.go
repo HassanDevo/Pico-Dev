@@ -9,16 +9,19 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gemini-server/pkg/buildinfo"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 
 	_ "modernc.org/sqlite"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +32,7 @@ import (
 	"gemini-server/pkg/config"
 	"gemini-server/pkg/hub"
 	"gemini-server/pkg/models"
+	"gemini-server/pkg/procgroup"
 	"gemini-server/pkg/scanner"
 	"gemini-server/pkg/transcript"
 )
@@ -45,8 +49,9 @@ type Broadcaster interface {
 type Handler struct {
 	Cfg        *config.Config
 	HubManager *hub.HubManager
-	Hub        Broadcaster
-	OnShutdown func()
+	Hub             Broadcaster
+	OnShutdown      func()
+	OnResetWebProxy func()
 
 	// for GET /api/debug/report (the app's Troubleshoot page): the security token (only to mask it and to test the hub
 	// with the app's header, never sent back), this run's log file, the command line and the agents turned off
@@ -108,12 +113,14 @@ func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 	hubStatus := "stopped"
 	hubCsrfToken := ""
 	hubError := ""
+	hubDataDir := ""
 	var hubLogs []string
 
 	if h.HubManager != nil {
 		hubActive = h.HubManager.IsRunning()
 		hubPort = h.HubManager.HubPort
 		hubStatus, hubCsrfToken, hubError, hubLogs = h.HubManager.GetStatusInfo()
+		hubDataDir = h.HubManager.DataDirName()
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":    "ok",
@@ -124,6 +131,7 @@ func (h *Handler) StatusHandler(w http.ResponseWriter, r *http.Request) {
 			"active":     hubActive,
 			"status":     hubStatus,
 			"port":       hubPort,
+			"data_dir":   hubDataDir,
 			"csrf_token": hubCsrfToken,
 			"address":    fmt.Sprintf("http://127.0.0.1:%s", hubPort),
 			"error":      hubError,
@@ -654,28 +662,47 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 	var size int64
 
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRestoreArchiveBytes+(1<<20))
 		err := r.ParseMultipartForm(128 << 20)
 		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive is larger than a conversation restore allows"})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Failed to parse multipart form: " + err.Error()})
 			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
 		}
 		file, _, err := r.FormFile("file")
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No 'file' in multipart form: " + err.Error()})
 			return
 		}
-		defer file.Close()
 
 		tempZip := filepath.Join(tempDir, "upload.zip")
 		out, err := os.Create(tempZip)
 		if err != nil {
+			file.Close()
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create temp zip: " + err.Error()})
 			return
 		}
-		n, err := io.Copy(out, file)
+		n, err := io.Copy(out, io.LimitReader(file, maxRestoreArchiveBytes+1))
 		out.Close()
+		file.Close()
+		if r.MultipartForm != nil {
+			// release multipart temp spill files before unpacking so large restores do not hold 3x disk space
+			_ = r.MultipartForm.RemoveAll()
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save temp zip: " + err.Error()})
+			return
+		}
+		if n > maxRestoreArchiveBytes {
+			_ = os.Remove(tempZip)
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive is larger than a conversation restore allows"})
 			return
 		}
 		f, err := os.Open(tempZip)
@@ -693,10 +720,15 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create temp zip: " + err.Error()})
 			return
 		}
-		n, err := io.Copy(out, r.Body)
+		n, err := io.Copy(out, io.LimitReader(r.Body, maxRestoreArchiveBytes+1))
 		out.Close()
 		if err != nil || n == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Empty or invalid archive stream"})
+			return
+		}
+		if n > maxRestoreArchiveBytes {
+			_ = os.Remove(tempZip)
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive is larger than a conversation restore allows"})
 			return
 		}
 		f, err := os.Open(tempZip)
@@ -714,6 +746,10 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid zip/.picodev format: " + err.Error()})
 		return
 	}
+	if len(zipReader.File) > maxRestoreEntries {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive holds more entries than a conversation restore allows"})
+		return
+	}
 
 	targetBaseDir := h.Cfg.AppDataDir
 	targetConvsDir := filepath.Join(targetBaseDir, "conversations")
@@ -724,6 +760,8 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 	_ = os.MkdirAll(targetBrainDir, 0755)
 	_ = os.MkdirAll(targetAnnDir, 0755)
 
+	// 1. Which conversation the archive holds (its manifest, else the first conversations/<id>.db or brain/<id>/), before
+	//    anything is written: one archive restores one conversation, never others
 	var detectedConvID string
 	var manifestTitle string
 	for _, file := range zipReader.File {
@@ -771,10 +809,26 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// 3. Unpack that conversation's files only
+	// 3. Unpack that conversation's files into a staging folder first, then move them into place once every member
+	//    passes the size and integrity checks: a rejected or corrupted archive never leaves partial data behind.
 	ownsPath := func(rel string) bool {
 		return rel == detectedConvID || strings.HasPrefix(rel, detectedConvID+".") || strings.HasPrefix(rel, detectedConvID+"/")
 	}
+	stageDir, err := os.MkdirTemp(targetBaseDir, ".restore-stage-*")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create restore staging dir: " + err.Error()})
+		return
+	}
+	defer os.RemoveAll(stageDir)
+
+	type stagedFile struct {
+		src  string
+		dst  string
+		mode os.FileMode
+	}
+	var stagedDirs []string
+	var stagedFiles []stagedFile
+	var extracted int64
 	for _, file := range zipReader.File {
 		cleanName := filepath.Clean(file.Name)
 		if strings.HasPrefix(cleanName, "..") || strings.HasPrefix(cleanName, "/") || strings.HasPrefix(cleanName, "\\") {
@@ -792,24 +846,72 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		if file.FileInfo().IsDir() {
-			_ = os.MkdirAll(destPath, 0755)
+			stagedDirs = append(stagedDirs, destPath)
 			continue
 		}
-		_ = os.MkdirAll(filepath.Dir(destPath), 0755)
+		remaining := maxRestoreTotalBytes - extracted
+		if remaining < 0 {
+			remaining = 0
+		}
+		if file.UncompressedSize64 > uint64(maxRestoreEntryBytes) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive holds a file larger than a conversation restore allows"})
+			return
+		}
+		if file.UncompressedSize64 > uint64(remaining) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive is larger than a conversation restore allows"})
+			return
+		}
 		rc, err := file.Open()
 		if err != nil {
-			continue
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Failed to read archive entry: " + err.Error()})
+			return
 		}
 		mode := file.Mode().Perm()
 		if mode == 0 {
 			mode = 0644
 		}
-		outFile, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
-		if err == nil {
-			_, _ = io.Copy(outFile, rc)
-			outFile.Close()
+		stageMode := mode | 0600
+		entryCap := maxRestoreEntryBytes
+		if remaining < entryCap {
+			entryCap = remaining
 		}
+		stagePath := filepath.Join(stageDir, fmt.Sprintf("f_%d", len(stagedFiles)))
+		outFile, err := os.OpenFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, stageMode)
+		if err != nil {
+			rc.Close()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to stage restore file: " + err.Error()})
+			return
+		}
+		written, copyErr := io.Copy(outFile, io.LimitReader(rc, entryCap+1))
+		closeErr := outFile.Close()
 		rc.Close()
+		extracted += written
+		if written > maxRestoreEntryBytes || extracted > maxRestoreTotalBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive is larger than a conversation restore allows"})
+			return
+		}
+		if copyErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Corrupted archive entry: " + copyErr.Error()})
+			return
+		}
+		if closeErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to write restore file: " + closeErr.Error()})
+			return
+		}
+		stagedFiles = append(stagedFiles, stagedFile{src: stagePath, dst: destPath, mode: mode})
+	}
+	for _, dir := range stagedDirs {
+		_ = os.MkdirAll(dir, 0755)
+	}
+	for _, sf := range stagedFiles {
+		if err := os.MkdirAll(filepath.Dir(sf.dst), 0755); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create restore directory: " + err.Error()})
+			return
+		}
+		if err := moveRestoredFile(sf.src, sf.dst, sf.mode); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to install restored file: " + err.Error()})
+			return
+		}
 	}
 
 	now := time.Now().UTC()
@@ -922,7 +1024,7 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		Title:        title,
 		CreatedAt:    nowFormatted,
 		LastActivity: nowFormatted,
-		StepsCount:   1,
+		StepsCount:   0, // Unknown until the hub opens the restored trajectory.
 		IsRunning:    false,
 	}
 
@@ -1179,9 +1281,15 @@ func (h *Handler) FsBrowseHandler(w http.ResponseWriter, r *http.Request) {
 
 	var subdirs []models.ProjectSummary
 	var items []models.FsItemNode
+	// Android's storage layer can list a name twice (seen: "Android" in /sdcard); the app keys rows by path
+	seen := make(map[string]struct{}, len(entries))
 
 	for _, e := range entries {
 		name := e.Name()
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
 		fullPath := filepath.Join(dir, name)
 		var size int64
 		var modTime int64
@@ -1447,6 +1555,66 @@ func expandHome(p string) string {
 // fileReadUnsizedCap: files that report no size (/proc, /sys) are read up to this; their size is only known by reading.
 const fileReadUnsizedCap = 16 << 20
 
+// A conversation restore writes an uploaded zip to the app's data dir and then unpacks it. Both steps are capped: a
+// zip can declare small members and still produce a huge stream, and many members can fill the disk just as well as
+// one big one. The limits are per archive, per member and in total.
+// Variables rather than constants so a test can lower them: a 2 GB archive in a unit test would cost more than
+// the check it proves.
+var (
+	maxRestoreArchiveBytes int64 = 2 << 30
+	maxRestoreEntryBytes   int64 = 2 << 30
+	maxRestoreTotalBytes   int64 = 2 << 30
+	maxRestoreEntries      int   = 10_000
+)
+
+func moveRestoredFile(src, dst string, mode os.FileMode) error {
+	if err := os.Rename(src, dst); err == nil {
+		if mode != 0 && (mode|0600) != mode {
+			_ = os.Chmod(dst, mode)
+		}
+		return nil
+	}
+	return copyRestoredFile(src, dst, mode)
+}
+
+func copyRestoredFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".restore-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		return err
+	}
+	if mode != 0 {
+		if err := tmp.Chmod(mode); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	_ = os.Remove(src)
+	return nil
+}
+
 // FileReadHandler sends a file's bytes with what they are: X-File-Category ("text", "image" or "binary", judged from the
 // first bytes), X-File-Mime and X-File-Size. The file is streamed, never held in memory whole: a few reads of a big file
 // at once (a 300 MB program opened in the IDE) used to fill the phone's memory and freeze it.
@@ -1591,6 +1759,8 @@ func (h *Handler) FileSaveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Path = expandHome(req.Path)
+	editorFileWrites.Lock()
+	defer editorFileWrites.Unlock()
 
 	// Hash Conflict Check
 	if req.ExpectedHash != "" && !req.Force {
@@ -1630,24 +1800,37 @@ func writeFileKeepMode(path string, data []byte) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
+	return stageEditorFile(path, data, nil)
+}
+
+// Keep the staged file in the same directory so the final rename replaces one file atomically.
+func stageEditorFile(path string, data []byte, beforeCommit func() error) error {
 	mode := os.FileMode(0644)
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, mode); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".picodev-save-*")
+	if err != nil {
 		return err
 	}
-	// WriteFile's mode is reduced by the umask; set the original one exactly
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		_ = os.Remove(tmpPath)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return nil
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (h *Handler) FilePatchHandler(w http.ResponseWriter, r *http.Request) {
@@ -1657,6 +1840,8 @@ func (h *Handler) FilePatchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Path = expandHome(req.Path)
+	editorFileWrites.Lock()
+	defer editorFileWrites.Unlock()
 
 	raw, err := os.ReadFile(req.Path)
 	if err != nil {
@@ -1803,11 +1988,60 @@ func copyRecursive(src, dst string) error {
 	return os.WriteFile(dst, data, 0644)
 }
 
+// rgText is ripgrep's JSON text: {"text": …}, or {"bytes": base64} when it is not valid UTF-8.
+type rgText struct {
+	Text  string `json:"text"`
+	Bytes string `json:"bytes"`
+}
+
+func (t rgText) String() string {
+	if t.Text == "" && t.Bytes != "" {
+		if b, err := base64.StdEncoding.DecodeString(t.Bytes); err == nil {
+			return string(b)
+		}
+	}
+	return t.Text
+}
+
+// rgJSONSearch runs ripgrep with --json ("--" keeps a query that starts with '-' from being read as a flag).
+func rgJSONSearch(query, dir string) []models.SearchMatch {
+	cmd := exec.Command("rg", "--json", "-e", query, "--", dir)
+	procgroup.HideConsole(cmd)
+	output, _ := cmd.Output()
+	matches := []models.SearchMatch{}
+	for _, line := range bytes.Split(output, []byte("\n")) {
+		var ev struct {
+			Type string `json:"type"`
+			Data struct {
+				Path       rgText `json:"path"`
+				Lines      rgText `json:"lines"`
+				LineNumber int    `json:"line_number"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(line, &ev) != nil || ev.Type != "match" {
+			continue
+		}
+		matches = append(matches, models.SearchMatch{
+			Path:       ev.Data.Path.String(),
+			LineNumber: ev.Data.LineNumber,
+			LineText:   strings.TrimSpace(ev.Data.Lines.String()),
+		})
+	}
+	return matches
+}
+
 func (h *Handler) FileSearchHandler(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query().Get("q")
 	dir := r.URL.Query().Get("dir")
 	if dir == "" {
 		dir = h.Cfg.ProjectsBaseDir
+	}
+
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		// a path:line:text split breaks on Windows paths (C:\…) and file names with ':': ripgrep's JSON on desktops
+		// (the phone keeps the text form it always used)
+		writeJSON(w, http.StatusOK, rgJSONSearch(query, dir))
+		return
 	}
 
 	cmd := exec.Command("rg", "-n", "--no-heading", "-e", query, "--", dir)
@@ -1876,6 +2110,12 @@ func (h *Handler) UploadHandler(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Printf("[UPLOAD] Saved attachment: %s (%d bytes) at %s\n", uniqueName, len(buffer), targetPath)
 
+	// /attachments/ serves the startup workspace's attachments; a file saved in another project names that project
+	attachmentURL := fmt.Sprintf("%s/attachments/%s", publicBaseURL(r, h.Cfg.Port), uniqueName)
+	if wsDir != h.Cfg.WorkspaceDir {
+		attachmentURL += "?project=" + url.QueryEscape(wsDir)
+	}
+
 	writeJSON(w, http.StatusOK, models.ChatAttachment{
 		ID:        fmt.Sprintf("att_%d", time.Now().UnixMilli()),
 		Name:      req.Filename,
@@ -1883,7 +2123,7 @@ func (h *Handler) UploadHandler(w http.ResponseWriter, r *http.Request) {
 		Path:      targetPath,
 		IsImage:   isImage,
 		Size:      len(buffer),
-		URL:       fmt.Sprintf("%s/attachments/%s", publicBaseURL(r, h.Cfg.Port), uniqueName),
+		URL:       attachmentURL,
 	})
 }
 
@@ -1892,8 +2132,15 @@ func (h *Handler) ArtifactsFileServer() http.Handler {
 }
 
 func (h *Handler) AttachmentsFileServer() http.Handler {
-	targetDir := filepath.Join(h.Cfg.WorkspaceDir, ".gemini", "attachments")
-	return http.StripPrefix("/attachments/", http.FileServer(http.Dir(targetDir)))
+	defaultDir := filepath.Join(h.Cfg.WorkspaceDir, ".gemini", "attachments")
+	return http.StripPrefix("/attachments/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// ?project=<dir>: an upload saved in that project's .gemini/attachments (UploadHandler)
+		dir := defaultDir
+		if p := r.URL.Query().Get("project"); p != "" && dirExists(p) {
+			dir = filepath.Join(p, ".gemini", "attachments")
+		}
+		http.FileServer(http.Dir(dir)).ServeHTTP(w, r)
+	}))
 }
 
 func dirExists(path string) bool {
@@ -1979,14 +2226,13 @@ func (h *Handler) McpConfigHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func injectTermuxEnvIfNeeded(rawContent string) string {
-	prefix := os.Getenv("PREFIX")
-	if prefix == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			prefix = filepath.Join(filepath.Dir(home), "usr")
-		}
-	}
+	home, _ := os.UserHomeDir()
+	prefix := agyTermuxPrefix(home)
 	if prefix == "" {
 		return rawContent
+	}
+	if home == "" {
+		home = filepath.Join(filepath.Dir(prefix), "home")
 	}
 	libTermuxExec := filepath.Join(prefix, "lib", "libtermux-exec.so")
 	if _, err := os.Stat(libTermuxExec); err != nil {
@@ -2014,11 +2260,7 @@ func injectTermuxEnvIfNeeded(rawContent string) string {
 				envMap["LD_PRELOAD"] = libTermuxExec
 			}
 			if _, hasPath := envMap["PATH"]; !hasPath {
-				parts := []string{filepath.Join(prefix, "bin")}
-				if home, _ := os.UserHomeDir(); home != "" {
-					parts = append([]string{filepath.Join(home, ".local", "bin")}, parts...)
-				}
-				envMap["PATH"] = strings.Join(append(parts, "/system/bin"), ":")
+				envMap["PATH"] = filepath.Join(home, ".local", "bin") + ":" + filepath.Join(prefix, "bin") + ":/system/bin"
 			}
 			sMap["env"] = envMap
 		}

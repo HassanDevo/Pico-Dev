@@ -1,94 +1,14 @@
-// ---------------------------------------------------------------------------------------------------- version.json
-// version.json has the stable release at the top level and, for testers, a beta in "beta" (version_code, version_name
-// like 1.0.0-beta.1, changelog). Every release, beta or stable, takes the next version_code: the biggest one in the
-// file + 1. A build makes the newest of the two (the higher version_code): the beta while it is newer, else the stable
-// release (an older beta block just stays in the file and nobody gets it). Installed stable apps read only the top
-// level; a beta app reads both and updates to the newer one (data/updater/AppUpdateManager.kt). The same rule names the
-// APKs and the GitHub release (scripts/release_version.py) and gives the bridge its version (agy_ide_bridge/pkg/buildinfo).
-// The file's shape is checked here, when the build is configured; its version_codes against its git history by the
-// checkVersionJson task, before every build.
-val versionFile = rootProject.file("version.json")
+import ai.picodev.build.ReleaseConfig
+import ai.picodev.build.StrictJson
+import ai.picodev.guide.GuideWriter
+import com.android.build.api.variant.ResValue
 
-class ReleaseVersion(val code: Int, val name: String, val isBeta: Boolean)
-
-fun versionJsonError(message: String): Nothing = throw GradleException("version.json: $message")
-
-fun shown(value: Any?): String = if (value is String) "\"$value\"" else value.toString()
-
-/** The numbers of "1.0.0", or of the "1.0.0" in "1.0.0-beta.1". */
-fun versionNumbers(name: String): List<Int> = name.substringBefore('-').split('.').map { it.toInt() }
-
-fun compareNumbers(a: List<Int>, b: List<Int>): Int =
-    a.zip(b).map { (x, y) -> x.compareTo(y) }.firstOrNull { it != 0 } ?: a.size.compareTo(b.size)
-
-/** Checks one release of version.json (the top level, or the "beta" block) and reads its version. */
-fun readRelease(json: Map<*, *>, beta: Boolean): ReleaseVersion {
-    val where = if (beta) " in \"beta\"" else ""
-    val allowed = if (beta) listOf("version_code", "version_name", "changelog")
-    else listOf("version_code", "version_name", "min_supported_version_code", "changelog", "is_critical", "beta")
-    val unknown = json.keys.map { it.toString() }.filter { it !in allowed }
-    if (unknown.isNotEmpty()) versionJsonError(
-        "unknown ${unknown.joinToString { "\"$it\"" }}$where (a typo? the keys are ${allowed.joinToString()})")
-
-    val code = json["version_code"]
-    if (code !is Long || code !in 1L..2_100_000_000L) versionJsonError(
-        if (code == null) "\"version_code\" is missing$where"
-        else "\"version_code\"$where must be a whole number without quotes, not ${shown(code)}")
-
-    val name = json["version_name"]
-    val pattern = if (beta) Regex("""\d+\.\d+\.\d+-beta\.[1-9]\d*""") else Regex("""\d+\.\d+\.\d+""")
-    if (name !is String || !pattern.matches(name)) versionJsonError(
-        if (name == null) "\"version_name\" is missing$where"
-        else "\"version_name\"$where must look like ${if (beta) "1.0.0-beta.1" else "1.0.0"}, not ${shown(name)}")
-
-    val changelog = json["changelog"]
-    if (changelog !is List<*> || changelog.isEmpty()) versionJsonError(
-        if (changelog == null) "\"changelog\" is missing$where"
-        else "\"changelog\"$where must be a list of lines, like [\"Fixed X\", \"Added Y\"]")
-    changelog.forEachIndexed { i, line ->
-        if (line !is String || line.isBlank()) versionJsonError("line ${i + 1} of \"changelog\"$where must be text, not ${shown(line)}")
-    }
-
-    if (!beta) {
-        val min = json["min_supported_version_code"]
-        if (min != null && (min !is Long || min < 0 || min > code)) versionJsonError(
-            "\"min_supported_version_code\" must be a whole number from 0 to version_code ($code), not ${shown(min)}")
-        val critical = json["is_critical"]
-        if (critical != null && critical !is Boolean) versionJsonError("\"is_critical\" must be true or false, not ${shown(critical)}")
-    }
-    return ReleaseVersion(code.toInt(), name, beta)
-}
-
-val versionData: Map<*, *> = run {
-    if (!versionFile.exists()) versionJsonError("not found at ${versionFile.path}")
-    val parsed = try {
-        StrictJson.parse(versionFile.readText())
-    } catch (e: IllegalArgumentException) {
-        versionJsonError(e.message ?: "not valid JSON")
-    }
-    parsed as? Map<*, *> ?: versionJsonError("must be one JSON object, { … }")
-}
-val stableRelease = readRelease(versionData, beta = false)
-val betaRelease: ReleaseVersion? = when (val block = versionData["beta"]) {
-    null -> null
-    is Map<*, *> -> readRelease(block, beta = true)
-    else -> versionJsonError("\"beta\" must be a block like { \"version_code\": …, \"version_name\": …, \"changelog\": […] }, not ${shown(block)}")
-}
-
-/** What this build makes: the newer of the stable release and the beta. */
-val appRelease: ReleaseVersion = betaRelease?.let { beta ->
-    if (beta.code == stableRelease.code) versionJsonError(
-        "the beta and the stable release both have version_code ${beta.code}: every release takes its own number, the biggest one in the file + 1")
-    if (beta.code < stableRelease.code) stableRelease
-    else if (compareNumbers(versionNumbers(beta.name), versionNumbers(stableRelease.name)) <= 0) versionJsonError(
-        "the beta ${beta.name} is newer than the stable release ${stableRelease.name} (version_code ${beta.code} > ${stableRelease.code}), " +
-            "so it must be a beta of a later version than ${stableRelease.name}")
-    else beta
-} ?: stableRelease
-
-val appVersionCode = appRelease.code
-val appVersionName = appRelease.name
-val isBetaBuild = appRelease.isBeta
+// The highest version_code determines the build, the bridge version and the release assets.
+// ReleaseConfig validates the current file. CheckVersionJsonTask also checks its history.
+val releaseConfig = ReleaseConfig(project)
+val versionFile = releaseConfig.versionFile
+val isBetaBuild = releaseConfig.isBeta
+val isAlphaBuild = releaseConfig.isAlpha
 
 // The IDE bridge (Go) reports the same version as the app: its build embeds a copy of version.json, refreshed here on
 // every Gradle build so the two can never differ and nobody has to remember it (it picks the newer release the same way).
@@ -102,15 +22,13 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
-  alias(libs.plugins.wire)
 }
 
 // The CPU the APK is built for. The normal build is arm64 (phones); `-Pabi=x86_64` makes the x86_64 one (emulators,
 // Intel/AMD Chromebooks). The local environment has to match it: the bridge (GOARCH), the bundled glibc
 // (src/abi/<abi>/assets) and the native libraries packaged.
-val targetAbi = (findProperty("abi") as String?)?.trim()?.ifEmpty { null } ?: "arm64"
-require(targetAbi == "arm64" || targetAbi == "x86_64") { "-Pabi must be arm64 or x86_64, not $targetAbi" }
-val isX86 = targetAbi == "x86_64"
+val targetAbi = releaseConfig.targetAbi
+val isX86 = releaseConfig.isX86
 
 // The rooted Ubuntu chroot runs a Linux build of the bridge (~4 MB), so the normal arm64 release leaves it out and the
 // chroot one carries it: `-Pchroot=true` (PicoDev-v<version>-chroot.apk). The x86_64 APK always has it (there is one
@@ -123,6 +41,31 @@ fun hasChroot(buildType: String): Boolean = isX86 || when (chrootProp) {
     "false" -> false
     else -> buildType == "debug"
 }
+// The Network Interceptor engine (../netcap, Go, ~7.5 MB) is downloaded by the app the first time it is used, so most
+// users never carry it. netcap/release.json has its version; the release workflow (scripts/netcap_release/netcap_release.sh
+// ci) publishes netcap-v<version> when it's new and writes the SHA-256 of the published files into the file before the
+// APKs are built (locally: `netcap_release.sh pin`). Debug builds pack a fresh build of ../netcap instead
+// (assets/bin/netcap.xz, used when present). `-Pnetcap=download` leaves it out of a debug build (to test the
+// download), `-Pnetcap=bundle` packs it into a release build.
+val netcapProp = (findProperty("netcap") as String?)?.trim()?.lowercase()?.ifEmpty { null }
+require(netcapProp == null || netcapProp == "bundle" || netcapProp == "download") { "-Pnetcap must be bundle or download, not $netcapProp" }
+fun bundlesNetcap(buildType: String): Boolean = when (netcapProp) {
+    "bundle" -> true
+    "download" -> false
+    else -> buildType == "debug"
+}
+val netcapPin: Map<*, *> = rootProject.file("netcap/release.json").let { f ->
+    if (!f.exists()) throw GradleException("netcap/release.json is missing (the engine's pinned version)")
+    StrictJson.parse(f.readText()) as? Map<*, *> ?: throw GradleException("netcap/release.json must be one JSON object")
+}
+val netcapVersion = netcapPin["version"] as? String ?: throw GradleException("netcap/release.json needs \"version\"")
+val netcapArch = if (isX86) "amd64" else "arm64"
+// the pinned file of this APK's CPU: only builds that download the engine need it (checkNetcapPin)
+val netcapAsset = (netcapPin["assets"] as? Map<*, *>)?.get(netcapArch) as? Map<*, *>
+val netcapSha256 = netcapAsset?.get("sha256") as? String
+val netcapSize = (netcapAsset?.get("size") as? Number)?.toLong() ?: 0L
+val netcapUrl = "https://github.com/HassanDevo/Pico-Dev/releases/download/netcap-v$netcapVersion/netcap-$netcapVersion-android-$netcapArch.xz"
+
 // the APK's name suffix in a release: the in-app updater downloads the file of its own kind
 val apkSuffix = when {
     isX86 -> "-x86_64"
@@ -134,12 +77,14 @@ android {
     namespace = "ai.picodev"
     compileSdk = 37
     compileSdkMinor = 2
+    ndkVersion = libs.versions.androidNdk.get()
     defaultConfig {
-        applicationId = "ai.picodev"
+        applicationId = releaseConfig.appId("release")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 28
-        versionCode = appVersionCode
-        versionName = appVersionName
+        versionCode = releaseConfig.versionCode
+        versionName = releaseConfig.versionName
         // The arm64 build's local environment (glibc, proot, IDE bridge, bootstrap) is arm64 only, but armeabi-v7a is
         // kept so 32-bit ARM phones can install the app and use server mode (bridge on a PC); x86/x86_64 copies of
         // dependency libraries stay out of it. The x86_64 build has only x86_64 ones.
@@ -148,14 +93,17 @@ android {
         buildConfigField("String", "TARGET_ABI", "\"$targetAbi\"")
         // "", "-chroot" or "-x86_64": the release file the in-app updater downloads (PicoDev-v<version><suffix>.apk)
         buildConfigField("String", "APK_SUFFIX", "\"$apkSuffix\"")
-        // a beta build (version.json's beta is newer than its stable release): its updater follows the betas too
+        // the Network Interceptor engine this APK downloads (NetcapManager checks the SHA-256)
+        buildConfigField("String", "NETCAP_VERSION", "\"$netcapVersion\"")
+        buildConfigField("String", "NETCAP_URL", "\"$netcapUrl\"")
+        buildConfigField("String", "NETCAP_SHA256", "\"${netcapSha256 ?: ""}\"")
+        buildConfigField("long", "NETCAP_SIZE", "${netcapSize}L")
         buildConfigField("boolean", "IS_BETA", "$isBetaBuild")
+        buildConfigField("boolean", "IS_ALPHA", "$isAlphaBuild")
     }
 
     // the glibc runtime of this build's CPU (assets/glibc-min-<abi>.tar.xz)
     sourceSets.getByName("main").assets.srcDir("src/abi/$targetAbi/assets")
-    // a beta release is "PicoDev Beta" on the home screen (src/beta/res); debug builds stay "PicoDev Dev"
-    if (isBetaBuild) sourceSets.getByName("release").res.srcDir("src/beta/res")
 
     signingConfigs {
         // Bundled debug key: GitHub builds stay debug-signed and future debug updates install over earlier ones.
@@ -173,8 +121,8 @@ android {
         }
     }
 
-    // Local ports differ per app so they can all run side by side: the old com.termux build uses 1234/1235/8765,
-    // release and debug both use ai.picodev, so the debug-only ports below cannot collide with another install
+    // Separate port sets also keep the chroot, netcap and mini app offsets distinct.
+    val sideBySide = releaseConfig.appId("release") != ReleaseConfig.STABLE_APP_ID
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debug")
@@ -193,9 +141,9 @@ android {
             buildConfigField("boolean", "HAS_CHROOT", "${hasChroot("debug")}")
         }
         release {
-            buildConfigField("int", "BRIDGE_PORT", "1236")
-            buildConfigField("int", "HUB_PORT", "1237")
-            buildConfigField("int", "BROWSER_MCP_PORT", "8767")
+            buildConfigField("int", "BRIDGE_PORT", if (sideBySide) "1240" else "1236")
+            buildConfigField("int", "HUB_PORT", if (sideBySide) "1241" else "1237")
+            buildConfigField("int", "BROWSER_MCP_PORT", if (sideBySide) "8769" else "8767")
             buildConfigField("boolean", "HAS_CHROOT", "${hasChroot("release")}")
             isMinifyEnabled = true
             isShrinkResources = true
@@ -229,6 +177,7 @@ android {
       compose = true
       aidl = false
       buildConfig = true
+      resValues = true
       shaders = false
     }
 
@@ -250,6 +199,11 @@ android {
         // (Big5, EUC-JP, GBK…, 1.1 MB) that regex matching never uses; its Unicode tables (tables/CR_*) stay
         excludes += "tables/Transcoder_*"
       }
+      jniLibs {
+        // On-device models: LiteRT-LM's native library (22 MB) is not in the APK. The bridge downloads it from Google's
+        // Maven when the user turns the feature on, and LocalLlmEngine loads it with System.load (pkg/localllm)
+        excludes += "**/liblitertlm_jni.so"
+      }
     }
 
     testOptions {
@@ -264,6 +218,7 @@ kotlin {
 dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
+  implementation(libs.bundles.eta.chat)
   androidTestImplementation(composeBom)
 
   // Core Android dependencies
@@ -271,7 +226,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
   implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
-  implementation("androidx.work:work-runtime-ktx:2.10.0")
+  implementation("androidx.work:work-runtime-ktx:2.10.5")
   // Home-screen widgets (chats, quick actions, one chat, scripts): Compose-style code drawn as RemoteViews
   implementation("androidx.glance:glance-appwidget:1.2.0")
   implementation("androidx.glance:glance-material3:1.2.0")
@@ -297,7 +252,6 @@ dependencies {
   implementation(libs.androidx.webkit)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.androidx.datastore.preferences)
-  implementation("com.telemetrydeck:kotlin-sdk:6.0.1")
 
   // Image Loading (Coil for Markdown Images and IDE Asset Viewer)
   implementation("io.coil-kt:coil-compose:2.7.0")
@@ -313,16 +267,21 @@ dependencies {
 
   // Pure Java/Kotlin SSH Client (Persistent Termux SSH connection pool)
   implementation("com.github.mwiede:jsch:0.2.20")
-  // Private Space crypto (Bouncy Castle provider; Android 7 lacks the newer JCE algorithms)
+
+  // On-device models (Google AI Edge LiteRT-LM, the engine of AI Edge Gallery): only its Kotlin API is packaged, the
+  // native library is downloaded at runtime (see packaging.jniLibs). Same version as RuntimeVersion in the bridge's
+  // pkg/localllm: change both together.
+  implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.1")
+  implementation("com.google.zxing:core:3.5.3")
   implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 
   // HTML Parser & Web Content Scraper (Free Web Search & Webpage Reader)
   implementation("org.jsoup:jsoup:1.18.3")
 
   // Sora Editor (Industry standard Android Code Editor)
-  implementation("io.github.Rosemoe.sora-editor:editor:0.23.6")
-  implementation("io.github.Rosemoe.sora-editor:language-textmate:0.23.6")
-  implementation("io.github.Rosemoe.sora-editor:language-java:0.23.6")
+  implementation("io.github.rosemoe:editor:0.23.7")
+  implementation("io.github.rosemoe:language-textmate:0.23.7")
+  implementation("io.github.rosemoe:language-java:0.23.7")
 
   // Archive and Compression Utilities (Supports tar, xz, ar, deb extraction)
   implementation("org.apache.commons:commons-compress:1.26.1")
@@ -332,7 +291,7 @@ dependencies {
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 
   // Termux Terminal Emulator with Native PTY Support (Terminal View is compiled from source)
-  implementation("com.github.termux.termux-app:terminal-emulator:v0.118.1")
+  implementation(project(":termux-terminal-emulator"))
   implementation("com.google.guava:listenablefuture:1.0")
 
   // Local tests: jUnit, coroutines, Android runner
@@ -345,9 +304,11 @@ dependencies {
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.espresso.core)
 
-  // Wire Protobuf & gRPC runtime
-  implementation(libs.wire.runtime)
-  implementation(libs.wire.grpc.client)
+  implementation(project(":wire-proto"))
+  implementation(project(":i18n-core"))
+  implementation(project(":chat-models"))
+  implementation(project(":chat-engine"))
+  implementation(project(":pet-engine"))
 
   // Navigation
   implementation(libs.androidx.navigation3.ui)
@@ -355,20 +316,11 @@ dependencies {
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 }
 
+val okhttpVersion = libs.versions.okhttp.get()
 configurations.all {
   resolutionStrategy {
-    force("com.squareup.okhttp3:okhttp:4.12.0")
-    force("com.squareup.okhttp3:okhttp-android:4.12.0")
-  }
-}
-
-wire {
-  sourcePath {
-    srcDir("src/main/proto")
-  }
-  kotlin {
-    rpcRole = "client"
-    rpcCallStyle = "suspending"
+    force("com.squareup.okhttp3:okhttp:$okhttpVersion")
+    force("com.squareup.okhttp3:okhttp-android:$okhttpVersion")
   }
 }
 
@@ -402,7 +354,7 @@ val buildAgyIdeBridge = tasks.register<Exec>("buildAgyIdeBridge") {
   } else {
     environment("CGO_ENABLED", "0")
   }
-  commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+  commandLine("go", "build", "-ldflags=-s -w -checklinkname=0", "-o", rawFile.absolutePath, "main.go")
 }
 
 // The rooted Ubuntu chroot runs a plain Linux build of the bridge: the Android one asks for Android's linker
@@ -421,7 +373,7 @@ val buildAgyIdeBridgeLinux = tasks.register<Exec>("buildAgyIdeBridgeLinux") {
   environment("GOOS", "linux")
   environment("GOARCH", if (isX86) "amd64" else "arm64")
   environment("CGO_ENABLED", "0")
-  commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+  commandLine("go", "build", "-ldflags=-s -w -checklinkname=0", "-o", rawFile.absolutePath, "main.go")
 }
 
 // It is packed only into the builds with the Ubuntu chroot (hasChroot): from each variant's own generated folder
@@ -449,6 +401,56 @@ val compressAgyIdeBridge = tasks.register<Exec>("compressAgyIdeBridge") {
   commandLine("sh", "-c", "xz -6 -T1 -c \"$1\" > \"$2\"", "sh", rawFile.absolutePath, File(binDir, "agy_ide_bridge.xz").absolutePath)
 }
 
+// The Network Interceptor engine built from ../netcap for the builds that pack it (bundlesNetcap: debug ones by
+// default), xz-compressed into their own assets by NetcapAssetTask. Release builds download the pinned one instead.
+val netcapRaw = layout.buildDirectory.file("intermediates/netcap/netcap")
+val buildNetcap = tasks.register<Exec>("buildNetcap") {
+  val sourceDir = layout.projectDirectory.dir("../netcap")
+  val rawFile = netcapRaw.get().asFile
+
+  doFirst {
+    rawFile.parentFile.mkdirs()
+  }
+
+  workingDir = sourceDir.asFile
+  environment("GOOS", "android")
+  environment("GOARCH", if (isX86) "amd64" else "arm64")
+  if (isX86) {
+    // android/amd64 links only through cgo, with the NDK's clang (the same as the bridge)
+    val host = if (System.getProperty("os.name").startsWith("Mac")) "darwin-x86_64" else "linux-x86_64"
+    val sdkDir = androidComponents.sdkComponents.sdkDirectory.get().asFile
+    val ndkRoots = listOfNotNull(System.getenv("ANDROID_NDK_HOME"), System.getenv("ANDROID_NDK_LATEST_HOME")).map(::File) +
+      (sdkDir.resolve("ndk").listFiles()?.sortedByDescending { it.name } ?: emptyList())
+    val clang = ndkRoots.map { File(it, "toolchains/llvm/prebuilt/$host/bin/x86_64-linux-android24-clang") }.firstOrNull { it.exists() }
+      ?: throw GradleException("The x86_64 build needs the Android NDK (Go links netcap with its clang): install one in $sdkDir/ndk or set ANDROID_NDK_HOME")
+    environment("CGO_ENABLED", "1")
+    environment("CC", clang.absolutePath)
+  } else {
+    environment("CGO_ENABLED", "0")
+  }
+  commandLine("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -X picodev/netcap/cli.Version=$netcapVersion-local",
+    "-o", rawFile.absolutePath, "./cmd/netcap")
+}
+
+// A build that downloads the engine must pin the published file's SHA-256 (an APK without it could never get one).
+val checkNetcapPin = tasks.register("checkNetcapPin") {
+  val missing = netcapSha256 == null
+  val message = "netcap/release.json has no SHA-256 for the $netcapArch engine $netcapVersion, which this build downloads: " +
+    "the release workflow writes it (scripts/netcap_release/netcap_release.sh ci); for a local build run " +
+    "`bash scripts/netcap_release/netcap_release.sh pin`, or build with -Pnetcap=bundle"
+  doFirst { if (missing) throw GradleException(message) }
+}
+tasks.configureEach {
+  if ((name == "preReleaseBuild" && !bundlesNetcap("release")) || (name == "preDebugBuild" && !bundlesNetcap("debug"))) {
+    dependsOn(checkNetcapPin)
+  }
+}
+
+// Builds before the download wrote the engine into src/main/assets/bin, where every build would package it: removed.
+val deleteLegacyNetcapAsset = tasks.register<Delete>("deleteLegacyNetcapAsset") {
+  delete(layout.projectDirectory.file("src/main/assets/bin/netcap.xz"))
+}
+
 val copyScriptsToAssets = tasks.register<Copy>("copyScriptsToAssets") {
   from(layout.projectDirectory.file("../scripts/backup_bootstrap.sh")) {
     rename { "backup_bootstrap" }
@@ -472,17 +474,18 @@ val copyScriptsToAssets = tasks.register<Copy>("copyScriptsToAssets") {
 }
 
 tasks.named("preBuild") {
-  // Build the bridge from this checkout: its repository index path and version must match the app.
-  dependsOn(deleteLegacyLinuxBridgeAsset, copyScriptsToAssets, compressAgyIdeBridge)
+  dependsOn(compressAgyIdeBridge, deleteLegacyNetcapAsset, deleteLegacyLinuxBridgeAsset, copyScriptsToAssets)
 }
 
 
 
 
 // Bundle built-in extensions. The app-owned runtime lives in src/main/assets/browser-runtime.
+// google-flow is no longer shipped: phones that already have it keep their copy (copyAssets never deletes), new
+// installs don't get it. Its source stays in extensions/ for the runtime tests.
 val bundleBrowserExtensions by tasks.registering(Sync::class) {
     from(rootProject.file("extensions")) {
-        exclude("**/test/**", "**/node_modules/**", "**/.storage/**", "**/.picodev-state/**")
+        exclude("**/test/**", "**/node_modules/**", "**/.storage/**", "**/.picodev-state/**", "google-flow/**")
     }
     into(layout.buildDirectory.dir("generated/browserExtensionAssets/browser-extensions"))
 }
@@ -506,8 +509,8 @@ android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("ge
 tasks.named("preBuild").configure { dependsOn(bundleMiniAppDocs) }
 
 /**
- * am.apk: the Java code of the Linux system's `am` command (termux-am), built from the termux-am submodule
- * (termux/TermuxAm, see termux-am-build/build.gradle.kts) so that it sends intents as ai.picodev. Termux's own one says
+ * am.apk: the Java code of the Linux system's `am` command (termux-am), built from the vendored termux-am source
+ * (termux/TermuxAm, see termux-am-build/build.gradle.kts) so it sends intents as the host app. Termux's own one says
  * com.termux, which Android refuses for this app; TermuxRelocation puts ours in place of it. Each app variant gets the
  * same build type of it (debug app: debug am.apk, release app: release am.apk) as assets/bin/am.apk, from its own
  * generated folder so variants built together can't mix them up.
@@ -557,12 +560,36 @@ abstract class LinuxBridgeAssetTask : DefaultTask() {
     }
 }
 
+/** The Network Interceptor engine for the builds that pack it, xz-compressed into <outputDir>/bin/netcap.xz. */
+abstract class NetcapAssetTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val rawEngine: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun compress() {
+        val bin = outputDir.get().asFile.resolve("bin")
+        bin.deleteRecursively()
+        bin.mkdirs()
+        val xz = ProcessBuilder("xz", "-6", "-T1", "-c", rawEngine.get().asFile.absolutePath)
+            .redirectOutput(File(bin, "netcap.xz"))
+            .redirectError(ProcessBuilder.Redirect.INHERIT)
+            .start()
+        if (xz.waitFor() != 0) throw GradleException("xz failed to compress ${rawEngine.get().asFile}")
+    }
+}
+
 // Changelog: the app's "What's new" page is built from the git history of version.json, one entry per version_code
 // (the newest commit of each wins, dated by that commit). The version.json being built is used for its own version, so
 // an uncommitted bump shows up too. Needs the full history: CI checks out with fetch-depth 0. Without git (or with a
-// shallow clone) only the current version is listed. Betas ("beta" in version.json) are listed only in a beta build,
-// and only the ones newer than its stable release (the current beta round): stable users never see them.
+// shallow clone) only the current file is listed. A prerelease build also shows its own channel since the last stable.
 abstract class GenerateChangelogTask : DefaultTask() {
+    @get:Input
+    abstract val activeChannel: Property<String>
+
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val versionJson: RegularFileProperty
@@ -609,11 +636,22 @@ abstract class GenerateChangelogTask : DefaultTask() {
     fun generate() {
         data class Entry(val code: Int, val name: String, val date: String?, val changes: List<String>)
         val byCode = LinkedHashMap<Int, Entry>()
-        val betas = LinkedHashMap<Int, Entry>()
-        fun betaOf(json: Map<String, Any?>, date: String?): Entry? {
-            val beta = json["beta"] as? Map<*, *> ?: return null
-            val code = (beta["version_code"] as? Number)?.toInt() ?: return null
-            return Entry(code, beta["version_name"]?.toString() ?: "?", date, changesOf(beta["changelog"]))
+        val channel = activeChannel.get()
+        val current = parse(versionJson.get().asFile.readText()) ?: throw GradleException("Cannot read version.json")
+        val stableCode = (current["version_code"] as Number).toInt()
+
+        fun add(json: Map<*, *>, date: String?) {
+            val code = (json["version_code"] as? Number)?.toInt() ?: return
+            if (date != null && code in byCode) return
+            byCode[code] = Entry(code, json["version_name"]?.toString() ?: "?", date ?: byCode[code]?.date, changesOf(json["changelog"]))
+        }
+
+        fun addReleases(json: Map<String, Any?>, date: String?) {
+            add(json, date)
+            if (channel == "stable") return
+            val prerelease = json[channel] as? Map<*, *> ?: return
+            val code = (prerelease["version_code"] as? Number)?.toInt() ?: return
+            if (code > stableCode) add(prerelease, date)
         }
 
         // newest first: the first commit seen for a version_code is its latest edit
@@ -624,19 +662,9 @@ abstract class GenerateChangelogTask : DefaultTask() {
             val sha = line.substringBefore(' ')
             val date = line.substringAfter(' ').take(10)
             val json = git("show", "$sha:version.json")?.let(::parse) ?: return@forEach
-            betaOf(json, date)?.let { if (it.code !in betas) betas[it.code] = it }
-            val code = (json["version_code"] as? Number)?.toInt() ?: return@forEach
-            if (code in byCode) return@forEach
-            byCode[code] = Entry(code, json["version_name"]?.toString() ?: "?", date, changesOf(json["changelog"]))
+            addReleases(json, date)
         }
-
-        parse(versionJson.get().asFile.readText())?.let { json ->
-            val code = (json["version_code"] as? Number)?.toInt() ?: return@let
-            byCode[code] = Entry(code, json["version_name"]?.toString() ?: "?", byCode[code]?.date, changesOf(json["changelog"]))
-            betaOf(json, null)?.let { betas[it.code] = it.copy(date = betas[it.code]?.date) }
-            // the betas after the stable release: none in a stable build, the betas of this round in a beta build
-            betas.values.filter { it.code > code }.forEach { byCode[it.code] = it }
-        }
+        addReleases(current, null)
 
         val body = byCode.values.sortedByDescending { it.code }.joinToString(",\n") { e ->
             "        ChangelogEntry(${e.code}, ${kotlinString(e.name)}, ${e.date?.let(::kotlinString) ?: "null"}, listOf(" +
@@ -665,140 +693,182 @@ abstract class GenerateChangelogTask : DefaultTask() {
 }
 
 val generateChangelog = tasks.register<GenerateChangelogTask>("generateChangelog") {
+    activeChannel.set(releaseConfig.channel)
     versionJson.set(versionFile)
     repoDir.set(rootProject.layout.projectDirectory)
     outputDir.set(layout.buildDirectory.dir("generated/changelog/kotlin"))
 }
 
-// App languages: every text the app shows is a key in src/main/assets/i18n/en.json (English, the source). This writes
-// ai.picodev.i18n.L from it: one accessor per key (L.settings.dialog.themes), numbered in the file's order. English is
-// the literal inside the accessor, so in English nothing is looked up; another language is one array read
-// (ai.picodev.i18n.I18n). Keys: segments of letters and digits, starting lowercase, at least two ("area.name").
-// A value is a text ("Show more ({left} left)": {left} becomes a parameter) or plural forms
-// ({"one": "{count} file", "other": "{count} files"}: a function taking count first). The same en.json ships in the
-// APK: the language editor, language_mcp and the loader of other languages read the keys from it.
-// Adding texts: scripts/i18n/extract_strings.py (see its header).
-abstract class GenerateStringsTask : DefaultTask() {
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val englishJson: RegularFileProperty
+// Keep the existing task path for callers that generate the strings without compiling the app.
+tasks.register("generateStrings") {
+    dependsOn(":i18n-core:generateStrings")
+}
+
+/**
+ * Settings search: reads every `searchableSetting(…)` / `SearchableSetting(…)` call in the app's sources (the rows of the Settings
+ * pages, see ui/settings/search/SettingsSearchApi.kt) and writes GeneratedSettingsIndex: each row's page, title and
+ * hint (as the L texts, so search follows the app's language), keywords, sub-page and Jarvis key. The arguments must be
+ * plain (SettingsSection.X, L.a.b.c, string literals): anything else stops the build with the file and line.
+ */
+abstract class GenerateSettingsIndexTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
+
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val englishJson: RegularFileProperty
+
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    abstract val guideNotes: RegularFileProperty
+
+    @get:Input abstract val guideVersion: Property<String>
+    @get:Input abstract val alphaChannel: Property<Boolean>
+    @get:OutputDirectory abstract val guideAssets: DirectoryProperty
+
+    private class Row(val id: String, val section: String, val title: String, val hint: String?, val keywords: String, val page: String?, val jarvis: String?)
 
     private fun kotlinString(s: String) = "\"" + s
         .replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
         .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
 
-    private class Node(val name: String) {
-        val children = LinkedHashMap<String, Node>()
-        val leaves = ArrayList<String>()
+    /** The arguments of the call whose "(" is just before [from], split at its own commas; null when it never closes. */
+    private fun splitArgs(t: String, from: Int): List<String>? {
+        val args = ArrayList<String>()
+        var depth = 0
+        var i = from
+        var argStart = from
+        while (i < t.length) {
+            val c = t[i]
+            when {
+                c == '"' -> {
+                    i++
+                    while (i < t.length && t[i] != '"') { if (t[i] == '\\') i++; i++ }
+                }
+                c == '\'' -> {
+                    i++
+                    while (i < t.length && t[i] != '\'') { if (t[i] == '\\') i++; i++ }
+                }
+                c == '/' && i + 1 < t.length && t[i + 1] == '/' -> { while (i < t.length && t[i] != '\n') i++ }
+                c == '(' || c == '[' || c == '{' -> depth++
+                c == ')' || c == ']' || c == '}' -> {
+                    if (depth == 0) {
+                        val last = t.substring(argStart, i).trim()
+                        if (last.isNotEmpty()) args += last
+                        return args
+                    }
+                    depth--
+                }
+                c == ',' && depth == 0 -> { args += t.substring(argStart, i).trim(); argStart = i + 1 }
+            }
+            i++
+        }
+        return null
     }
 
     @TaskAction
     fun generate() {
-        val file = englishJson.get().asFile
-        fun fail(message: String): Nothing = throw GradleException("${file.name}: $message")
-        val root = StrictJson.parse(file.readText()) as? Map<*, *> ?: fail("must be a JSON object")
-        val strings = root["strings"] as? Map<*, *> ?: fail("needs a \"strings\" object")
-        val keywords = setOf("as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface",
-            "is", "null", "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof",
-            "val", "var", "when", "while")
-        val segment = Regex("[a-z][A-Za-z0-9]*")
-        val placeholder = Regex("\\{([A-Za-z_][A-Za-z0-9_]*)\\}")
-        val forms = listOf("zero", "one", "two", "few", "many", "other")
-
-        val top = Node("L")
-        val members = LinkedHashMap<String, String>() // full key -> member source
-        val fingerprintSource = StringBuilder()
-        strings.entries.forEachIndexed { index, (rawKey, value) ->
-            val key = rawKey.toString()
-            val parts = key.split('.')
-            if (parts.size < 2) fail("\"$key\": a key needs an area and a name, like \"chat.send\"")
-            parts.forEach { p ->
-                if (!segment.matches(p)) fail("\"$key\": \"$p\" must start with a lowercase letter and have only letters and digits")
-                if (p in keywords) fail("\"$key\": \"$p\" is a Kotlin keyword or reserved here, pick another name")
-            }
-            var node = top
-            parts.dropLast(1).forEach { p ->
-                if (p in node.leaves) fail("\"$key\": \"$p\" is already a text, it can't also hold texts")
-                node = node.children.getOrPut(p) { Node(p) }
-            }
-            val leaf = parts.last()
-            if (leaf in node.children) fail("\"$key\": \"$leaf\" already holds texts, it can't also be a text")
-            node.leaves += leaf
-            fun params(text: String) = placeholder.findAll(text).map { it.groupValues[1] }.distinct().toList().onEach {
-                if (it in keywords) fail("\"$key\": the placeholder {$it} is a Kotlin keyword, pick another name")
-            }
-            fun call(fn: String, head: String, names: List<String>): String {
-                val sig = names.joinToString(", ") { "$it: Any?" }
-                val args = names.joinToString(", ") { "${kotlinString(it)}, $it" }
-                return if (names.size <= 3) "fun $leaf($sig): String = I18n.$fn($head, $args)"
-                else "fun $leaf($sig): String = I18n.${fn}v($head, arrayOf(${names.joinToString(", ") { kotlinString(it) }}), arrayOf(${names.joinToString(", ")}))"
-            }
-            members[key] = when (value) {
-                is String -> {
-                    fingerprintSource.append(key).append('\n')
-                    val names = params(value)
-                    if (names.isEmpty()) "val $leaf: String get() = I18n.s($index, ${kotlinString(value)})"
-                    else call("f", "$index, ${kotlinString(value)}", names)
+        val start = Regex("""(?<![\w$])(searchableSetting|SearchableSetting)\s*\(""")
+        val sectionRe = Regex("""^(?:[\w.]*\.)?SettingsSection\.([A-Z][A-Z0-9_]*)$""")
+        val textRe = Regex("""^L(\.[A-Za-z_][A-Za-z0-9_]*)+$""")
+        val literalRe = Regex("""^"((?:[^"\\$]|\\.)*)"$""")
+        val names = listOf("section", "title", "hint", "keywords", "page", "jarvis")
+        val rows = LinkedHashMap<String, Row>()
+        sources.files.filter { it.isFile && it.name.endsWith(".kt") && it.name != "SettingsSearchApi.kt" }.sortedBy { it.path }.forEach { f ->
+            val text = f.readText()
+            if (!text.contains("earchableSetting")) return@forEach
+            for (m in start.findAll(text)) {
+                val lineStart = text.lastIndexOf('\n', m.range.first) + 1
+                val before = text.substring(lineStart, m.range.first).trimStart()
+                // not calls: definitions and comments
+                if (before.startsWith("//") || before.startsWith("*") || before.startsWith("/*") || Regex("""\bfun\b""").containsMatchIn(before)) continue
+                val line = text.substring(0, m.range.first).count { it == '\n' } + 1
+                val where = "src/main/java/${f.path.substringAfter("/src/main/java/")}:$line"
+                fun fail(msg: String): Nothing = throw GradleException("Settings search index, $where: $msg")
+                val args = splitArgs(text, m.range.last + 1) ?: fail("the call never closes")
+                val values = HashMap<String, String>()
+                var pos = 0
+                for (a in args) {
+                    val named = Regex("""^([a-zA-Z]+)\s*=(?!=)\s*(.+)$""", RegexOption.DOT_MATCHES_ALL).find(a)
+                    if (named != null && named.groupValues[1] in names) values[named.groupValues[1]] = named.groupValues[2].trim()
+                    else if (named != null && named.groupValues[1] == "content") continue
+                    else if (a.startsWith("{")) continue // a trailing content lambda written inside the parentheses
+                    else { if (pos >= 4) fail("too many arguments"); values[names[pos++]] = a }
                 }
-                is Map<*, *> -> {
-                    fingerprintSource.append(key).append("#\n")
-                    value.keys.forEach { if (it !in forms) fail("\"$key\": plural forms are ${forms.joinToString()}, not \"$it\"") }
-                    val other = value["other"] as? String ?: fail("\"$key\": plural forms need \"other\"")
-                    val one = value["one"] as? String ?: other
-                    val names = value.values.flatMap { params(it.toString()) }.distinct().filter { it != "count" }
-                    val sig = (listOf("count: Int") + names.map { "$it: Any?" }).joinToString(", ")
-                    val args = names.joinToString("") { ", ${kotlinString(it)}, $it" }
-                    "fun $leaf($sig): String = I18n.p($index, count, ${kotlinString(one)}, ${kotlinString(other)}$args)"
+                val section = values["section"]?.let { sectionRe.find(it)?.groupValues?.get(1) }
+                    ?: fail("the first argument must be SettingsSection.X (found: ${values["section"]})")
+                val title = values["title"]?.takeIf { textRe.matches(it) }
+                    ?: fail("the title must be an L text like L.settings.x.y (found: ${values["title"]})")
+                val hint = values["hint"]?.let { if (it == "null") null else it.takeIf { h -> textRe.matches(h) } ?: fail("hint must be an L text (found: $it)") }
+                fun literal(name: String): String? = values[name]?.let {
+                    if (it == "null") null else literalRe.find(it)?.groupValues?.get(1)?.replace("\\\"", "\"")?.replace("\\\\", "\\")
+                        ?: fail("$name must be a plain string literal (found: $it)")
                 }
-                else -> fail("\"$key\": a text or an object of plural forms, not $value")
+                val keywords = literal("keywords").orEmpty().replace('\t', ' ').replace('\n', ' ')
+                val page = literal("page")
+                val jarvis = literal("jarvis")
+                val id = section + (page?.let { ":$it" } ?: "") + "/" + title.removePrefix("L.")
+                rows.putIfAbsent(id, Row(id, section, title, hint, keywords, page, jarvis))
             }
         }
 
-        // FNV-1a over the key list: changes when a key is added, removed, moved or changes kind
-        var h = -0x340d631b7bdddcdbL
-        fingerprintSource.toString().forEach { c -> h = (h xor c.code.toLong()) * 0x100000001b3L }
-        val fingerprint = "%016x".format(h)
+        val list = rows.values.toList()
         val out = StringBuilder()
-        out.append("package ai.picodev.i18n\n\n")
-        out.append("// Generated by the generateStrings Gradle task from src/main/assets/i18n/en.json. Do not edit.\n")
-        out.append("@Suppress(\"ClassName\", \"unused\", \"FunctionName\", \"ObjectPropertyName\")\n")
-        fun write(node: Node, path: String, indent: String) {
-            node.leaves.forEach { out.append(indent).append(members.getValue(if (path.isEmpty()) it else "$path.$it")).append('\n') }
-            node.children.values.forEach { child ->
-                out.append(indent).append("object ${child.name} {\n")
-                write(child, if (path.isEmpty()) child.name else "$path.${child.name}", "$indent    ")
-                out.append(indent).append("}\n")
+        out.append("package ai.picodev.ui.settings.search\n\n")
+        out.append("import ai.picodev.i18n.L\nimport ai.picodev.ui.settings.SettingsSection\n\n")
+        out.append("/** Written by the generateSettingsIndex build task from the searchableSetting(…) / SearchableSetting(…) calls. Don't edit. */\n")
+        out.append("internal object GeneratedSettingsIndex {\n")
+        out.append("    const val COUNT = ${list.size}\n\n")
+        // id, page, keywords, Jarvis key: tab-separated lines, in string constants of a safe size
+        val data = list.joinToString("\n") { r -> listOf(r.id, r.page.orEmpty(), r.keywords, r.jarvis.orEmpty()).joinToString("\t") }
+        val chunks = data.chunked(16000).ifEmpty { listOf("") }
+        chunks.forEachIndexed { i, c -> out.append("    private const val D$i = ${kotlinString(c)}\n") }
+        out.append("\n    /** One line per row: id, page, keywords, Jarvis key (tab-separated, empty = none). */\n")
+        out.append("    val DATA: String get() = ${chunks.indices.joinToString(" + ") { "D$it" }}\n")
+        // big `when`s split into functions of 400 branches (a method's code has a size limit)
+        fun whenFun(name: String, type: String, default: String, value: (Row) -> String) {
+            val parts = list.indices.chunked(400)
+            out.append("\n    fun $name(i: Int): $type = when (i / 400) {\n")
+            parts.forEachIndexed { p, _ -> out.append("        $p -> ${name}$p(i)\n") }
+            out.append("        else -> $default\n    }\n")
+            parts.forEachIndexed { p, idx ->
+                out.append("\n    private fun ${name}$p(i: Int): $type = when (i) {\n")
+                idx.forEach { i -> out.append("        $i -> ${value(list[i])}\n") }
+                out.append("        else -> $default\n    }\n")
             }
         }
-        out.append("object L {\n")
-        out.append("    /** How many texts the app has (the size of a language's table). */\n")
-        out.append("    const val COUNT: Int = ${strings.size}\n")
-        out.append("    /** Changes when a key is added, removed, moved or changes between text and plural (cached tables are then rebuilt). */\n")
-        out.append("    const val FINGERPRINT: String = \"$fingerprint\"\n")
-        write(top, "", "    ")
+        whenFun("section", "SettingsSection", "SettingsSection.MAIN") { "SettingsSection.${it.section}" }
+        whenFun("title", "String", "\"\"") { it.title }
+        whenFun("hint", "String?", "null") { it.hint ?: "null" }
         out.append("}\n")
 
-        val target = outputDir.get().asFile.resolve("ai/picodev/i18n/L.kt")
-        outputDir.get().asFile.walkBottomUp()
-            .filter { it != target && it != outputDir.get().asFile && !target.startsWith(it) }
-            .forEach { it.delete() }
-        target.parentFile.mkdirs()
-        val source = out.toString()
-        if (!target.exists() || target.readText() != source) target.writeText(source)
+        val dir = outputDir.get().asFile.resolve("ai/picodev/ui/settings/search")
+        dir.mkdirs()
+        dir.resolve("GeneratedSettingsIndex.kt").writeText(out.toString())
+        GuideWriter.write(
+            guideAssets.get().asFile, guideVersion.get(), alphaChannel.get(),
+            englishJson.get().asFile, guideNotes.get().asFile, sources.files,
+            list.map { GuideWriter.Row(it.section, it.page, it.title, it.hint, it.keywords) }
+        )
+        logger.info("Settings search index: ${list.size} rows")
     }
 }
 
-val generateStrings = tasks.register<GenerateStringsTask>("generateStrings") {
+val generateSettingsIndex = tasks.register<GenerateSettingsIndexTask>("generateSettingsIndex") {
+    sources.from(fileTree("src/main/java") { include("**/*.kt") })
+    outputDir.set(layout.buildDirectory.dir("generated/settingsIndex/kotlin"))
     englishJson.set(layout.projectDirectory.file("src/main/assets/i18n/en.json"))
-    outputDir.set(layout.buildDirectory.dir("generated/i18n/kotlin"))
+    guideNotes.set(layout.projectDirectory.file("src/main/guide/app.md"))
+    guideVersion.set("${releaseConfig.versionName} (${releaseConfig.channel}, build ${releaseConfig.versionCode})")
+    alphaChannel.set(isAlphaBuild)
+    guideAssets.set(layout.buildDirectory.dir("generated/settingsIndex/assets"))
 }
 
 // Checks version.json's version_codes against every version the file has had in git, so a release can't reuse a
 // number or go below one (the file's shape is checked when the build is configured, at the top of this file):
-//  - a new version_code must be higher than every one used before, betas included
+//  - a new version_code must be higher than every one used before, prereleases included
 //  - a version_code used before keeps its version_name (re-pushing the same version, e.g. to fix its changelog, is fine)
 //  - a version_name already released (its tag v<name> exists, made by the release workflow) keeps its version_code:
 //    its GitHub release would be overwritten. Only tags: a push whose release build failed was never released.
@@ -833,9 +903,9 @@ abstract class CheckVersionJsonTask : DefaultTask() {
         null
     }
 
-    /** (version_code, version_name) of the top level and of the "beta" block of one version.json. */
+    /** (version_code, version_name) of every channel in one version.json. */
     private fun releasesOf(json: Map<String, Any?>): List<Pair<Int, String>> =
-        listOfNotNull<Map<*, *>>(json, json["beta"] as? Map<*, *>).mapNotNull { r ->
+        listOfNotNull<Map<*, *>>(json, json["beta"] as? Map<*, *>, json["alpha"] as? Map<*, *>).mapNotNull { r ->
             val code = (r["version_code"] as? Number)?.toInt() ?: return@mapNotNull null
             val name = r["version_name"] as? String ?: return@mapNotNull null
             code to name
@@ -879,7 +949,11 @@ abstract class CheckVersionJsonTask : DefaultTask() {
         val newest = namesOfCode.keys.maxOrNull()
         val next = ((namesOfCode.keys + mine.map { it.first }).maxOrNull() ?: 0) + 1
         mine.forEach { (code, name) ->
-            val what = if ("-beta" in name) "the beta $name" else name
+            val what = when {
+                "-alpha" in name -> "the alpha $name"
+                "-beta" in name -> "the beta $name"
+                else -> name
+            }
             val used = namesOfCode[code]
             if (used != null && name !in used) fail(
                 "$what has version_code $code, which ${used.first()} already used. Every release takes a new number: use $next.")
@@ -904,151 +978,37 @@ tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(checkVersionJ
 androidComponents {
     onVariants { variant ->
         variant.sources.kotlin?.addGeneratedSourceDirectory(generateChangelog, GenerateChangelogTask::outputDir)
-        variant.sources.kotlin?.addGeneratedSourceDirectory(generateStrings, GenerateStringsTask::outputDir)
+        variant.sources.kotlin?.addGeneratedSourceDirectory(generateSettingsIndex, GenerateSettingsIndexTask::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(generateSettingsIndex, GenerateSettingsIndexTask::guideAssets)
 
-        // Pico Dev: debug builds keep the same applicationId (ai.picodev, 10 chars like com.termux) so the
-        // rewritten Termux packages and bundled binaries fit. The bridge binaries are prebuilt assets; am.apk is
-        // compiled from the vendored termux/TermuxAm source below so it sends intents as ai.picodev.
-        val amBuildType = if (variant.buildType == "release") "release" else "debug"
+        val buildType = variant.buildType ?: "release"
+        variant.applicationId.set(releaseConfig.appId(buildType))
+        // Escape Android resource string syntax so overrides such as "Sam's Alpha" stay literal.
+        val label = releaseConfig.appName(buildType).replace("\\", "\\\\").replace("\"", "\\\"").replace("'", "\\'")
+        variant.resValues.put(variant.makeResValueKey("string", "app_name"), ResValue(label, null))
+
         val termuxAm = tasks.register<TermuxAmAssetTask>("termuxAm${variant.name.replaceFirstChar { it.uppercase() }}") {
-            dependsOn(":termux-am:assemble${amBuildType.replaceFirstChar { it.uppercase() }}")
-            apkDir.set(project(":termux-am").layout.buildDirectory.dir("outputs/apk/$amBuildType"))
+            dependsOn(":termux-am:assemble${buildType.replaceFirstChar { it.uppercase() }}")
+            apkDir.set(project(":termux-am").layout.buildDirectory.dir("outputs/apk/$buildType"))
         }
         variant.sources.assets?.addGeneratedSourceDirectory(termuxAm, TermuxAmAssetTask::outputDir)
-    }
-}
 
-// A strict JSON reader for version.json: unlike a lenient parser it stops at what the phones' org.json or CI's Python
-// would refuse or read differently (a key written twice, a comma before } or ], comments, single quotes), and says
-// where. Objects are Map<String, Any?>, arrays List<Any?>, whole numbers Long, other numbers Double.
-object StrictJson {
-    fun parse(text: String): Any? = Reader(text).run {
-        space()
-        val result = value()
-        space()
-        if (i < s.length) fail("unexpected text after the end")
-        result
-    }
-
-    private class Reader(val s: String) {
-        var i = 0
-
-        fun fail(message: String): Nothing {
-            val before = s.substring(0, minOf(i, s.length))
-            val line = before.count { it == '\n' } + 1
-            val column = before.length - before.lastIndexOf('\n')
-            throw IllegalArgumentException("line $line, column $column: $message")
-        }
-
-        fun space() {
-            while (i < s.length && s[i] in " \t\r\n") i++
-        }
-
-        fun value(): Any? {
-            if (i >= s.length) fail("unexpected end of the file")
-            return when (val c = s[i]) {
-                '{' -> obj()
-                '[' -> array()
-                '"' -> string()
-                't' -> word("true", true)
-                'f' -> word("false", false)
-                'n' -> word("null", null)
-                else -> if (c == '-' || c.isDigit()) number() else fail("unexpected '$c'")
+        // the Ubuntu chroot's Linux bridge: only in the builds with the chroot (the -chroot and x86_64 APKs, debug)
+        if (hasChroot(buildType)) {
+            val linuxBridge = tasks.register<LinuxBridgeAssetTask>("linuxBridgeAsset${variant.name.replaceFirstChar { it.uppercase() }}") {
+                dependsOn(buildAgyIdeBridgeLinux)
+                rawBridge.set(agyIdeBridgeLinuxRaw)
             }
+            variant.sources.assets?.addGeneratedSourceDirectory(linuxBridge, LinuxBridgeAssetTask::outputDir)
         }
 
-        fun word(word: String, value: Any?): Any? {
-            if (!s.startsWith(word, i)) fail("unexpected '${s[i]}'")
-            i += word.length
-            return value
-        }
-
-        fun obj(): Map<String, Any?> {
-            i++ // {
-            val map = LinkedHashMap<String, Any?>()
-            space()
-            if (i < s.length && s[i] == '}') { i++; return map }
-            while (true) {
-                space()
-                if (i >= s.length) fail("missing '}'")
-                if (s[i] == '}') fail("comma before '}'")
-                if (s[i] != '"') fail("expected a key in double quotes")
-                val at = i
-                val key = string()
-                if (key in map) { i = at; fail("\"$key\" is written twice") }
-                space()
-                if (i >= s.length || s[i] != ':') fail("expected ':' after \"$key\"")
-                i++
-                space()
-                map[key] = value()
-                space()
-                if (i >= s.length) fail("missing '}'")
-                when (s[i]) {
-                    ',' -> i++
-                    '}' -> { i++; return map }
-                    else -> fail("expected ',' or '}'")
-                }
+        // the Network Interceptor engine: packed only into the builds that don't download it (debug by default)
+        if (bundlesNetcap(buildType)) {
+            val engineAsset = tasks.register<NetcapAssetTask>("netcapAsset${variant.name.replaceFirstChar { it.uppercase() }}") {
+                dependsOn(buildNetcap)
+                rawEngine.set(netcapRaw)
             }
-        }
-
-        fun array(): List<Any?> {
-            i++ // [
-            val list = ArrayList<Any?>()
-            space()
-            if (i < s.length && s[i] == ']') { i++; return list }
-            while (true) {
-                space()
-                if (i < s.length && s[i] == ']') fail("comma before ']'")
-                list += value()
-                space()
-                if (i >= s.length) fail("missing ']'")
-                when (s[i]) {
-                    ',' -> i++
-                    ']' -> { i++; return list }
-                    else -> fail("expected ',' or ']'")
-                }
-            }
-        }
-
-        fun string(): String {
-            i++ // "
-            val out = StringBuilder()
-            while (true) {
-                if (i >= s.length) fail("missing closing '\"'")
-                val c = s[i]
-                when {
-                    c == '"' -> { i++; return out.toString() }
-                    c == '\\' -> {
-                        if (i + 1 >= s.length) fail("missing closing '\"'")
-                        when (val e = s[i + 1]) {
-                            '"', '\\', '/' -> out.append(e)
-                            'b' -> out.append('\b')
-                            'f' -> out.append('\u000C')
-                            'n' -> out.append('\n')
-                            'r' -> out.append('\r')
-                            't' -> out.append('\t')
-                            'u' -> {
-                                val hex = s.substring(i + 2, minOf(i + 6, s.length))
-                                if (hex.length != 4 || !hex.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) fail("bad \\u escape")
-                                out.append(hex.toInt(16).toChar())
-                                i += 4
-                            }
-                            else -> fail("bad escape '\\$e'")
-                        }
-                        i += 2
-                    }
-                    c < ' ' -> fail("a line break or control character inside a string (write \\n)")
-                    else -> { out.append(c); i++ }
-                }
-            }
-        }
-
-        fun number(): Any {
-            val start = i
-            while (i < s.length && (s[i].isDigit() || s[i] in "+-.eE")) i++
-            val text = s.substring(start, i)
-            if (!Regex("""-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?""").matches(text)) { i = start; fail("bad number '$text'") }
-            return text.toLongOrNull() ?: text.toDouble()
+            variant.sources.assets?.addGeneratedSourceDirectory(engineAsset, NetcapAssetTask::outputDir)
         }
     }
 }

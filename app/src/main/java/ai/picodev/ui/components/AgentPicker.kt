@@ -3,17 +3,26 @@ package ai.picodev.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,40 +30,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.i18n.L
+import ai.picodev.ui.jarvis.Cyan
+import ai.picodev.ui.jarvis.JarvisBotIcon
 
-val ClaudeAccent = Color(0xFFD97757)
-
-/** Antigravity's color across the app (same blue as its settings group). */
-val AgyAccent = Color(0xFF3B82F6)
-
-/** OpenCode's color across the app. */
-val OpenCodeAccent = Color(0xFF10B981)
-
-/** Codex's color across the app. */
-val CodexAccent = Color(0xFF8B5CF6)
-
-fun AgentKind.label(): String = when (this) {
-    AgentKind.AGY -> L.common.antigravity
-    AgentKind.CLAUDE -> L.common.claudeCode
-    AgentKind.OPENCODE -> "OpenCode"
-    AgentKind.CODEX -> L.common.codex
-}
-
-fun AgentKind.accent(): Color = when (this) {
-    AgentKind.AGY -> AgyAccent
-    AgentKind.CLAUDE -> ClaudeAccent
-    AgentKind.OPENCODE -> OpenCodeAccent
-    AgentKind.CODEX -> CodexAccent
+/** Only a fresh chat shows the picker. Agent menus take no space in this column. */
+@Composable
+internal fun ColumnScope.AgentControls(
+    picker: (@Composable () -> Unit)?,
+    controls: @Composable () -> Unit
+) {
+    if (picker != null) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            picker()
+        }
+    }
+    controls()
 }
 
 /**
- * Segmented picker for the agent of a new chat. Shows only [agents] (the enabled ones) and nothing when there is
- * a single one; [statusColors] adds each agent's status dot.
+ * New chats use a compact selector by default. The optional full row shows round badges (the agent's logo, its name below, a ring
+ * on the chosen one). [statusColors] adds each agent's status dot and [statusLabels] its status for TalkBack.
+ * [onNewJarvisChat] adds a Jarvis button at the end. The row appears when there are at least two agent choices
+ * or a Jarvis button. All badges scroll together when the row exceeds the available width.
  */
 @Composable
 fun AgentPicker(
@@ -62,43 +70,168 @@ fun AgentPicker(
     onSelect: (AgentKind) -> Unit,
     modifier: Modifier = Modifier,
     agents: Collection<AgentKind> = AgentKind.entries,
-    statusColors: Map<AgentKind, Color> = emptyMap()
+    statusColors: Map<AgentKind, Color> = emptyMap(),
+    statusLabels: Map<AgentKind, String> = emptyMap(),
+    onNewJarvisChat: (() -> Unit)? = null,
+    teamsSelected: Boolean = false,
+    onOpenTeams: (() -> Unit)? = null
 ) {
-    if (agents.size < 2) return
-    val shape = RoundedCornerShape(20.dp)
+    val visibleAgents = AgentKind.entries.filter { it in agents }
+    if (ai.picodev.theme.ModernUi.compact) {
+        CompactAgentPicker(selected, visibleAgents, statusColors, statusLabels, teamsSelected, onSelect, onNewJarvisChat, onOpenTeams, modifier)
+        return
+    }
+    if (agents.size < 2 && onNewJarvisChat == null && onOpenTeams == null) return
+    val itemCount = visibleAgents.size + (if (onNewJarvisChat != null) 1 else 0) + (if (onOpenTeams != null) 1 else 0)
     Row(
         modifier = modifier
-            .clip(shape)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), shape)
-            .horizontalScroll(rememberScrollState())
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .fillMaxWidth()
+            .bouncyHorizontalScroll(rememberScrollState())
+            .padding(horizontal = 2.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(if (itemCount >= 6) 2.dp else 6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.Top
     ) {
-        AgentKind.entries.filter { it in agents }.forEach { agent ->
-            val isSelected = agent == selected
-            val accent = agent.accent()
-            Row(
+        visibleAgents.forEach { agent ->
+            AgentBadge(
+                agent = agent,
+                isSelected = agent == selected,
+                statusColor = statusColors[agent],
+                statusLabel = statusLabels[agent],
+                onClick = { onSelect(agent) }
+            )
+        }
+        if (onNewJarvisChat != null) {
+            val description = L.drawer.chatHistoryDrawer.newJarvisChat
+            ChatPickerBadge(
+                label = L.common.jarvis,
+                background = Cyan.copy(alpha = 0.14f).compositeOver(MaterialTheme.colorScheme.surface),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(if (isSelected) accent.copy(alpha = 0.16f) else Color.Transparent)
-                    .clickable { onSelect(agent) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clickable(role = Role.Button, onClick = onNewJarvisChat)
+                    .semantics { contentDescription = description }
             ) {
-                statusColors[agent]?.let { dot ->
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
-                    Spacer(Modifier.width(7.dp))
-                }
-                Text(
-                    text = agent.label(),
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+                JarvisBotIcon(28.dp)
             }
         }
+        if (onOpenTeams != null) {
+            val teamsAccent = ai.picodev.ui.teams.TeamsAccent
+            val teamsBg = teamsAccent.copy(alpha = if (teamsSelected) 0.22f else 0.14f)
+                .compositeOver(MaterialTheme.colorScheme.surface)
+            val description = L.common.teams
+            ChatPickerBadge(
+                label = L.common.teams,
+                background = teamsBg,
+                selectionColor = teamsAccent.takeIf { teamsSelected },
+                modifier = Modifier
+                    .clickable(role = Role.Button, onClick = onOpenTeams)
+                    .semantics { contentDescription = description }
+            ) {
+                ai.picodev.ui.teams.TeamsEmblemIcon(26.dp, teamsAccent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentBadge(
+    agent: AgentKind,
+    isSelected: Boolean,
+    statusColor: Color?,
+    statusLabel: String?,
+    onClick: () -> Unit
+) {
+    val accent = agent.accent()
+    val badgeColor = when {
+        agent == AgentKind.LOCAL -> if (isSelected) accent else accent.copy(alpha = 0.14f)
+        else -> accent.copy(alpha = if (isSelected) 0.22f else 0.14f)
+            .compositeOver(MaterialTheme.colorScheme.surface)
+    }
+    val name = agent.label()
+    val badgeLabel = when (agent) {
+        AgentKind.CLAUDE -> L.common.claude
+        AgentKind.DSH -> "DeepSeek"
+        else -> name
+    }
+    val description = if (statusLabel.isNullOrBlank()) name else "$name, $statusLabel"
+    ChatPickerBadge(
+        label = badgeLabel,
+        background = badgeColor,
+        selectionColor = accent.takeIf { isSelected },
+        statusColor = statusColor,
+        modifier = Modifier
+            .selectable(selected = isSelected, role = Role.Tab, onClick = onClick)
+            .semantics { contentDescription = description }
+    ) {
+        if (agent == AgentKind.LOCAL) {
+            Icon(Icons.Outlined.PhoneAndroid, null, tint = if (isSelected) Color.White else accent, modifier = Modifier.size(20.dp))
+        } else {
+            AgentLogo(agent, Modifier.size(28.dp), background = badgeColor)
+        }
+    }
+}
+
+@Composable
+private fun ChatPickerBadge(
+    label: String,
+    background: Color,
+    modifier: Modifier,
+    selectionColor: Color? = null,
+    statusColor: Color? = null,
+    icon: @Composable () -> Unit
+) {
+    val isSelected = selectionColor != null
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(58.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .then(modifier)
+            .padding(vertical = 4.dp)
+    ) {
+        // the ring around the chosen agent, 2dp off its circle
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(52.dp)
+                .clearAndSetSemantics {}
+                .then(if (selectionColor != null) Modifier.border(2.dp, selectionColor, CircleShape) else Modifier)
+        ) {
+            Box(Modifier.size(44.dp)) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(background)
+                ) {
+                    icon()
+                }
+                statusColor?.let { dot ->
+                    // the dot sits on the circle's edge, cut out of it by a ring of the page's color
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(dot)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            modifier = Modifier.clearAndSetSemantics {}
+        )
     }
 }
 

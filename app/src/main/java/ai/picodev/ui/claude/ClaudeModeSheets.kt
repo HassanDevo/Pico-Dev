@@ -1,5 +1,6 @@
 package ai.picodev.ui.claude
 
+import ai.picodev.ui.components.ChatPickerSheet
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,11 +73,10 @@ fun permissionModeIcon(mode: String): ImageVector = when (mode) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ClaudePickerSheet(title: String, detail: String, onDismiss: () -> Unit, agent: AgentKind = AgentKind.CLAUDE, content: @Composable ColumnScope.() -> Unit) {
-    ModalBottomSheet(
+    ChatPickerSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.background,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        // full height while TalkBack is on (half height as before otherwise)
+        sheetState = ai.picodev.ui.components.rememberSheetStateFullUnderTalkBack()
     ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 22.dp).navigationBarsPadding()
@@ -101,9 +102,10 @@ internal fun PickerOption(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) color.copy(alpha = 0.08f) else claudeCardColor(),
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) color.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
-        modifier = Modifier.fillMaxWidth()
+        color = if (selected) color.copy(alpha = .11f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, color.copy(alpha = .32f)) else null,
+        // TalkBack: "Selected" / "Not selected" (the check mark alone is only visual)
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected }
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -199,6 +201,7 @@ fun ClaudeEffortSheet(
     color: Color = ClaudeAccent,
     detail: String = L.claude.modeSheets.howMuchWorkClaudePutsInto
 ) {
+    val confirmChoice = ai.picodev.ui.components.rememberChatConfirmation()
     ClaudePickerSheet(L.claude.modeSheets.effort, detail, onDismiss, agent = agent) {
         (listOf<String?>(null) + levels).forEachIndexed { index, level ->
             PickerOption(
@@ -212,6 +215,7 @@ fun ClaudeEffortSheet(
                 },
                 onClick = {
                     onSelect(level)
+                    confirmChoice()
                     onDismiss()
                 }
             )

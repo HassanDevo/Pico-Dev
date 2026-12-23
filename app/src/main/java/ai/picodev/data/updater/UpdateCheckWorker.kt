@@ -15,6 +15,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import ai.picodev.BuildConfig
 import ai.picodev.R
 import java.util.concurrent.TimeUnit
 import ai.picodev.i18n.L
@@ -104,7 +105,7 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_picodev)
             .setContentTitle(L.updater.updateCheckWorker.updateAvailableVVersionname(info.versionName))
             .setContentText(info.changelog.firstOrNull() ?: L.updater.updateCheckWorker.tapToUpdatePicoDev)
             .setStyle(NotificationCompat.BigTextStyle().bigText(info.changelog.joinToString("\n") { "• $it" }))
@@ -125,8 +126,8 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) : CoroutineW
         fun schedule(context: Context) {
             val interval = BackgroundUpdateCheck.get(context)
             val workManager = WorkManager.getInstance(context)
-            // Published debug APKs use the same signing key, so background checks stay enabled.
-            if (!interval.enabled) {
+            // debug builds never check for updates (see AppUpdateManager.checkForUpdates)
+            if (!interval.enabled || BuildConfig.DEBUG) {
                 workManager.cancelUniqueWork(WORK_NAME)
                 return
             }

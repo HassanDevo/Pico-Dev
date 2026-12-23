@@ -1,5 +1,9 @@
 package ai.picodev.data.agent.codex
 
+import ai.picodev.data.agent.AttachedFileBlocks
+import ai.picodev.data.agent.RunningCommand
+import ai.picodev.data.agent.RunningCommandKillScope
+import ai.picodev.domain.model.AgentKind
 import ai.picodev.data.agent.opencode.a
 import ai.picodev.data.agent.opencode.long
 import ai.picodev.data.agent.opencode.o
@@ -21,6 +25,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import ai.picodev.i18n.L
 
+/** Platform-owned media cache, file URL and MIME hooks for [CodexTranscript]. */
+interface CodexTranscriptHost {
+    fun storeDataUri(dataUri: String): String = dataUri
+    fun rawFileUrl(path: String): String = ""
+    fun mimeOf(path: String): String = AttachedFileBlocks.fallbackMimeOf(path)
+
+    object Default : CodexTranscriptHost
+}
+
 /**
  * One Codex chat (thread) as the app shows it. Codex describes a chat as turns, each a list of items (the user's
  * message, the agent's messages and reasoning, commands, file changes, tool calls…). History (`thread/turns/list`)
@@ -30,7 +43,10 @@ import ai.picodev.i18n.L
  *
  * Not thread safe: the backend only touches it on its single worker.
  */
-class CodexTranscript(var threadId: String = "") {
+class CodexTranscript(
+    var threadId: String = "",
+    private val host: CodexTranscriptHost = CodexTranscriptHost.Default
+) {
 
     class Item(val id: String, var type: String, var json: JsonObject) {
         /** agentMessage / plan text (deltas while it streams). */
@@ -42,8 +58,12 @@ class CodexTranscript(var threadId: String = "") {
         /** command output while it runs. */
         val output = StringBuilder()
         var streaming = false
+        /** The item has a final snapshot. Replayed deltas must leave it intact. */
+        var completed = false
         var startedAt: Long? = null
         var completedAt: Long? = null
+        /** Its big outputs came cut (a history page's preview): opening its card reads it whole ([applyFullItem]). */
+        var detailPending = false
     }
 
     class Turn(val id: String) {
@@ -53,6 +73,8 @@ class CodexTranscript(var threadId: String = "") {
         /** The model that ran this turn (live: the chat's model when it started; history: Codex's record). */
         var model: String? = null
         var status = "inProgress"
+        /** The item list came from history after the turn ended. */
+        var hasCompleteHistory = false
         var error: JsonObject? = null
         var startedAt: Long? = null
         var completedAt: Long? = null
@@ -75,7 +97,80 @@ class CodexTranscript(var threadId: String = "") {
     /** A question Codex asked (`item/tool/requestUserInput`), answered in the chat's question card. */
     class Question(val key: String, val turnId: String?, val questions: List<JsonObject>)
 
+    /** Async questions are messages. Keep their text in history and let the turn continue while the panel is open. */
+    data class AsyncQuestion(val threadId: String, val turnId: String, val itemIds: List<String>, val call: ToolCall)
+
+    /** Only offer questions since the last user input. A later assistant message can be more work on the same task. */
+    internal fun asyncQuestion(dismissed: Set<String>): AsyncQuestion? {
+        val turn = turns.values.lastOrNull() ?: return null
+        if (turn.status != "inProgress" && turn.status != "completed") return null
+        val questions = mutableListOf<ChoiceQuestion>()
+        val ids = mutableListOf<String>()
+        for (item in turn.items.values) {
+            if (item.type == "userMessage") {
+                questions.clear()
+                ids.clear()
+                continue
+            }
+            if (item.type != "agentMessage" || item.json.str("delivery") != "async") continue
+            val entries = item.json.a("questions") ?: continue
+            val key = "${threadId}:${turn.id}:${item.id}"
+            if (key in dismissed) continue
+            val before = questions.size
+            entries.forEachIndexed { index, entry ->
+                val q = entry.obj() ?: return@forEachIndexed
+                val title = q.str("title")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachIndexed
+                val options = q.a("options").orEmpty().mapNotNull {
+                    (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+                }.distinct().map { ChoiceOption(id = it, label = it) }
+                questions.add(ChoiceQuestion(id = "${item.id}:$index", prompt = title, options = options))
+            }
+            if (questions.size > before) ids.add(key)
+        }
+        if (questions.isEmpty()) return null
+        val title = L.agent.codexTranscript.codexHasAQuestion
+        val call = ToolCall(
+            id = "codex_async_${ids.first()}", name = "question", toolType = ToolType.ASK_CHOICE,
+            command = title, status = "AWAITING_CHOICE", interactionType = ASYNC_QUESTION,
+            questionnaire = ChoiceQuestionnaire(title = title, questions = questions, allowCustomNote = false)
+        )
+        return AsyncQuestion(threadId, turn.id, ids, call)
+    }
+
     private val turns = LinkedHashMap<String, Turn>()
+    private val activeCommands = mutableMapOf<Pair<String, String>, RunningCommand>()
+
+    /** No output deltas, previews or completed turns enter the active set. */
+    private fun updateCommand(turn: Turn, item: Item) {
+        if (item.type != "commandExecution" || item.id.isBlank()) return
+        val key = turn.id to item.id
+        val json = item.json
+        if (turn.status != "inProgress" || item.completed || json.str("status") != "inProgress") {
+            activeCommands.remove(key)
+            return
+        }
+        val start = item.startedAt?.takeIf { it > 0 }
+        val label = json.a("commandActions").orEmpty().mapNotNull { it.obj().str("command") }
+            .joinToString(" && ").ifBlank { unwrapShell(json.str("command").orEmpty()) }
+        activeCommands[key] = RunningCommand(
+            AgentKind.CODEX, threadId, item.id, label,
+            start ?: activeCommands[key]?.startedAtMs ?: System.currentTimeMillis(), false,
+            RunningCommandKillScope.TURN, turnId = turn.id, toolCallId = item.id, startTimeEstimated = start == null
+        )
+    }
+
+    internal fun runningCommands(awaiting: Set<String>): List<RunningCommand> =
+        activeCommands.values.filter { it.id !in awaiting && turns[it.turnId.orEmpty()]?.status == "inProgress" }
+
+    private fun reconcileCommands() {
+        activeCommands.keys.removeAll { (turn, item) ->
+            turns[turn]?.let { it.status == "inProgress" && item in it.items } != true
+        }
+        for (turn in turns.values) if (turn.status == "inProgress") {
+            for (item in turn.items.values) updateCommand(turn, item)
+        }
+    }
+
     private val localPrompts = LinkedHashMap<String, LocalPrompt>()
     private val errorCards = mutableListOf<Pair<Long, Pair<String, String>>>()
     /** A prompt was sent and its turn has not started yet. */
@@ -93,7 +188,9 @@ class CodexTranscript(var threadId: String = "") {
 
     fun reset(id: String) {
         threadId = id
+        activeCommands.clear()
         turns.clear()
+        made = HashMap()
         localPrompts.clear()
         errorCards.clear()
         awaitingStart = false
@@ -103,10 +200,36 @@ class CodexTranscript(var threadId: String = "") {
     // ------------------------------------------------------------------ history
 
     /** Replaces everything with stored turns (oldest first). [active]: the thread has a turn running. */
-    fun loadHistory(stored: List<JsonObject>, active: Boolean) {
+    fun loadHistory(stored: List<JsonObject>, active: Boolean) = applyHistory(stored, active, partial = false)
+
+    /**
+     * True when [page] (the newest stored turns, newest first as Codex lists them) reaches back to a turn this
+     * transcript already holds: then [mergeHistory] with it is enough, nothing between is missing.
+     */
+    fun reachesKnown(page: List<JsonObject>): Boolean {
+        val oldest = page.lastOrNull()?.str("id") ?: return false
+        return turns.containsKey(oldest)
+    }
+
+    /**
+     * Brings the transcript up to date with the newest stored turns only ([stored], oldest first; see [reachesKnown]):
+     * they replace what is held from the oldest of them on (a turn removed there since, e.g. rolled back elsewhere,
+     * goes too), older turns stay as they are. Everything else as in [loadHistory].
+     */
+    fun mergeHistory(stored: List<JsonObject>, active: Boolean) = applyHistory(stored, active, partial = true)
+
+    private fun applyHistory(stored: List<JsonObject>, active: Boolean, partial: Boolean) {
         // usage and model of turns seen live survive a reload (history has neither; [applyMeta] adds Codex's record)
         val previous = LinkedHashMap(turns)
         turns.clear()
+        if (partial) {
+            // the turns before the page's oldest stay as they are
+            val pageIds = stored.mapNotNull { it.str("id") }.toHashSet()
+            for ((id, t) in previous) {
+                if (id in pageIds) break
+                turns[id] = t
+            }
+        }
         for (t in stored) {
             val turn = turnOf(t)
             previous[turn.id]?.let { p -> turn.usage = p.usage; turn.model = p.model }
@@ -122,17 +245,19 @@ class CodexTranscript(var threadId: String = "") {
                     turns[id] = p
                     continue
                 }
+                if (turn.hasCompleteHistory) continue
                 for ((itemId, live) in p.items) {
                     val stored = turn.items[itemId]
                     if (stored == null) {
                         turn.items[itemId] = live
                     } else {
+                        stored.completed = stored.completed || live.completed
                         if (stored.text.isEmpty() && live.text.isNotEmpty()) stored.text.append(live.text)
                         if (stored.summary.all { it.isEmpty() } && live.summary.any { it.isNotEmpty() }) {
                             stored.summary.clear(); stored.summary.addAll(live.summary)
                         }
                         if (stored.output.isEmpty() && live.output.isNotEmpty()) stored.output.append(live.output)
-                        if (stored.completedAt == null) stored.streaming = live.streaming
+                        if (!stored.completed) stored.streaming = live.streaming
                     }
                 }
                 if (turn.plan == null) turn.plan = p.plan
@@ -146,14 +271,17 @@ class CodexTranscript(var threadId: String = "") {
         val seen = turns.values.flatMap { t -> t.items.values.mapNotNull { it.json.str("clientId") } }.toSet()
         localPrompts.keys.removeAll(seen)
         for (t in turns.values) finishStreaming(t, t.status == "inProgress")
+        reconcileCommands()
     }
 
     private fun turnOf(t: JsonObject): Turn {
         val turn = Turn(t.str("id").orEmpty())
         applyTurnFields(turn, t)
+        turn.hasCompleteHistory = turn.status != "inProgress"
         for (it in t.a("items").orEmpty()) {
             val o = it.obj() ?: continue
             val item = itemOf(o)
+            item.completed = turn.hasCompleteHistory || item.completedAt != null
             turn.items[item.id] = item
         }
         return turn
@@ -181,8 +309,8 @@ class CodexTranscript(var threadId: String = "") {
             val p = el as? JsonObject ?: return@map el
             val url = p.str("url")
             if (p.str("type") != "image" || url == null || !url.startsWith("data:") || !url.contains(";base64,")) return@map p
-            val stored = ai.picodev.data.media.InlineMediaStore.storedDataUri(url)
-            if (stored == url) return@map p
+            val stored = host.storeDataUri(url)
+            if (stored == url || stored.isEmpty()) return@map p
             changed = true
             JsonObject(p - "url" + mapOf(STORED_IMAGE_KEY to JsonPrimitive(stored), "mime" to JsonPrimitive(url.substringAfter("data:").substringBefore(';'))))
         }
@@ -197,6 +325,7 @@ class CodexTranscript(var threadId: String = "") {
 
     private fun fillFromJson(item: Item, o: JsonObject) {
         item.type = o.str("type") ?: item.type
+        item.detailPending = o.containsKey("picodev_full_size")
         item.json = if (item.type == "userMessage") withStoredImages(o) else o
         o.long("startedAtMs")?.let { item.startedAt = it }
         o.long("completedAtMs")?.let { item.completedAt = it }
@@ -242,6 +371,18 @@ class CodexTranscript(var threadId: String = "") {
         return turns.getOrPut(id) { Turn(id).also { it.startedAt = System.currentTimeMillis() } }
     }
 
+    /** The turn id and Codex id of the item shown as card [toolId] (null: none). */
+    fun itemOf(toolId: String): Pair<String, String>? = turns.values.firstNotNullOfOrNull { t ->
+        t.items.values.firstOrNull { safeId(it.id) == toolId }?.let { t.id to it.id }
+    }
+
+    /** [o] is an item of turn [turnId] in full (its card was opened, see [Item.detailPending]): it replaces the preview. */
+    fun applyFullItem(turnId: String, o: JsonObject): Boolean {
+        val item = turns[turnId]?.items?.get(o.str("id") ?: return false) ?: return false
+        fillFromJson(item, o)
+        return true
+    }
+
     private fun item(turnId: String?, itemId: String?, type: String): Item? {
         if (itemId.isNullOrBlank()) return null
         val t = turn(turnId) ?: turns.values.lastOrNull() ?: return null
@@ -258,6 +399,7 @@ class CodexTranscript(var threadId: String = "") {
             "turn/started" -> {
                 val t = p.o("turn") ?: return false
                 val turn = turn(t.str("id")) ?: return false
+                if (turn.hasCompleteHistory) return false
                 applyTurnFields(turn, t)
                 turn.status = "inProgress"
                 // the chat's model right now runs this turn (a model switch comes as thread/settings/updated first)
@@ -285,21 +427,29 @@ class CodexTranscript(var threadId: String = "") {
                         finishStreaming(other, false)
                     }
                 }
+                activeCommands.keys.removeAll { (id, _) -> turns[id]?.status != "inProgress" }
             }
             "item/started", "item/completed" -> {
                 val o = p.o("item") ?: return false
                 val t = turn(turnId) ?: return false
                 val id = o.str("id") ?: return false
                 val existing = t.items[id]
+                val completed = method == "item/completed"
+                if (t.hasCompleteHistory && existing == null) return false
+                if (!completed && existing?.completed == true) return false
                 if (existing == null) t.items[id] = itemOf(o) else fillFromJson(existing, o)
                 val it = t.items[id]!!
-                it.streaming = method == "item/started"
+                it.completed = completed
+                it.streaming = !completed
+                updateCommand(t, it)
                 if (it.type == "userMessage") {
                     it.json.str("clientId")?.let { cid -> localPrompts.remove(cid) }
                 }
             }
             "item/agentMessage/delta", "item/plan/delta" -> {
+                if (turnId != null && turns[turnId]?.hasCompleteHistory == true) return false
                 val it = item(turnId, p.str("itemId"), if (method == "item/plan/delta") "plan" else "agentMessage") ?: return false
+                if (it.completed) return false
                 it.text.append(p.str("delta").orEmpty())
                 it.streaming = true
             }
@@ -386,6 +536,7 @@ class CodexTranscript(var threadId: String = "") {
 
     /** Codex says the thread is idle: nothing can still be running (a lost turn/completed would otherwise spin forever). */
     fun settleAll() {
+        activeCommands.clear()
         awaitingStart = false
         for (t in turns.values) if (t.status == "inProgress") {
             t.status = "completed"
@@ -407,6 +558,10 @@ class CodexTranscript(var threadId: String = "") {
 
     /** The ids of the turns, oldest first. */
     fun turnIds(): List<String> = turns.keys.toList()
+
+    /** Client message correlation ids (`clientId`) confirmed in loaded userMessage items. */
+    fun seenClientIds(): Set<String> =
+        turns.values.flatMap { t -> t.items.values.mapNotNull { it.json.str("clientId") } }.toSet()
 
     /** What was asked in each turn, oldest first (as sent: hidden blocks included). */
     fun prompts(): List<String> = turns.values.mapNotNull { promptOf(it) }
@@ -431,10 +586,27 @@ class CodexTranscript(var threadId: String = "") {
         val out = mutableListOf<ChatMessage>()
         val group = mutableListOf<Item>()
         var groupTurn: Turn? = null
+        val lastMade = made
+        val nextMade = HashMap<String, Made>(lastMade.size + 8)
+        fun reuse(key: String, fingerprint: Long, make: () -> ChatMessage): ChatMessage {
+            val known = lastMade[key]
+            val msg = if (known != null && known.fingerprint == fingerprint && known.message.conversationId == conversationId) known.message else make()
+            nextMade[key] = Made(fingerprint, msg)
+            return msg
+        }
         fun flush(turnEnd: Boolean) {
             val t = groupTurn
             if (t != null && (group.isNotEmpty() || (turnEnd && (t.error != null || (question != null && question.turnId == t.id))))) {
-                out.add(assistantMessage(conversationId, t, group.toList(), turnEnd, awaiting, question))
+                val items = group.toList()
+                // a running turn, or one waiting for an approval or an answer, depends on more than its items: made anew
+                val settled = t.status != "inProgress" && items.none { it.id in awaiting } && !(question != null && question.turnId == t.id)
+                out.add(
+                    if (settled) {
+                        reuse(items.firstOrNull()?.id ?: "turn_${t.id}", fingerprint(t, items, turnEnd)) {
+                            assistantMessage(conversationId, t, items, turnEnd, awaiting, question)
+                        }
+                    } else assistantMessage(conversationId, t, items, turnEnd, awaiting, question)
+                )
             }
             group.clear()
         }
@@ -444,7 +616,7 @@ class CodexTranscript(var threadId: String = "") {
                 when (item.type) {
                     "userMessage" -> {
                         flush(false)
-                        out.add(userMessage(conversationId, item, t))
+                        out.add(reuse(item.id, fingerprint(t, listOf(item), false)) { userMessage(conversationId, item, t) })
                     }
                     "contextCompaction" -> {
                         flush(false)
@@ -457,8 +629,9 @@ class CodexTranscript(var threadId: String = "") {
             }
             flush(true)
         }
+        made = nextMade
         for (lp in localPrompts.values) {
-            val (text, files) = ai.picodev.data.files.AttachedFiles.extract(lp.text, "local_" + lp.clientId)
+            val (text, files) = AttachedFileBlocks.extract(lp.text, "local_" + lp.clientId, host::rawFileUrl)
             out.add(ChatMessage(id = "local_" + lp.clientId, conversationId = conversationId, role = MessageRole.USER,
                 content = text + attachmentsSuffix(lp.attachmentNames), attachments = lp.images + files, createdAt = lp.created,
                 checkpointKey = lp.clientId))
@@ -470,13 +643,54 @@ class CodexTranscript(var threadId: String = "") {
         return out
     }
 
+    /** A message made last time and what it was made from ([fingerprint]), by message id. */
+    private class Made(val fingerprint: Long, val message: ChatMessage)
+
+    /**
+     * Messages made by the last [toChatMessages]. A prompt, or a reply of a finished turn that waits for nothing, whose
+     * turn and items did not change since is handed out again as the very same object: the chat then skips it instead
+     * of joining its text and comparing it again on every update. Anything that changes (a late item, a status, a
+     * reload that makes new items) changes the fingerprint, and it is made anew.
+     */
+    private var made = HashMap<String, Made>()
+
+    /**
+     * What a message is made from, as one number: the turn and its items (by object), their state and the length of
+     * their texts. A text replaced (not appended to) comes with a new item json, which is part of it too. Cheap: no
+     * text is read.
+     */
+    private fun fingerprint(t: Turn, items: List<Item>, turnEnd: Boolean): Long {
+        var h = 0x5bd1e9955bd1e995L
+        fun mixLong(v: Long) {
+            h = (h xor v) * -0x61c8864680b583ebL
+            h = h xor (h ushr 31)
+        }
+        fun mixInt(v: Int) = mixLong(v.toLong())
+        fun mixRef(v: Any?) = mixLong(if (v == null) 0L else System.identityHashCode(v).toLong())
+        fun mixStr(v: String?) = mixLong((v?.hashCode() ?: 0).toLong())
+        mixRef(t); mixStr(t.id); mixStr(t.status); mixRef(t.error); mixRef(t.usage); mixStr(t.model); mixStr(model)
+        mixLong(t.durationMs ?: -1L); mixLong(t.startedAt ?: -1L); mixLong(t.completedAt ?: -1L); mixRef(t.plan)
+        mixInt(if (turnEnd) 1 else 0)
+        mixInt(items.size)
+        for (item in items) {
+            mixRef(item); mixStr(item.type); mixRef(item.json)
+            mixInt(item.text.length); mixInt(item.reasoning.length); mixInt(item.output.length)
+            mixInt(item.summary.size)
+            for (part in item.summary) { mixRef(part); mixInt(part.length) }
+            mixInt(if (item.streaming) 1 else 0)
+            mixInt(if (item.detailPending) 1 else 0)
+            mixLong(item.startedAt ?: -1L); mixLong(item.completedAt ?: -1L)
+        }
+        return h
+    }
+
     private fun attachmentsSuffix(names: List<String>) = names.takeIf { it.isNotEmpty() }?.let { "\n\n📎 " + it.joinToString(", ") }.orEmpty()
 
     private fun userMessage(conversationId: String, item: Item, t: Turn): ChatMessage {
         val parts = item.json.a("content").orEmpty().mapNotNull { it.obj() }
         // files sent by path are listed in the message's hidden text: shown as cards
-        val (text, files) = ai.picodev.data.files.AttachedFiles.extract(
-            parts.filter { it.str("type") == "text" }.joinToString("\n") { it.str("text").orEmpty() }, item.id
+        val (text, files) = AttachedFileBlocks.extract(
+            parts.filter { it.str("type") == "text" }.joinToString("\n") { it.str("text").orEmpty() }, item.id, host::rawFileUrl
         )
         // images show as previews: a localImage is a file on the bridge machine, an image a data URL
         val images = parts.mapIndexedNotNull { i, p ->
@@ -484,8 +698,8 @@ class CodexTranscript(var threadId: String = "") {
                 "localImage" -> p.str("path")?.takeIf { it.isNotBlank() }?.let { path ->
                     ai.picodev.domain.model.ChatAttachment(
                         id = "${item.id}_img_$i", name = path.substringAfterLast('/'), path = path, isImage = true,
-                        url = ai.picodev.data.files.FileExplorerApi.rawUrl(path),
-                        mimeType = ai.picodev.data.files.AttachedFiles.mimeOf(path)
+                        url = host.rawFileUrl(path).ifBlank { null },
+                        mimeType = host.mimeOf(path)
                     )
                 }
                 "image" -> p.str(STORED_IMAGE_KEY)?.let { file ->
@@ -598,14 +812,15 @@ class CodexTranscript(var threadId: String = "") {
                 val exit = j.long("exitCode")?.toInt()
                 ToolCall(id = id, name = "shell", toolType = type, command = command,
                     status = status(j.str("status"), ok = exit == null || exit == 0),
-                    output = item.output.toString(), exitCode = exit, durationMs = duration, interactionType = "codex")
+                    output = item.output.toString(), exitCode = exit, durationMs = duration, interactionType = "codex",
+                    detailPending = item.detailPending)
             }
             "fileChange" -> {
                 val changes = j.a("changes").orEmpty().mapNotNull { it.obj() }
                 ToolCall(id = id, name = "apply_patch", toolType = ToolType.EDIT_FILE,
                     command = changes.mapNotNull { it.str("path")?.substringAfterLast('/') }.distinct().joinToString(", ").ifBlank { L.agent.codexTranscript.editFiles },
                     status = status(j.str("status")), output = changes.joinToString("\n") { diffOf(it) },
-                    durationMs = duration, interactionType = "codex")
+                    durationMs = duration, interactionType = "codex", detailPending = item.detailPending)
             }
             "mcpToolCall" -> {
                 val result = j.o("result")
@@ -614,7 +829,7 @@ class CodexTranscript(var threadId: String = "") {
                 ToolCall(id = id, name = "${j.str("server").orEmpty()}_${j.str("tool").orEmpty()}", toolType = ToolType.MCP,
                     command = "${j.str("server").orEmpty()} · ${j.str("tool").orEmpty()}",
                     status = status(j.str("status"), ok = err == null), output = listOfNotNull(text.ifBlank { null }, err).joinToString("\n"),
-                    durationMs = duration, interactionType = "codex")
+                    durationMs = duration, interactionType = "codex", detailPending = item.detailPending)
             }
             "dynamicToolCall" -> ToolCall(id = id, name = j.str("tool") ?: "tool", toolType = ToolType.UNKNOWN,
                 command = j.str("tool").orEmpty(), status = status(j.str("status"), ok = j["success"]?.toString() != "false"),
@@ -660,6 +875,7 @@ class CodexTranscript(var threadId: String = "") {
     }
 
     companion object {
+        internal const val ASYNC_QUESTION = "codex_async"
         private const val MAX_OUTPUT = 200_000
         private const val PLAN_TYPE = "__plan"
         private val USAGE_KEYS = listOf("totalTokens", "inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens", "reasoningOutputTokens")

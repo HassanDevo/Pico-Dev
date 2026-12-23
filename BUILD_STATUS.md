@@ -2,12 +2,12 @@
 
 ## Current release
 
-- Version: **1.0.0**
-- Version code: **1**
+- Version: **3.0.0**
+- Version code: **174**
 - Package: `ai.picodev`
 - App label: `Pico Dev`
 - Update URL: `https://raw.githubusercontent.com/HassanDevo/Pico-Dev/main/Updates/version.json`
-- APK assets: `PicoDev-v1.0.0.apk`, `PicoDev-v1.0.0-chroot.apk`, `PicoDev-v1.0.0-x86_64.apk`
+- APK assets: `PicoDev-v3.0.0.apk`, `PicoDev-v3.0.0-chroot.apk`, `PicoDev-v3.0.0-x86_64.apk`
 
 ## Source state
 
@@ -21,7 +21,8 @@
 ## Cloud build
 
 `.github/workflows/build-debug.yml` builds all three debug variants on GitHub Actions (JDK 21, Android SDK, Go, larger
-Kotlin heap) and uploads `output/*.apk` as the `PicoDev-debug` artifact. Those APKs are published as the v1.0.0 release assets.
+Kotlin heap) and uploads `output/*.apk` as the `Pico Dev` artifact. The release workflow publishes signed APKs for a
+version.json tag.
 
 ## Local build note
 
@@ -29,5 +30,5 @@ Local Kotlin compilation on this device may hit the Kotlin/Gradle memory limit. 
 
 ## Feature preservation
 
-UI, design, features, logic, flow and behaviour are preserved from the reference beta. Only branding, resource/update
-links, version 1.0.0 and the fixes listed in `CHANGE_LOG.md` differ.
+UI, design, features, logic, flow and behaviour come from the v3 feature line, with Pico Dev's branding, package,
+resource links and update system. The port's own changes are listed in `CHANGE_LOG.md`.

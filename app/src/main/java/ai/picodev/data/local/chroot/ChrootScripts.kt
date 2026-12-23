@@ -31,6 +31,11 @@ if getent passwd _apt >/dev/null 2>&1; then usermod -a -G aid_inet _apt 2>/dev/n
 mkdir -p /etc/apt/apt.conf.d
 echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/01-picodev-sandbox
 [ -f /etc/default/locale ] || echo 'LANG=C.UTF-8' > /etc/default/locale
+# a clean image (the prebuilt) has an empty machine-id: this install gets its own (dbus and the desktops need one)
+if [ ! -s /etc/machine-id ]; then od -An -tx1 -N16 /dev/urandom | tr -d ' \n' > /etc/machine-id && echo >> /etc/machine-id; fi
+if [ -f /var/lib/dbus/machine-id ] && [ ! -L /var/lib/dbus/machine-id ] && [ ! -s /var/lib/dbus/machine-id ]; then
+    ln -sf /etc/machine-id /var/lib/dbus/machine-id
+fi
 
 echo "== User ${'$'}U (uid ${'$'}NEW_UID)"
 OTHER=${'$'}(getent passwd "${'$'}NEW_UID" | cut -d: -f1 || true)
@@ -103,7 +108,7 @@ echo "== User ready"
                 appendLine("NODE_MAJOR=\$(node -v 2>/dev/null | sed 's/^v//' | cut -d. -f1)")
                 appendLine("if [ -z \"\$NODE_MAJOR\" ] || [ \"\$NODE_MAJOR\" -lt 22 ]; then")
                 appendLine("    \$APT install --no-install-recommends ca-certificates curl gnupg")
-                appendLine("    curl -fsSL https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main/Installers/nodesource-setup_22.x -o /tmp/nodesource_setup.sh")
+                appendLine("    curl -fsSL https://deb.nodesource.com/setup_22.x -o /tmp/nodesource_setup.sh")
                 appendLine("    bash /tmp/nodesource_setup.sh")
                 appendLine("    rm -f /tmp/nodesource_setup.sh")
                 appendLine("    \$APT install nodejs")

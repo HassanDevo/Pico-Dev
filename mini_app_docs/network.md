@@ -47,7 +47,7 @@ redirect or a connection blocked on the way fails with `TypeError` instead ("Fai
 try {
   await fetch('https://example.com/');
 } catch (e) {
-  if (e.name === 'NotAllowedError') picodev.ui.toast('This app may not connect to example.com');
+  if (e.name === 'NotAllowedError') PicoDev.ui.toast('This app may not connect to example.com');
   else throw e;
 }
 ```
@@ -168,7 +168,7 @@ Two native features load web URLs for the app too:
 
 - **Notification images** (`icon`, `smallIcon`, `image` in [notifications](notifications.md)) from an `http(s)` URL
   are fetched as the app: the same hosts list, cookies and `localhost` rules.
-- **The media viewer** (`picodev.ui.viewMedia`) checks a web URL against the hosts list; a hostname that points to
+- **The media viewer** (`PicoDev.ui.viewMedia`) checks a web URL against the hosts list; a hostname that points to
   this phone needs the `localhost` permission too.
 
 ## Cookies and credentials
@@ -185,7 +185,7 @@ The app has one persistent cookie jar (see [storage](storage.md#cookies)):
 
 - Cookies are applied on every hop of a redirect, so a login that redirects keeps its session.
 - If you set a `Cookie` header yourself, it is merged with the jar's cookies; your values win for the same name.
-- `picodev.cookies.import(url, header)` saves a `Cookie:` header the user copied from a browser, for APIs that need a
+- `PicoDev.cookies.import(url, header)` saves a `Cookie:` header the user copied from a browser, for APIs that need a
   browser login.
 
 ## Not supported
@@ -197,6 +197,7 @@ The app has one persistent cookie jar (see [storage](storage.md#cookies)):
 | `SharedArrayBuffer`, cross-origin isolation | Not available: Android WebView doesn't grant cross-origin isolation. See [threads](threads.md) |
 | Plain `http://` subresources (`<img>`, CSS, scripts) | Blocked by the page's policy; use `fetch` |
 | `<iframe>` of other sites, `<form action>` to other sites | Blocked: frames and form posts may only target the app itself |
+| `PicoDev.*` inside an `<iframe>` (also `srcdoc` / `blob:` frames of the app itself) | Never available: only the app's top page talks to Pico Dev, so HTML the app shows in a frame (an email, a reader view) gets none of its permissions |
 | Navigating the page to another site | Blocked. A link the user taps opens in the system browser instead (after a confirmation if the app has no `network` permission) |
 | `navigator.geolocation` | Always denied |
 | Upload progress, request body streaming | Request bodies are sent in one piece |
@@ -205,7 +206,7 @@ The app has one persistent cookie jar (see [storage](storage.md#cookies)):
 
 | Error | When |
 |---|---|
-| `NotAllowedError` | No `network` / `localhost` permission, host not listed, port not listed, or an Pico Dev port |
+| `NotAllowedError` | No `network` / `localhost` permission, host not listed, port not listed, or a Pico Dev port |
 | `TypeError` | Network failure, invalid URL, unsupported scheme, `redirect: 'error'` with a redirect; a redirect, or an address found only when connecting, that the app may not reach ("Failed to fetch: Blocked: …") |
 | `AbortError` | The request's signal was aborted |
 | `InvalidAccessError` | `WebSocket.close()` with a bad code |

@@ -1,5 +1,5 @@
 /*
- * Pico Dev Mini Apps SDK: core. Injected first in <head> of every page, before any app script.
+ * PicoDev Mini Apps SDK: core. Injected first in <head> of every page, before any app script.
  * The WebView only renders: storage, network, files, dialogs and devices are native, reached through
  * one origin-locked message channel. window.__AG is the internal API used by net.js and idb.js.
  */
@@ -269,7 +269,7 @@
     /** URL for <img>/<video>/fetch. {thumb: px}: a native JPEG thumbnail (photos and video frames). HEIC/HEIF become JPEG. */
     url: function (path, o) { return location.origin + '/_picodev/fs?p=' + encodeURIComponent(path) + (o && o.thumb ? '&thumb=' + Math.round(o.thumb) : ''); },
     pick: function (o) { return call('fs.pick', { accept: (o && o.accept) || '*/*', multiple: !!(o && o.multiple) }); },
-    /** The user picks a folder in Pico Dev's file explorer; the app gets the manifest's "pick" access to it. → {path, access} | null */
+    /** The user picks a folder in PicoDev's file explorer; the app gets the manifest's "pick" access to it. → {path, access} | null */
     pickFolder: function () { return call('fs.pickFolder'); },
     /** Folders this app may use: [{path, access: "read"|"write"|"readwrite", source: "own"|"shared"|"manifest"|"picked"}] */
     folders: function () { return call('fs.folders'); },

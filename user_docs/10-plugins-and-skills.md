@@ -86,7 +86,7 @@ Lists all active webview extensions:
 ### B. Repositories Tab
 Browse community and third-party plugin repositories to install pre-built add-ons with a single tap.
 
-Two official repositories are in the list by default: `HassanDevo/Pico-Dev-RSS` (which has the REA reverse-engineering skill). Pico Dev adds each one once; if you remove one, it stays removed until you add it again.
+One official repository is in the list by default: `HassanDevo/Pico-Dev-RSS` (it has the REA reverse-engineering skill and the Android development skill). Pico Dev adds it once; if you remove it, it stays removed until you add it again.
 
 ### C. Installing & Updating from ZIP:
 1. Tap **Install ZIP** and pick an archive:

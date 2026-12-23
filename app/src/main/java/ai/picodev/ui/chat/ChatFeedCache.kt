@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 import ai.picodev.i18n.L
 
 @Immutable
-sealed class ChatFeedItem(val key: String, val contentType: String) {
+sealed class ChatFeedItem(override val key: String, override val contentType: String) : FeedRow {
     @Immutable
     data class Summary(val message: ChatMessage) : ChatFeedItem("summary_${message.id}", "SUMMARY")
     @Immutable
@@ -30,6 +30,12 @@ sealed class ChatFeedItem(val key: String, val contentType: String) {
     data class AssistantFooter(val message: ChatMessage) : ChatFeedItem("footer_${message.id}", "FOOTER")
     @Immutable
     data class StreamingMessage(val message: ChatMessage) : ChatFeedItem("streaming_${message.id}", "STREAMING")
+    /**
+     * The top row while older messages of the chat have no rows yet (see [FeedWindow]): they are built when the list
+     * comes near it, so it is seen only on a fast fling to the top.
+     */
+    @Immutable
+    data object OlderLoader : ChatFeedItem(OLDER_LOADER_KEY, "OLDER_LOADER")
     /** A wavy-line divider with a label: a new day, or a model switch. */
     @Immutable
     data class Divider(val id: String, val label: String) : ChatFeedItem("divider_$id", "DIVIDER")
@@ -64,15 +70,32 @@ sealed class ChatFeedItem(val key: String, val contentType: String) {
 /**
  * Folds the thinking and tool steps of replies (Settings → Appearance → Group Agent Steps, on by default; off: every
  * step is its own tile). A run of steps (no reply text between them) becomes one pill when it has at least the
- * "Fold after" number of steps (AuthPreferences.groupStepsMin, default 2; 1 = every run); shorter runs stay as they are. A pill the user opens stays open while
- * they stay in that chat (ChatScreen keeps which ones; opening another chat closes them all again).
- * Steps that need the user (an approval, a question), show a picture or are system notices always stay full tiles.
+ * "Fold after" number of steps (AuthPreferences.groupStepsMin, default 2). Values of 0 and 1 fold even a single step.
+ * A live group folds at the same threshold as a finished one. A group the user opens stays open in that chat.
+ * Screenshots and other image attachments fold with their tool. Generated images, direct image outputs,
+ * approvals, questions and system notices stay visible outside groups.
  */
 object StepGroups {
     private val startedAt = ConcurrentHashMap<String, Long>()
     private val endedAt = ConcurrentHashMap<String, Long>()
 
     private val IMAGE_FILE = Regex(".*\\.(png|jpe?g|webp|gif)(\\?.*)?$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Forgets the timers of the step groups of these messages (their chat's parsed items were dropped from
+     * [ChatFeedCache]), so the timer maps don't grow for the whole app session. A group's key is
+     * "steps_block_<messageId>_<blockIndex>".
+     */
+    fun forget(messageIds: Collection<String>) {
+        if (messageIds.isEmpty()) return
+        val ids = messageIds.toHashSet()
+        fun owner(key: String): String? =
+            if (key.startsWith(GROUP_KEY_PREFIX)) key.substring(GROUP_KEY_PREFIX.length).substringBeforeLast('_') else null
+        startedAt.keys.removeAll { owner(it) in ids }
+        endedAt.keys.removeAll { owner(it) in ids }
+    }
+
+    private const val GROUP_KEY_PREFIX = "steps_block_"
 
     fun isStep(item: ChatFeedItem): Boolean {
         if (item !is ChatFeedItem.AssistantBlock) return false
@@ -99,7 +122,11 @@ object StepGroups {
      * [items] from [ChatFeedCache.buildFeedItems] with runs of at least [minSteps] steps folded when [enabled];
      * [expandedKeys]: the opened pills' keys.
      */
-    fun apply(items: List<ChatFeedItem>, enabled: Boolean, minSteps: Int, expandedKeys: Set<String>, messages: List<ChatMessage>): List<ChatFeedItem> {
+    fun apply(
+        items: List<ChatFeedItem>, enabled: Boolean, minSteps: Int,
+        expandedKeys: Set<String>, messages: List<ChatMessage>,
+        collapsedKeys: Set<String> = emptySet(), followActive: Boolean = false
+    ): List<ChatFeedItem> {
         if (!enabled) return items
         val byId by lazy { messages.associateBy { it.id } }
         val out = ArrayList<ChatFeedItem>(items.size)
@@ -127,7 +154,11 @@ object StepGroups {
             val msg = byId[first.messageId]
             // still working: a step runs, or the run is the end of a reply that is still coming in (between two steps)
             val atReplyEnd = next !is ChatFeedItem.AssistantBlock || next.messageId != run.last().messageId
-            val live = run.any { isRunning(it) } || (byId[run.last().messageId]?.isStreaming == true && atReplyEnd)
+            val activeEnd = atReplyEnd && messages.lastOrNull()?.id == run.last().messageId &&
+                (messages.lastOrNull()?.isStreaming == true || followActive)
+            val live = activeEnd || run.any {
+                it.block is MarkdownBlock.AgentTool && isRunning(it) && byId[it.messageId]?.isStreaming == true
+            }
             val key = "steps_${first.key}"
             val now = System.currentTimeMillis()
             val started: Long
@@ -144,7 +175,8 @@ object StepGroups {
                 started = startedAt[key] ?: 0L
                 ended = if (started > 0) endedAt.getOrPut(key) { now } else 0L
             }
-            val open = key in expandedKeys
+            // Live work updates the pill's clock and counts. Only a user action opens its steps.
+            val open = key in expandedKeys && key !in collapsedKeys
             out.add(ChatFeedItem.StepGroup(first.key, run, open, live, started, ended))
             if (open) out.addAll(run)
         }
@@ -153,16 +185,91 @@ object StepGroups {
 }
 
 object ChatFeedCache {
-    val cache = ConcurrentHashMap<String, List<ChatFeedItem>>()
+    /**
+     * How many chats keep their parsed items: the open one and the ones visited just before it, so switching back
+     * and forth stays instant. Chats beyond that are dropped (they parse again, like a first open, when reopened).
+     */
+    private const val MAX_CHATS = 3
 
-    private fun cacheKey(msg: ChatMessage): String =
-        "${msg.id}_${msg.content.hashCode()}_${msg.toolCalls.hashCode()}_${msg.thoughtText?.hashCode() ?: 0}_${msg.tokenUsage?.hashCode() ?: 0}"
+    /**
+     * The parsed items of one message, for one version of it: [content]/[tools]/[thought]/[usage] are the hashes the
+     * version is recognised by (a message that changes gets a new slot that replaces this one, so old versions are
+     * never kept). [message] is the exact object parsed last: the same object again is a hit without any hashing.
+     */
+    private class Slot(
+        val message: ChatMessage,
+        val content: Int,
+        val tools: Int,
+        val thought: Int,
+        val usage: Int,
+        val items: List<ChatFeedItem>
+    ) {
+        /** Theme the inline text and code of [items] were prewarmed for: 0 = not yet, 1 = light, 2 = dark. */
+        @Volatile var warmed = 0
+    }
 
-    fun getOrParse(msg: ChatMessage): List<ChatFeedItem> {
-        val cacheKey = cacheKey(msg)
-        val cached = cache[cacheKey]
-        if (cached != null) return cached
+    private class ChatSlots {
+        /** message id → its slot */
+        val slots = ConcurrentHashMap<String, Slot>()
+        /** When the chat list last drew this chat (0 = only prewarmed, never drawn): the least recent goes first. */
+        var shownAt = 0L
+    }
 
+    /** conversation id → its parsed messages; guarded by itself. */
+    private val chats = HashMap<String, ChatSlots>()
+    private var showCounter = 0L
+    /** The chat the list draws now: never dropped. */
+    @Volatile private var currentChat: String? = null
+
+    /** The slots of [conversationId]; [shown]: the chat list is drawing it (it becomes the current chat). */
+    private fun slotsFor(conversationId: String, shown: Boolean): ConcurrentHashMap<String, Slot> {
+        val dropped = ArrayList<ChatSlots>(1)
+        val slots = synchronized(chats) {
+            val chat = chats.getOrPut(conversationId) { ChatSlots() }
+            if (shown) {
+                chat.shownAt = ++showCounter
+                currentChat = conversationId
+            }
+            // over the limit: drop the chats drawn longest ago (prewarmed-only ones first), never this or the current one
+            while (chats.size > MAX_CHATS) {
+                val victim = chats.entries
+                    .filter { it.key != conversationId && it.key != currentChat }
+                    .minByOrNull { it.value.shownAt } ?: break
+                chats.remove(victim.key)
+                dropped.add(victim.value)
+            }
+            chat.slots
+        }
+        dropped.forEach { StepGroups.forget(it.slots.keys) }
+        return slots
+    }
+
+    fun getOrParse(msg: ChatMessage): List<ChatFeedItem> = getOrParse(msg, slotsFor(msg.conversationId, shown = false))
+
+    private fun getOrParse(msg: ChatMessage, slots: ConcurrentHashMap<String, Slot>): List<ChatFeedItem> =
+        slotOf(msg, slots).items
+
+    private fun slotOf(msg: ChatMessage, slots: ConcurrentHashMap<String, Slot>): Slot {
+        val slot = slots[msg.id]
+        // the very same message object as last time (Claude and Antigravity reuse unchanged messages): nothing to check
+        if (slot != null && slot.message === msg) return slot
+        val content = msg.content.hashCode()
+        val tools = msg.toolCalls.hashCode()
+        val thought = msg.thoughtText?.hashCode() ?: 0
+        val usage = msg.tokenUsage?.hashCode() ?: 0
+        if (slot != null && slot.content == content && slot.tools == tools && slot.thought == thought && slot.usage == usage) {
+            // an equal copy: keep the parsed items, remember the new object for the fast path
+            return Slot(msg, content, tools, thought, usage, slot.items).also {
+                it.warmed = slot.warmed
+                slots[msg.id] = it
+            }
+        }
+        // new or changed: parse it; the new slot replaces the old version
+        return Slot(msg, content, tools, thought, usage, parse(msg)).also { slots[msg.id] = it }
+    }
+
+    private fun parse(msg: ChatMessage): List<ChatFeedItem> {
+        if (ChatPerf.on) ChatPerf.parses.incrementAndGet()
         val msgItems = mutableListOf<ChatFeedItem>()
         when (msg.role) {
             MessageRole.SUMMARY -> {
@@ -179,7 +286,7 @@ object ChatFeedCache {
                 }
             }
             MessageRole.ASSISTANT -> {
-                val durTag = if (msg.thoughtDurationMs != null && msg.thoughtDurationMs > 0) ":${msg.thoughtDurationMs}" else ""
+                val durTag = msg.thoughtDurationMs?.takeIf { it > 0 }?.let { ":$it" }.orEmpty()
                 val contentToParse = if (!msg.thoughtText.isNullOrEmpty() && !msg.content.contains("<!-- thought") && !msg.content.contains("<thought")) {
                     "<!-- thought$durTag -->\n${msg.thoughtText}\n<!-- /thought -->\n${msg.content}"
                 } else {
@@ -197,14 +304,26 @@ object ChatFeedCache {
                         ))
                     }
                 }
-                if (msg.content.isNotEmpty()) {
+                if (msg.content.isNotBlank()) {
                     msgItems.add(ChatFeedItem.AssistantFooter(msg))
                 }
             }
             else -> {}
         }
-        cache[cacheKey] = msgItems
         return msgItems
+    }
+
+    /**
+     * The last parse of a reply that is still coming in: the list is often rebuilt while that reply did not change
+     * (another state changed), and then its text is not parsed again.
+     */
+    private class StreamingParse(val messageId: String, val text: String, val toolCalls: List<ai.picodev.domain.model.ToolCall>, val blocks: List<MarkdownBlock>)
+    @Volatile private var lastStreamingParse: StreamingParse? = null
+
+    private fun parseStreaming(messageId: String, text: String, toolCalls: List<ai.picodev.domain.model.ToolCall>): List<MarkdownBlock> {
+        val last = lastStreamingParse
+        if (last != null && last.messageId == messageId && last.text == text && last.toolCalls == toolCalls) return last.blocks
+        return parseMarkdownBlocks(text, toolCalls).also { lastStreamingParse = StreamingParse(messageId, text, toolCalls, it) }
     }
 
     /**
@@ -215,38 +334,33 @@ object ChatFeedCache {
     fun prewarm(messages: List<ChatMessage>, windowSize: Int = 12, isDark: Boolean = true) {
         if (messages.isEmpty()) return
         val targetMessages = if (messages.size > windowSize) messages.takeLast(windowSize) else messages
+        val theme = if (isDark) 2 else 1
+        var slotsChat: String? = null
+        var slots: ConcurrentHashMap<String, Slot>? = null
         for (msg in targetMessages) {
-            if (!msg.isStreaming) {
-                val items = getOrParse(msg)
-                for (item in items) {
-                    if (item is ChatFeedItem.AssistantBlock) {
-                        when (val block = item.block) {
-                            is MarkdownBlock.Code -> {
-                                CodeBlockCache.prewarm(block.code, block.language)
-                            }
-                            is MarkdownBlock.Paragraph -> {
-                                MarkdownTextCache.prewarm(block.text, isDark)
-                            }
-                            is MarkdownBlock.Header -> {
-                                MarkdownTextCache.prewarm(block.text, isDark)
-                            }
-                            is MarkdownBlock.Bullet -> {
-                                MarkdownTextCache.prewarm(block.text, isDark)
-                            }
-                            is MarkdownBlock.Numbered -> {
-                                MarkdownTextCache.prewarm(block.text, isDark)
-                            }
-                            is MarkdownBlock.Blockquote -> {
-                                MarkdownTextCache.prewarm(block.text, isDark)
-                            }
-                            is MarkdownBlock.Task -> {
-                                MarkdownTextCache.prewarm(block.text, isDark)
-                            }
-                            else -> {}
-                        }
+            if (msg.isStreaming) continue
+            if (slots == null || slotsChat != msg.conversationId) {
+                slotsChat = msg.conversationId
+                slots = slotsFor(msg.conversationId, shown = false)
+            }
+            val slot = slotOf(msg, slots)
+            // this version's text and code were already prepared for this theme
+            if (slot.warmed == theme) continue
+            for (item in slot.items) {
+                if (item is ChatFeedItem.AssistantBlock) {
+                    when (val block = item.block) {
+                        is MarkdownBlock.Code -> CodeBlockCache.prewarm(block.code, block.language)
+                        is MarkdownBlock.Paragraph -> MarkdownTextCache.prewarm(block.text, isDark)
+                        is MarkdownBlock.Header -> MarkdownTextCache.prewarm(block.text, isDark)
+                        is MarkdownBlock.Bullet -> MarkdownTextCache.prewarm(block.text, isDark)
+                        is MarkdownBlock.Numbered -> MarkdownTextCache.prewarm(block.text, isDark)
+                        is MarkdownBlock.Blockquote -> MarkdownTextCache.prewarm(block.text, isDark)
+                        is MarkdownBlock.Task -> MarkdownTextCache.prewarm(block.text, isDark)
+                        else -> {}
                     }
                 }
             }
+            slot.warmed = theme
         }
     }
 
@@ -261,10 +375,21 @@ object ChatFeedCache {
         dividers: Boolean = false,
         modelName: (String) -> String = { it },
         /** Antigravity voice calls of the chat, oldest first: each goes before the first prompt sent after it started. */
-        voiceCalls: List<ChatFeedItem.VoiceCall> = emptyList()
+        voiceCalls: List<ChatFeedItem.VoiceCall> = emptyList(),
+        /**
+         * Rows start at this message (a prompt; see [FeedWindow]); messages before it are not looked at, not even parsed.
+         * Null, or an id not in [messages]: the whole chat.
+         */
+        fromId: String? = null,
+        /** The agent has older messages it did not load: the loader row goes on top too. */
+        olderAbove: Boolean = false
     ): List<ChatFeedItem> {
-        val result = ArrayList<ChatFeedItem>(messages.size * 3)
+        val from = if (fromId == null) 0 else messages.indexOfLast { it.id == fromId }.coerceAtLeast(0)
+        val result = ArrayList<ChatFeedItem>((messages.size - from) * 3 + 1)
         val seenKeys = HashSet<String>()
+        // the chat being drawn: its parsed messages are kept (and it is never the one dropped)
+        val chatId = messages.firstOrNull()?.conversationId
+        val chatSlots = chatId?.let { slotsFor(it, shown = true) }
 
         fun addItem(item: ChatFeedItem) {
             if (seenKeys.add(item.key)) {
@@ -288,7 +413,17 @@ object ChatFeedCache {
             }
             addItem(call)
         }
-        for (msg in messages) {
+        if (from == 0 && olderAbove) addItem(ChatFeedItem.OlderLoader)
+        if (from > 0) {
+            addItem(ChatFeedItem.OlderLoader)
+            // the first prompt's day divider (and the calls before it) belong to the rows above: they come with them, so
+            // nothing is added between rows the user may be reading
+            val top = messages[from]
+            if (dividers && top.role == MessageRole.USER) lastDay = dayKey(top.createdAt)
+            while (nextCall < voiceCalls.size && voiceCalls[nextCall].startedAt <= top.createdAt) nextCall++
+        }
+        for (index in from until messages.size) {
+            val msg = messages[index]
             if (msg.role == MessageRole.USER) {
                 while (nextCall < voiceCalls.size && voiceCalls[nextCall].startedAt <= msg.createdAt) addCall(voiceCalls[nextCall++])
             }
@@ -303,37 +438,41 @@ object ChatFeedCache {
                 lastPromptAt = msg.createdAt
                 promptStart = result.size
             }
-            if (dividers && msg.role == MessageRole.ASSISTANT && msg.modelId != null) {
+            val modelId = msg.modelId
+            if (dividers && msg.role == MessageRole.ASSISTANT && modelId != null) {
                 val previous = lastModel
-                if (previous != null && msg.modelId != previous) {
-                    val divider = ChatFeedItem.Divider("model_${msg.id}", L.chat.feedCache.switchedToModelname(modelName(msg.modelId)))
+                if (previous != null && modelId != previous) {
+                    val divider = ChatFeedItem.Divider("model_${msg.id}", L.chat.feedCache.switchedToModelname(modelName(modelId)))
                     if (seenKeys.add(divider.key)) result.add(if (promptStart >= 0) promptStart else result.size, divider)
                 }
-                lastModel = msg.modelId
+                lastModel = modelId
             }
             // only the first reply after a prompt may put a divider before that prompt
             if (msg.role == MessageRole.ASSISTANT) promptStart = -1
             if (!msg.isStreaming) {
-                val parsed = getOrParse(msg)
+                val parsed = getOrParse(msg, if (chatSlots != null && msg.conversationId == chatId) chatSlots else slotsFor(msg.conversationId, shown = false))
                 for (item in parsed) {
                     addItem(item)
                 }
+            } else if (msg.role == MessageRole.SUMMARY) {
+                // a compaction still running: the "summarizing" card, not reply text
+                addItem(ChatFeedItem.Summary(msg))
             } else {
                 val hasActiveRunningTool = msg.toolCalls.any {
                     it.status == "RUNNING" || it.status == "PENDING_APPROVAL" || it.status == "AWAITING_CHOICE"
                 }
-                val durTag = if (msg.thoughtDurationMs != null && msg.thoughtDurationMs > 0) ":${msg.thoughtDurationMs}" else ""
+                val durTag = msg.thoughtDurationMs?.takeIf { it > 0 }?.let { ":$it" }.orEmpty()
                 val contentToParse = if (!msg.thoughtText.isNullOrEmpty() && !msg.content.contains("<!-- thought") && !msg.content.contains("<thought")) {
                     if (msg.content.isBlank()) {
                         "<!-- thought:streaming$durTag -->\n${msg.thoughtText}"
                     } else {
-                        "<!-- thought:streaming$durTag -->\n${msg.thoughtText}\n<!-- /thought -->\n${msg.content}"
+                        "<!-- thought$durTag -->\n${msg.thoughtText}\n<!-- /thought -->\n${msg.content}"
                     }
                 } else {
                     msg.content
                 }
                 if (contentToParse.isNotEmpty() || msg.toolCalls.isNotEmpty()) {
-                    val blocks = parseMarkdownBlocks(contentToParse, msg.toolCalls)
+                    val blocks = parseStreaming(msg.id, contentToParse, msg.toolCalls)
                     for (i in blocks.indices) {
                         addItem(ChatFeedItem.AssistantBlock(
                             messageId = msg.id,
@@ -351,31 +490,72 @@ object ChatFeedCache {
         }
         // calls after the last prompt (or a call going on now) close the chat
         while (nextCall < voiceCalls.size) addCall(voiceCalls[nextCall++])
+        // messages gone from the chat (rewind, fork, compaction), or above the rows now (the window moved back down):
+        // drop their parsed items now and then, so they stay as many as the rows
+        if (chatSlots != null && chatSlots.size > messages.size - from + PRUNE_SLACK) {
+            val ids = HashSet<String>((messages.size - from) * 2)
+            for (index in from until messages.size) ids.add(messages[index].id)
+            val gone = chatSlots.keys.filter { it !in ids }
+            gone.forEach { chatSlots.remove(it) }
+            StepGroups.forget(gone)
+        }
         return result
     }
 
+    /** Extra slots a chat may hold before the ones of messages no longer in it are dropped. */
+    private const val PRUNE_SLACK = 32
+
     /**
-     * True when every finished message of [messages] is parsed already: its rows can then be built on the main thread
-     * at once without parsing anything (switching back to a chat, a chat that got a new id). Streaming messages grow
-     * while they are shown and do not count.
+     * True when every finished message of [messages] is parsed already as this very object: its rows can then be built
+     * on the main thread at once without parsing anything (switching back to a chat, a chat that got a new id).
      */
-    fun allParsed(messages: List<ChatMessage>): Boolean {
+    fun allParsed(messages: List<ChatMessage>, fromId: String? = null): Boolean {
         if (messages.isEmpty()) return true
-        for (m in messages) {
+        val slots = synchronized(chats) { chats[messages.first().conversationId]?.slots } ?: return false
+        val from = if (fromId == null) 0 else messages.indexOfLast { it.id == fromId }.coerceAtLeast(0)
+        for (index in from until messages.size) {
+            val m = messages[index]
             if (m.isStreaming) continue
-            if (!cache.containsKey(cacheKey(m))) return false
+            if (slots[m.id]?.message !== m) return false
         }
         return true
     }
 
+    /** Drops every parsed message (all chats). */
     fun clear() {
-        cache.clear()
+        val dropped = synchronized(chats) {
+            val all = chats.values.toList()
+            chats.clear()
+            all
+        }
+        lastStreamingParse = null
+        dropped.forEach { StepGroups.forget(it.slots.keys) }
     }
 
-    private fun dayKey(millis: Long): String {
-        val c = java.util.Calendar.getInstance().apply { timeInMillis = millis }
-        return "${c.get(java.util.Calendar.YEAR)}-${c.get(java.util.Calendar.DAY_OF_YEAR)}"
+    /**
+     * Drops the parsed messages of every chat except the one drawn now (Android is short of memory, or the app went to
+     * the background); the open chat keeps everything, so its list stays smooth.
+     */
+    fun trimToCurrent() {
+        val keep = currentChat
+        val dropped = synchronized(chats) {
+            val gone = chats.filterKeys { it != keep }
+            gone.keys.forEach { chats.remove(it) }
+            gone.values.toList()
+        }
+        dropped.forEach { StepGroups.forget(it.slots.keys) }
     }
+
+    /**
+     * The local calendar day of [millis] (days since 1970 in the phone's time zone at that moment): a new divider starts
+     * when it changes. Plain arithmetic, called for every prompt on every build (it used to make a Calendar each time).
+     */
+    private fun dayKey(millis: Long): String {
+        val tz = java.util.TimeZone.getDefault()
+        return Math.floorDiv(millis + tz.getOffset(millis), DAY_MS).toString()
+    }
+
+    private const val DAY_MS = 24 * 60 * 60 * 1000L
 
     /** A prompt sent this long after the previous one on the same day gets a divider with the time. */
     private const val GAP_DIVIDER_MS = 60 * 60 * 1000L
@@ -386,9 +566,17 @@ object ChatFeedCache {
         val thisYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         val year = java.util.Calendar.getInstance().apply { timeInMillis = millis }.get(java.util.Calendar.YEAR)
         val skeleton = (if (year == thisYear) "EEEMMMd" else "EEEMMMdyyyy") + "Hmm"
-        val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton)
-        return java.text.SimpleDateFormat(pattern, locale).format(java.util.Date(millis))
+        // one formatter per language and skeleton (rows are built on several threads: a formatter is used by one at a time)
+        val key = "${locale.toLanguageTag()}|$skeleton|${java.util.TimeZone.getDefault().id}"
+        val format = synchronized(dayFormats) {
+            dayFormats.getOrPut(key) {
+                java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale)
+            }
+        }
+        return synchronized(format) { format.format(java.util.Date(millis)) }
     }
+
+    private val dayFormats = HashMap<String, java.text.SimpleDateFormat>()
 }
 
 /**
@@ -400,7 +588,11 @@ class FeedInput(
     val messages: List<ChatMessage>,
     val selectedModelId: String,
     val modelName: (String) -> String,
-    val voiceCalls: List<ChatFeedItem.VoiceCall>
+    val voiceCalls: List<ChatFeedItem.VoiceCall>,
+    /** The message the rows start at (see [FeedWindow]); null: the whole chat. */
+    val rowTopId: String? = null,
+    /** The agent has older messages it did not load yet. */
+    val olderOnServer: Boolean = false
 )
 
 /**
@@ -412,43 +604,23 @@ class FeedInput(
 class FeedSnapshot(
     val convKey: String,
     val messages: List<ChatMessage>,
-    val rows: List<ChatFeedItem>
+    val rows: List<ChatFeedItem>,
+    /** The window actually parsed, which can lag behind the requested one. */
+    val rowTopId: String? = null
 ) {
     companion object {
-        fun build(input: FeedInput): FeedSnapshot = FeedSnapshot(
-            input.convKey,
-            input.messages,
-            // the date and model dividers are always on
-            ChatFeedCache.buildFeedItems(input.messages, input.selectedModelId, dividers = true, modelName = input.modelName, voiceCalls = input.voiceCalls)
-        )
-    }
-}
-
-@Immutable
-data class ConversationScrollPosition(
-    val index: Int,
-    val offset: Int,
-    val isNearBottom: Boolean
-)
-
-object ConversationScrollCache {
-    private val scrollPositions = ConcurrentHashMap<String, ConversationScrollPosition>()
-
-    fun save(convId: String, index: Int, offset: Int, isNearBottom: Boolean) {
-        if (convId.isBlank() || convId == "empty") return
-        scrollPositions[convId] = ConversationScrollPosition(index, offset, isNearBottom)
-    }
-
-    fun get(convId: String?): ConversationScrollPosition? {
-        if (convId.isNullOrBlank() || convId == "empty") return null
-        return scrollPositions[convId]
-    }
-
-    fun clear(convId: String) {
-        scrollPositions.remove(convId)
-    }
-
-    fun clearAll() {
-        scrollPositions.clear()
+        fun build(input: FeedInput): FeedSnapshot {
+            val t = if (ChatPerf.on) System.nanoTime() else 0L
+            val p = if (ChatPerf.on) ChatPerf.parses.get() else 0
+            val snapshot = FeedSnapshot(
+                input.convKey,
+                input.messages,
+                // the date and model dividers are always on
+                ChatFeedCache.buildFeedItems(input.messages, input.selectedModelId, dividers = true, modelName = input.modelName, voiceCalls = input.voiceCalls, fromId = input.rowTopId, olderAbove = input.olderOnServer),
+                input.rowTopId
+            )
+            if (ChatPerf.on) ChatPerf.rows(input.convKey, input.messages.size, snapshot.rows.size, ChatPerf.parses.get() - p, System.nanoTime() - t)
+            return snapshot
+        }
     }
 }

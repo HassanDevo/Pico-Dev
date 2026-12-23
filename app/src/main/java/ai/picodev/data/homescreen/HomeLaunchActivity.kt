@@ -1,6 +1,7 @@
 package ai.picodev.data.homescreen
 
-import android.app.Activity
+import ai.picodev.redirectToAlphaPreview
+import ai.picodev.SafeActivity
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
@@ -16,18 +17,18 @@ import ai.picodev.data.voice.VoiceCallLauncher
 import ai.picodev.ui.bubble.FloatingChatActivity
 import ai.picodev.ui.chat.ChatViewModelHolder
 import ai.picodev.ui.miniapps.MiniAppsActivity
-import java.io.File
 
 /**
  * The invisible screen every home-screen shortcut, app-icon menu entry and widget tap opens (see [HomeLinks]). It
  * hands the link on and closes at once: the voice call, Jarvis, the floating chat, the terminal window, the mini apps
  * and background scripts open on their own; everything else opens in the app ([HomeRouter]).
  */
-class HomeLaunchActivity : Activity() {
+class HomeLaunchActivity : SafeActivity() {
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (redirectToAlphaPreview()) return
         overridePendingTransition(0, 0)
         runCatching { open(intent) }.onFailure { Log.w(TAG, "open: ${it.message}", it) }
         finish()
@@ -69,7 +70,7 @@ class HomeLaunchActivity : Activity() {
             }
             is HomeLinks.Target.Script ->
                 if (!target.background) openApp(intent)
-                else if (trusted) HomeScripts.runInBackground(this, File(target.path))
+                else if (trusted) HomeScripts.runInBackground(this, target)
             else -> openApp(intent)
         }
     }

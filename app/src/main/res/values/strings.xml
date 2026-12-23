@@ -1,6 +1,7 @@
 <resources>
-    <string name="app_name">Pico Dev</string>
-    <string name="anti_term_name">Pico Dev Terminal</string>
+    <string name="discord_invite_url" translatable="false">https://discord.gg/aF5qGWBC</string>
+    <string name="pico_term_name">Pico Dev Terminal</string>
+    <string name="interceptor_name">Interceptor</string>
     <string name="termux_name">Termux</string>
     <string name="accessibility_service_name">Pico Dev Android Automation</string>
     <string name="accessibility_service_description">Lets the AI agents you connect to Pico Dev\'s Android Automation MCP read the screen, take screenshots, tap, swipe, type and open apps on this phone. It only acts when an agent calls one of those tools.</string>
@@ -18,8 +19,8 @@
     <string name="widget_chats_description">Your newest or pinned chats, live: what\'s working and what\'s done</string>
     <string name="widget_actions_label">Quick actions</string>
     <string name="widget_actions_description">One-tap buttons: new chats, Terminal, Browser, Code, Files and more</string>
-    <string name="widget_chat_label">One chat</string>
-    <string name="widget_chat_description">One chat with its status and latest reply, with Open and Reply</string>
     <string name="widget_scripts_label">Scripts</string>
     <string name="widget_scripts_description">Run your ~/.shortcuts scripts, like Termux:Widget</string>
+    <string name="shortcut_script_label">Pico Dev script</string>
+    <string name="controls_scripts_label">Pico Dev scripts</string>
 </resources>

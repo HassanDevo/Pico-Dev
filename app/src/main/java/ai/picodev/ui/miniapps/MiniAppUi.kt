@@ -1,5 +1,6 @@
 package ai.picodev.ui.miniapps
 
+import ai.picodev.ui.components.AppModalBottomSheet
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -35,7 +36,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -90,21 +90,28 @@ object MiniAppShortcuts {
         val updated = stale.mapNotNull { s ->
             val app = MiniApps.find(context, s.id.removePrefix("miniapp:")) ?: return@mapNotNull null
             ShortcutInfoCompat.Builder(context, s.id).setShortLabel(app.name)
-                .setIcon(IconCompat.createWithBitmap(MiniApps.iconBitmap(app, 192)))
+                .setIcon(ai.picodev.data.homescreen.ShortcutIcons.icon(context, s.id) ?: IconCompat.createWithBitmap(MiniApps.iconBitmap(app, 192)))
                 .setIntent(MiniAppLaunchActivity.intent(context, app.id)).build()
         }
         ShortcutManagerCompat.updateShortcuts(context, updated)
     }
+    /** "Add to home screen": the icon dialog first (the app's own icon by default), then the launcher is asked. */
     fun addToHome(context: Context, app: MiniApp) {
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
             Toast.makeText(context, L.miniapps.miniAppUi.thisLauncherCantAddShortcuts, Toast.LENGTH_SHORT).show(); return
         }
-        val info = ShortcutInfoCompat.Builder(context, "miniapp:${app.id}")
-            .setShortLabel(app.name)
-            .setIcon(IconCompat.createWithBitmap(MiniApps.iconBitmap(app, 192)))
-            .setIntent(MiniAppLaunchActivity.intent(context, app.id))
-            .build()
-        ShortcutManagerCompat.requestPinShortcut(context, info, null)
+        val sid = "miniapp:${app.id}"
+        ai.picodev.data.homescreen.ShortcutIconPicker.ask(
+            context,
+            ai.picodev.data.homescreen.ShortcutIconPicker.Request(sid, app.name, { IconCompat.createWithBitmap(MiniApps.iconBitmap(app, 192)) }) { c ->
+                val info = ShortcutInfoCompat.Builder(c, sid)
+                    .setShortLabel(app.name)
+                    .setIcon(ai.picodev.data.homescreen.ShortcutIcons.icon(c, sid) ?: IconCompat.createWithBitmap(MiniApps.iconBitmap(app, 192)))
+                    .setIntent(MiniAppLaunchActivity.intent(c, app.id))
+                    .build()
+                ai.picodev.data.homescreen.HomeShortcuts.pin(c, info)
+            }
+        )
     }
 }
 
@@ -161,7 +168,7 @@ fun NativeDialogHost(d: NativeDialog) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActionSheet(title: String, items: List<NativeDialog.SheetItem>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 8.dp)) {
             if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             items.forEach { item ->
@@ -318,7 +325,7 @@ fun ConsoleSheet(appId: String, onEval: (String, (String) -> Unit) -> Unit, onDe
     var input by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
     LaunchedEffect(entries.size) { if (entries.isNotEmpty()) list.scrollToItem(entries.size - 1) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(L.miniapps.miniAppUi.console, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -378,7 +385,7 @@ fun AppInfoSheet(app: MiniApp, onDismiss: () -> Unit, onClearData: () -> Unit) {
     var confirmOff by remember { mutableStateOf<String?>(null) }
     val states = remember(tick) { MiniAppPermissions.all(context, app) }
     val icon = remember(app) { MiniApps.iconBitmap(app, 160).asImageBitmap() }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(icon, null, Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)))
@@ -549,7 +556,7 @@ private fun BackgroundSection(app: MiniApp, tick: Int, refresh: () -> Unit) {
     Text(L.miniapps.miniAppUi.background, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
     if (reminders.length() > 0) {
         val next = reminders.optJSONObject(0)?.optLong("at") ?: 0L
-        Text(L.miniapps.miniAppUi.reminderscountReminderValueScheduledNext(reminders.length(), if (reminders.length() == 1) "" else "s", time.format(Date(next))), style = MaterialTheme.typography.bodyMedium)
+        Text(L.miniapps.miniAppUi.remindersScheduledNext(reminders.length(), time.format(Date(next))), style = MaterialTheme.typography.bodyMedium)
     }
     for (i in 0 until tasks.length()) {
         val t = tasks.getJSONObject(i)

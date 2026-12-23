@@ -1,7 +1,5 @@
 package ai.picodev.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -131,7 +129,7 @@ fun NetworkInspectorDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = L.components.networkInspector.logscountCallsRecordedActivestreams(logs.size, activeStreams, if (activeStreams == 1) "" else "s"),
+                                text = "${L.components.networkInspector.callsRecorded(logs.size)} · ${L.components.networkInspector.activeStreams(activeStreams)}",
                                 fontSize = 11.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -184,7 +182,7 @@ fun NetworkInspectorDialog(
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(20.dp)) {
-                                    Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Default.Clear, contentDescription = L.common.clear, modifier = Modifier.size(14.dp))
                                 }
                             }
                         },
@@ -437,8 +435,9 @@ private fun NetworkLogDetailDialog(
 
     fun copyToClipboard(label: String, text: String) {
         // requests carry tokens and cookies: copied as sensitive
-        ai.picodev.data.security.SecretClipboard.copy(context, label, text)
-        Toast.makeText(context, L.components.networkInspector.copiedLabelToClipboard(label), Toast.LENGTH_SHORT).show()
+        if (ai.picodev.data.security.SecretClipboard.copy(context, label, text)) {
+            Toast.makeText(context, L.components.networkInspector.copiedLabelToClipboard(label), Toast.LENGTH_SHORT).show()
+        }
     }
 
     Dialog(

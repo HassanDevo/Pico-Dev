@@ -10,7 +10,6 @@ import ai.picodev.ui.browser.BrowserSessionManager
 import ai.picodev.ui.chat.ChatViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.io.File
 import ai.picodev.i18n.L
 
 /** MainActivity's side of a home-screen link ([HomeLinks.ACTION_SHOW], forwarded by [HomeLaunchActivity]). */
@@ -48,15 +47,19 @@ object HomeRouter {
             }
             is HomeLinks.Target.Script -> {
                 if (!trusted) return
-                val f = File(target.path)
-                if (target.background) HomeScripts.runInBackground(activity, f) else HomeScripts.runInTerminal(activity, vm, f)
+                if (target.background) HomeScripts.runInBackground(activity, target) else HomeScripts.runInTerminal(activity, vm, target)
+            }
+            HomeLinks.Target.TeamNeeds -> {
+                ai.picodev.ui.teams.TeamsNav.openNeeds()
+            }
+            is HomeLinks.Target.TeamChat -> {
+                ai.picodev.ui.teams.TeamsNav.openChat(target.id)
             }
             is HomeLinks.Target.RunEntry -> {
                 RunPanel.show(target.id)
                 vm.requestViewMode("RUN")
             }
             is HomeLinks.Target.Settings -> {
-                vm.requestViewMode("CHAT")
                 vm.requestSettingsSection(target.section ?: "MAIN")
             }
             // these open without the app (HomeLaunchActivity); reaching here means the app was asked to show itself
@@ -66,8 +69,7 @@ object HomeRouter {
     }
 
     private fun openChat(activity: ComponentActivity, vm: ChatViewModel, agent: ai.picodev.domain.model.AgentKind, id: String) {
-        vm.requestViewMode("CHAT")
-        vm.openChatFromOutside(id, agent)
+        vm.requestedMainChat.value = ai.picodev.ui.navigation.ChatTarget(id, agent)
         HomeSnapshot.markSeen(id)
         HomeShortcuts.reportUsed(activity, id)
     }

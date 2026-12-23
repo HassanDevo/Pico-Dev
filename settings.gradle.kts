@@ -32,6 +32,11 @@ plugins {
 
 rootProject.name = "Pico Dev"
 include(":app")
-// am.apk (the `am` command's Java code) is built from the vendored termux/TermuxAm source for ai.picodev.
+include(":wire-proto")
+include(":i18n-core", ":chat-models", ":chat-engine", ":pet-engine")
+// Keep the Termux source and Pico Dev's Gradle/NDK configuration in separate directories.
+include(":termux-terminal-emulator")
+project(":termux-terminal-emulator").projectDir = file("termux-terminal-emulator-build")
+// am.apk (the `am` command's Java code) from the vendored termux-am source (termux/TermuxAm), built for ai.picodev
 include(":termux-am")
 project(":termux-am").projectDir = file("termux-am-build")

@@ -11,8 +11,9 @@ import ai.picodev.i18n.L
 
 /**
  * The "Jarvis" Quick Settings tile: one tap talks to Jarvis from anywhere. While hands-free mode runs it starts
- * listening right away (screen off works); while Pico Dev runs in the background it listens without opening the app
- * ([JarvisTalkActivity]); otherwise it opens the app and starts listening there.
+ * listening right away; while Pico Dev runs in the background it listens without opening the app
+ * ([JarvisTalkActivity]); otherwise it opens the app and starts listening there. On the lock screen the phone is
+ * unlocked first.
  */
 class JarvisTileService : TileService() {
 

@@ -42,7 +42,11 @@ import ai.picodev.data.voice.AgyVoicePreferences
 import ai.picodev.data.voice.VoiceCallLauncher
 import ai.picodev.ui.components.AppToastHelper
 import ai.picodev.ui.components.ChatToastType
+import ai.picodev.ui.components.mergedIntoRow
+import ai.picodev.ui.components.toggleRowSemantics
 import ai.picodev.i18n.L
+import ai.picodev.ui.settings.SettingsSection
+import ai.picodev.ui.settings.search.searchableSetting
 
 /**
  * Settings → Antigravity → Voice calls: calling from outside the app (the Voice call tile and the "Voice call" app
@@ -71,7 +75,12 @@ fun AgyVoiceCallSettingsCard(modifier: Modifier = Modifier) {
         Unit
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(16.dp), color = ai.picodev.ui.settings.components.settingsCardColor(),
+            modifier = Modifier.searchableSetting(
+                SettingsSection.AGY_VOICE, L.voice.agyVoiceCallSettings.callFromAnywhere, hint = L.voice.agyVoiceCallSettings.theVoiceCallTileInQuick, keywords = "quick settings tile shortcut home"
+            ).fillMaxWidth()
+        ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.HeadsetMic, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
@@ -93,7 +102,7 @@ fun AgyVoiceCallSettingsCard(modifier: Modifier = Modifier) {
                         }) { Text(L.voice.agyVoiceCallSettings.addTile) }
                     }
                     OutlinedButton(onClick = {
-                        if (!VoiceCallLauncher.pinShortcut(context)) {
+                        VoiceCallLauncher.askPin(context) {
                             AppToastHelper.showToast(L.voice.agyVoiceCallSettings.thisLauncherCantAddShortcutsLong, ChatToastType.INFO)
                         }
                     }) { Text(L.common.addToHomeScreen) }
@@ -107,16 +116,22 @@ fun AgyVoiceCallSettingsCard(modifier: Modifier = Modifier) {
                 }
             }
         }
-        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(16.dp), color = ai.picodev.ui.settings.components.settingsCardColor(),
+            modifier = Modifier.searchableSetting(
+                SettingsSection.AGY_VOICE, L.voice.agyVoiceCallSettings.floatingCallWindow, hint = L.voice.agyVoiceCallSettings.whileACallRunsAndPicoDev, keywords = "bubble overlay pip voice"
+            ).fillMaxWidth()
+        ) {
             Column(Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                val onToggleBubble: (Boolean) -> Unit = { on ->
+                    AgyVoicePreferences.setBubble(on)
+                    if (on && !canDraw) openOverlaySettings()
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.toggleRowSemantics(bubbleOn, onToggleBubble)) {
                     Icon(Icons.Outlined.BubbleChart, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(L.voice.agyVoiceCallSettings.floatingCallWindow, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    Switch(checked = bubbleOn, onCheckedChange = { on ->
-                        AgyVoicePreferences.setBubble(on)
-                        if (on && !canDraw) openOverlaySettings()
-                    })
+                    Switch(checked = bubbleOn, onCheckedChange = onToggleBubble, modifier = Modifier.mergedIntoRow())
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(

@@ -1,8 +1,14 @@
 package ai.picodev.ui.codex
 
+import ai.picodev.ui.components.AgentControlMenu
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import ai.picodev.ui.models.ModelPickerPanel
+import ai.picodev.ui.models.ModelResults
+import ai.picodev.ui.models.selectedModelRow
+import ai.picodev.ui.models.NoModelMatches
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,13 +16,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -34,15 +37,12 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -67,10 +68,8 @@ import ai.picodev.data.agent.opencode.o
 import ai.picodev.data.agent.opencode.str
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.domain.model.ChatMessage
-import ai.picodev.ui.agents.AgentSheetHeader
 import ai.picodev.ui.agents.ApprovalChoice
 import ai.picodev.ui.agents.ApprovalItem
-import ai.picodev.ui.claude.ControlChip
 import ai.picodev.ui.components.CodexAccent
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
@@ -203,101 +202,88 @@ fun codexEffortLabel(effort: String): String = when (effort) {
     else -> effort.replaceFirstChar { it.uppercase() }
 }
 
-/** Codex chat controls above the input: reasoning effort, approval mode, and the retry notice. */
+/** Codex controls for plan mode, reasoning effort and approvals. */
 @Composable
 fun CodexControlsStrip(backend: CodexChatBackend) {
     val efforts by backend.efforts.collectAsState()
     val effort by backend.effort.collectAsState()
     val mode by backend.permissionMode.collectAsState()
-    val notice by backend.notice.collectAsState()
     val plan by backend.planMode.collectAsState()
     val lastPlan by backend.lastPlan.collectAsState()
     val running by backend.isStreaming.collectAsState()
-    var effortSheet by remember { mutableStateOf(false) }
-    var modeSheet by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)) {
-        notice?.let {
-            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.5.dp, color = CodexAccent)
-                Spacer(Modifier.width(6.dp))
-                Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    AgentControlMenu(
+        AgentKind.CODEX,
+        indicator = when {
+            mode == CodexPreferences.MODE_FULL -> codexModeColor(mode)
+            plan -> ai.picodev.theme.AppColors.accentTeal
+            else -> null
+        },
+        status = if (plan) "${L.codex.chatUi.planMode}, ${codexModeLabel(mode)}" else codexModeLabel(mode)
+    ) {
+        Toggle(L.codex.chatUi.planMode, Icons.Outlined.Lightbulb, plan) { backend.setPlanMode(it) }
+        if (plan && lastPlan != null && !running) {
+            Action(L.codex.chatUi.implementPlan, Icons.Outlined.PlayArrow, tint = ai.picodev.theme.AppColors.success) {
+                backend.implementPlan()
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (plan && lastPlan != null && !running) ControlChip(
-                text = L.codex.chatUi.implementPlan,
-                icon = Icons.Outlined.PlayArrow,
-                color = ai.picodev.theme.AppColors.success,
-                highlighted = true,
-                onClick = { backend.implementPlan() }
-            )
-            ControlChip(
-                text = if (plan) L.codex.chatUi.planMode else L.codex.chatUi.plan,
-                icon = Icons.Outlined.Lightbulb,
-                color = ai.picodev.theme.AppColors.accentTeal,
-                highlighted = plan,
-                onClick = { backend.setPlanMode(!plan) }
-            )
-            if (efforts.isNotEmpty()) ControlChip(
-                text = L.codex.chatUi.reasoningCodexeffortlabel(codexEffortLabel(effort)),
-                icon = Icons.Outlined.Psychology,
-                color = CodexAccent,
-                highlighted = effort == "high" || effort == "xhigh" || effort == "max" || effort == "ultra",
-                onClick = { effortSheet = true }
-            )
-            ControlChip(
-                text = codexModeLabel(mode),
-                icon = codexModeIcon(mode),
-                highlighted = mode == CodexPreferences.MODE_FULL,
-                color = if (mode == CodexPreferences.MODE_FULL) codexModeColor(mode) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                onClick = { modeSheet = true }
-            )
-        }
+        Choice(
+            L.common.approvals, codexModeIcon(mode), codexModeLabel(mode), codexModeColor(mode),
+            options = CodexPreferences.MODES, selected = mode, label = ::codexModeLabel,
+            select = { backend.setPermissionMode(it) }
+        )
+        if (efforts.isNotEmpty()) Choice(
+            L.common.reasoning, Icons.Outlined.Psychology, codexEffortLabel(effort), CodexAccent,
+            options = efforts, selected = effort, label = ::codexEffortLabel,
+            off = { it == "none" || it == "off" }, select = { backend.selectEffort(it) }
+        )
     }
-    if (effortSheet) {
-        ai.picodev.ui.claude.ClaudePickerSheet(L.common.reasoning, L.codex.chatUi.howLongCodexThinksBeforeAnswering, { effortSheet = false }, agent = AgentKind.CODEX) {
-            efforts.forEach { e ->
-                ai.picodev.ui.claude.PickerOption(
-                    title = codexEffortLabel(e),
-                    description = when (e) {
-                        "low", "minimal", "none" -> L.codex.chatUi.fastAnswersForSimpleTasks
-                        "medium" -> L.codex.chatUi.balancedTheUsualChoice
-                        "high" -> L.codex.chatUi.thinksLongerOnHardProblemsUses
-                        else -> L.codex.chatUi.longestThinkingUsesTheMostOf
-                    },
-                    color = CodexAccent,
-                    selected = e == effort,
-                    icon = Icons.Outlined.Psychology,
-                    onClick = { backend.selectEffort(e); effortSheet = false }
-                )
-            }
-            SheetNote(L.codex.chatUi.appliesToTheNextMessageAnd)
-        }
-    }
-    if (modeSheet) {
-        ai.picodev.ui.claude.ClaudePickerSheet(L.common.approvals, L.codex.chatUi.whatCodexAsksBeforeDoing, { modeSheet = false }, agent = AgentKind.CODEX) {
-            CodexPreferences.MODES.forEach { m ->
-                ai.picodev.ui.claude.PickerOption(
-                    title = codexModeLabel(m),
-                    description = codexModeDescription(m),
-                    color = codexModeColor(m),
-                    selected = m == mode,
-                    icon = codexModeIcon(m),
-                    onClick = { backend.setPermissionMode(m); modeSheet = false }
-                )
-            }
-            SheetNote(L.codex.chatUi.appliesToTheNextMessageOf)
-        }
-    }
+    CodexProviderSwitchDialog(backend)
 }
 
+/**
+ * Moving a chat that already ran to another provider: Codex continues it as a copy there (the whole history is sent
+ * to the new provider with the next message) and archives the old one. A new chat is usually the better choice.
+ */
 @Composable
-private fun SheetNote(text: String) {
-    Row(Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.Top) {
-        Icon(Icons.Outlined.Info, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f), modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(text, fontSize = 11.5.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+fun CodexProviderSwitchDialog(backend: CodexChatBackend) {
+    val sw by backend.pendingProviderSwitch.collectAsState()
+    val pending = sw ?: return
+    var wait by remember(pending) { mutableStateOf(3) }
+    LaunchedEffect(pending) {
+        while (wait > 0) {
+            kotlinx.coroutines.delay(1_000)
+            wait--
+        }
     }
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { backend.cancelProviderSwitch() },
+        title = { Text(L.codex.providers.switchProviderInThisChat, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(L.codex.providers.thisChatRunsOnFromMovingIt(pending.fromLabel, pending.toLabel), fontSize = 13.5.sp)
+                Text(L.codex.providers.codexKeepsAChatOnOneProvider, fontSize = 13.sp, color = muted)
+                Text(L.codex.providers.theWholeConversationIsSentAgain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ai.picodev.theme.QuotaRed)
+                Text(L.codex.providers.startingANewChatIsUsuallyBetter, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                androidx.compose.material3.Button(
+                    onClick = { backend.startNewChatWithPendingModel() },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = CodexAccent, contentColor = androidx.compose.ui.graphics.Color.White)
+                ) { Text(L.codex.providers.startANewChatWithIt) }
+                TextButton(onClick = { backend.cancelProviderSwitch() }) { Text(L.common.cancel) }
+                TextButton(onClick = { backend.confirmProviderSwitch() }, enabled = wait == 0) {
+                    Text(
+                        L.codex.providers.moveThisChat + if (wait > 0) " ($wait)" else "",
+                        color = if (wait == 0) ai.picodev.theme.QuotaRed else ai.picodev.theme.QuotaRed.copy(alpha = 0.4f),
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
+        }
+    )
 }
 
 /** Codex's plan limits as quota meters ("5h ▬▬▭ 72% · 2h 4m"): the primary window, then the secondary one. */
@@ -323,13 +309,23 @@ fun codexQuotaWindows(limits: ai.picodev.data.agent.codex.CodexRateLimits?): Lis
 /** Codex's model picker: the models the signed-in account can use, under the plan's usage limits. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CodexModelSheet(backend: CodexChatBackend, onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
-    val models by backend.availableModels.collectAsState()
+fun CodexModelPicker(backend: CodexChatBackend, apiModelsOnly: Boolean, onDismiss: () -> Unit) {
+    val confirmChoice = ai.picodev.ui.components.rememberChatConfirmation()
+    val availableModels by backend.availableModels.collectAsState()
+    val models = remember(availableModels, apiModelsOnly) {
+        if (apiModelsOnly) availableModels.filter { ai.picodev.data.agent.codex.codexProviderOf(it.id).isNotEmpty() } else availableModels
+    }
     val selected by backend.selectedModelId.collectAsState()
+    val isRunning by backend.isCurrentChatActivelyRunning.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val refreshing by backend.isRefreshingModels.collectAsState()
     val error by backend.modelsError.collectAsState()
     val limits by backend.rateLimits.collectAsState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val search = rememberTextFieldState()
+    val query = search.text.toString()
+    // the provider chip last picked ("" = All); a provider that is gone shows All
+    var filter by remember { mutableStateOf(backend.prefs.pickerProvider()) }
     LaunchedEffect(Unit) {
         backend.refreshModels()
         backend.refreshRateLimits()
@@ -337,59 +333,111 @@ fun CodexModelSheet(backend: CodexChatBackend, onOpenSettings: () -> Unit, onDis
     // the plan's limits count every Codex model together: one group, its meters above the list
     val windows = remember(limits) { codexQuotaWindows(limits) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.background,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ModelPickerPanel(
+        agent = AgentKind.CODEX, search = search,
+        detail = if (models.isNotEmpty()) L.models.quotaGroupUi.countModels(models.size) else null,
+        refreshing = refreshing,
+        onRefresh = {
+            // the models and the plan limits shown above them
+            backend.refreshModels()
+            scope.launch { backend.refreshRateLimits() }
+        }
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
-            AgentSheetHeader(
-                AgentKind.CODEX,
-                title = L.common.selectModel,
-                detail = if (models.isNotEmpty()) "${models.size} models" else null,
-                refreshing = refreshing,
-                onRefresh = {
-                    // the models and the plan limits shown above them
-                    backend.refreshModels()
-                    scope.launch { backend.refreshRateLimits() }
+        // Codex's own models (under the plan's limits) and one group per custom provider ("@provider/model")
+        val own = remember(models) { models.filter { ai.picodev.data.agent.codex.codexProviderOf(it.id).isEmpty() } }
+        val byProvider = remember(models) { models.filter { ai.picodev.data.agent.codex.codexProviderOf(it.id).isNotEmpty() }.groupBy { ai.picodev.data.agent.codex.codexProviderOf(it.id) } }
+        // one chip per group, shown once there are two: a provider's models are a tap away instead of a long scroll
+        val chips = if (byProvider.size + (if (own.isNotEmpty()) 1 else 0) < 2) emptyList() else {
+            listOf(ai.picodev.ui.models.ProviderChip("", L.models.providerFilter.all, models.size)) +
+                (if (own.isNotEmpty()) listOf(ai.picodev.ui.models.ProviderChip(OWN_MODELS, L.codex.providers.chatgpt, own.size, own.any { it.id == selected })) else emptyList()) +
+                byProvider.map { (id, list) -> ai.picodev.ui.models.ProviderChip(id, list.first().baseName.ifBlank { id }, list.size, list.any { it.id == selected }) }
+        }
+        val shownProvider = filter.takeIf { f -> chips.any { it.key == f } }.orEmpty()
+        fun matches(m: ai.picodev.domain.model.AiModel) =
+            query.isBlank() || m.displayName.contains(query, true) || m.id.contains(query, true) || m.description.contains(query, true)
+        val ownShown = if (shownProvider.isEmpty() || shownProvider == OWN_MODELS) own.filter(::matches) else emptyList()
+        val custom = byProvider.filterKeys { shownProvider.isEmpty() || it == shownProvider }
+            .mapValues { (_, list) -> list.filter(::matches) }.filterValues { it.isNotEmpty() }
+        val filters: (@Composable () -> Unit)? = if (chips.isEmpty()) null else ({
+            ai.picodev.ui.models.ProviderFilterRow(chips, shownProvider, CodexAccent) {
+                filter = it
+                backend.prefs.setPickerProvider(it)
+            }
+            Spacer(Modifier.height(8.dp))
+        })
+        val onPickModel: (String) -> Unit = { id ->
+            if (isRunning) {
+                android.widget.Toast.makeText(
+                    context,
+                    L.models.modelSelectorBottom.waitForReply,
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                backend.selectModel(id)
+                confirmChoice()
+                onDismiss()
+            }
+        }
+        val showPlan = !apiModelsOnly && (own.isNotEmpty() || models.isEmpty()) &&
+            (shownProvider.isEmpty() || shownProvider == OWN_MODELS)
+        val usage = if (showPlan) ai.picodev.ui.models.ModelUsage(L.codex.providers.chatgpt, windows) else null
+        val planHeader = if (chips.isNotEmpty() && ownShown.isNotEmpty()) 1 else 0
+        val ownIndex = ownShown.indexOfFirst { it.id == selected }
+        val selectedRow = if (ownIndex >= 0) planHeader + ownIndex else
+            selectedModelRow(custom.values, offset = planHeader + ownShown.size) { it.id == selected }
+        val notice = error != null
+        ModelResults(
+            if (selectedRow >= 0 && notice) selectedRow + 1 else selectedRow,
+            query, shownProvider, filters, usage
+        ) {
+            if (notice) item {
+                error?.let { Text(it, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 6.dp)) }
+            }
+            if (query.isNotBlank() && ownShown.isEmpty() && custom.isEmpty()) item { NoModelMatches() }
+            if (planHeader == 1) {
+                item { ai.picodev.ui.models.QuotaGroupHeader(L.codex.providers.chatgpt, CodexAccent, ownShown.size, emptyList()) }
+            }
+            items(ownShown, key = { it.id }) { m ->
+                CodexModelRow(m, m.id == selected) { onPickModel(m.id) }
+            }
+            custom.forEach { (_, list) ->
+                val providerName = list.first().baseName
+                item(key = "provider:" + ai.picodev.data.agent.codex.codexProviderOf(list.first().id)) {
+                    Text(
+                        L.codex.providers.providerNameCountModels(providerName, list.size),
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = CodexAccent,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp, start = 4.dp)
+                    )
                 }
-            )
-            if (windows.isNotEmpty() && models.isNotEmpty()) {
-                ai.picodev.ui.models.QuotaGroupHeader(title = L.codex.chatUi.allModels, accent = CodexAccent, count = models.size, windows = windows)
-            } else Spacer(Modifier.height(10.dp))
-            error?.let { Text(it, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 6.dp)) }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
-                items(models, key = { it.id }) { m ->
-                    val isOn = m.id == selected
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isOn) CodexAccent.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, if (isOn) CodexAccent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(14.dp)).clickable {
-                            backend.selectModel(m.id)
-                            onDismiss()
-                        }
-                    ) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(m.displayName + if (m.isDefault) " · default" else "", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (m.description.isNotBlank()) Text(
-                                    m.description, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), maxLines = 2, overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (isOn) Icon(Icons.Outlined.Check, null, tint = CodexAccent, modifier = Modifier.size(20.dp))
-                        }
-                    }
+                items(list, key = { it.id }) { m ->
+                    CodexModelRow(m, m.id == selected) { onPickModel(m.id) }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            TextButton(onClick = { onDismiss(); onOpenSettings() }) {
-                Icon(Icons.Outlined.Settings, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(L.codex.chatUi.codexAccountAndSettings)
+        }
+    }
+}
+
+/** The model picker's chip of Codex's own models (no provider id has an underscore). */
+private const val OWN_MODELS = "_own"
+
+/** One model of the picker; [onPick] selects it. */
+@Composable
+private fun CodexModelRow(m: ai.picodev.domain.model.AiModel, isOn: Boolean, onPick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isOn) CodexAccent.copy(alpha = .11f) else Color.Transparent,
+        border = if (isOn) BorderStroke(1.dp, CodexAccent.copy(alpha = .32f)) else null,
+        // selectable: TalkBack says "Selected" / "Not selected" (same tap and ripple as clickable)
+        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(14.dp)).selectable(selected = isOn, role = Role.RadioButton, onClick = onPick)
+    ) {
+        Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(m.displayName + if (m.isDefault) " · default" else "", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (m.description.isNotBlank()) Text(
+                    m.description, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
             }
+            if (isOn) Icon(Icons.Outlined.Check, null, tint = CodexAccent, modifier = Modifier.size(20.dp))
         }
     }
 }

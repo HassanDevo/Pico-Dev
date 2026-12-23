@@ -48,7 +48,7 @@ if [ "$1" = update ]; then
     exit 0
 fi
 if [ ! -f "$BIN" ]; then
-    echo "agy is not installed ($BIN is missing): install it in PicoDev (Settings > Antigravity > Account & CLI)." >&2
+    echo "agy is not installed ($BIN is missing): install it in Pico Dev (Settings > Antigravity > Account & CLI)." >&2
     exit 127
 fi
 unset LD_PRELOAD
@@ -70,7 +70,7 @@ func EnsureAgyLauncher(path string) error {
 			return nil
 		}
 		if !strings.HasPrefix(string(old), "#!") {
-			return fmt.Errorf("%s is not PicoDev's agy launcher; move it away to install agy here", path)
+			return fmt.Errorf("%s is not Pico Dev's agy launcher; move it away to install agy here", path)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

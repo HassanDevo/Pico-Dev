@@ -1,5 +1,7 @@
 package ai.picodev.ui.settings
 
+import ai.picodev.ui.settings.components.settingsScroll
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,6 +20,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,38 +33,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import ai.picodev.data.context.GlobalContext
 import ai.picodev.ui.components.bouncyVerticalScroll
+import ai.picodev.ui.components.mergedIntoRow
+import ai.picodev.ui.components.toggleRowSemantics
 import ai.picodev.i18n.L
-
-/** The row on Settings → Agents that opens [GlobalContextScreen]. */
-@Composable
-fun GlobalContextEntryRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val builtInOn by GlobalContext.builtInEnabled.collectAsState()
-    val entries by GlobalContext.entries.collectAsState()
-    val own = entries.count { it.enabled }
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) { Icon(Icons.Outlined.Psychology, null, tint = MaterialTheme.colorScheme.primary) }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(L.settings.globalContext.globalContext, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    L.settings.globalContext.builtInValueOwnOfYours(if (builtInOn) "on" else "off", own),
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
+import ai.picodev.ui.settings.search.searchableSetting
+import androidx.compose.ui.semantics.contentDescription
 
 /**
  * Settings → Agents → Global context: the app's built-in context (read-only, can be turned off) and the user's own
@@ -67,22 +47,44 @@ fun GlobalContextEntryRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
 fun GlobalContextScreen() {
     val builtInOn by GlobalContext.builtInEnabled.collectAsState()
     val entries by GlobalContext.entries.collectAsState()
-    var showBuiltIn by remember { mutableStateOf(false) }
+    var showBuiltIn by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<GlobalContext.Entry?>(null) }
-    val builtIn = remember { GlobalContext.builtInText() }
+    val place = GlobalContext.runPlace
+    val builtIn = remember(place) { GlobalContext.builtInText() }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Column(Modifier.fillMaxSize().bouncyVerticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text(
-            L.settings.globalContext.addedHiddenInFrontOfYour,
-            fontSize = 12.5.sp, lineHeight = 17.sp, color = muted
-        )
-        Spacer(Modifier.height(16.dp))
+    Column(Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp)) {
+        ai.picodev.ui.settings.agents.AgentCard {
+            var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            Text(L.settings.globalContext.addedHiddenInFrontOfYour, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.searchableSetting(
+                SettingsSection.GLOBAL_CONTEXT, L.settings.alpha.preview, keywords = "prompt first every message"
+            )) { Text(L.settings.alpha.preview) }
+            if (expanded) {
+                if (ai.picodev.data.context.PromptVariables.config.collectAsState().value.enabled) {
+                    Text(L.settings.contextVariables.previewHint, style = MaterialTheme.typography.bodySmall, color = muted)
+                }
+                val first = remember(entries, builtInOn, place) { GlobalContext.firstMessageBody() }
+                val every = remember(entries) { GlobalContext.everyMessageBody() }
+                if (first == null && every == null) Text(L.settings.agents.empty)
+                listOf(L.settings.agents.first to first, L.settings.agents.every to every).forEach { (scope, body) ->
+                    if (body != null) {
+                        Text(scope, style = MaterialTheme.typography.titleSmall)
+                        SelectionContainer { Text(body, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        ContextVariablesCard()
+        Spacer(Modifier.height(12.dp))
 
         // ----- built-in -----
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(shape = RoundedCornerShape(16.dp), color = ai.picodev.ui.settings.components.settingsCardColor(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Row(Modifier.searchableSetting(
+                    SettingsSection.GLOBAL_CONTEXT, L.settings.globalContext.builtInContext, hint = L.settings.globalContext.byPicoDevReadOnlyFirstMessage, keywords = "system prompt environment"
+                ).toggleRowSemantics(builtInOn, { GlobalContext.setBuiltInEnabled(it) }), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(L.settings.globalContext.builtInContext, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -91,12 +93,12 @@ fun GlobalContextScreen() {
                             Text(L.settings.globalContext.byPicoDevReadOnlyFirstMessage, fontSize = 12.sp, color = muted)
                         }
                     }
-                    Switch(checked = builtInOn, onCheckedChange = { GlobalContext.setBuiltInEnabled(it) })
+                    Switch(checked = builtInOn, onCheckedChange = { GlobalContext.setBuiltInEnabled(it) }, modifier = Modifier.mergedIntoRow())
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    L.settings.globalContext.tellsTheAgentWhereItRuns(when (GlobalContext.runPlace) {
-                        GlobalContext.RunPlace.PICO_DEV -> L.settings.globalContext.picodevsBuiltInEnvironmentOnThis
+                    L.settings.globalContext.tellsTheAgentWhereItRuns(when (place) {
+                        GlobalContext.RunPlace.PICODEV -> L.settings.globalContext.picodevsBuiltInEnvironmentOnThis
                         GlobalContext.RunPlace.CHROOT -> L.settings.globalContext.theUbuntuChrootOnThisPhone
                         GlobalContext.RunPlace.SERVER -> L.settings.globalContext.yourServer
                         GlobalContext.RunPlace.PC -> L.settings.globalContext.yourComputerThroughConnectToPc
@@ -105,7 +107,8 @@ fun GlobalContextScreen() {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(L.settings.globalContext.theWhereYouRunPartFollows, fontSize = 11.5.sp, color = muted)
-                TextButton(onClick = { showBuiltIn = !showBuiltIn }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                TextButton(modifier = Modifier.searchableSetting(SettingsSection.GLOBAL_CONTEXT, L.settings.globalContext.showExactlyWhatIsSent),
+                    onClick = { showBuiltIn = !showBuiltIn }, contentPadding = PaddingValues(horizontal = 0.dp)) {
                     Text(if (showBuiltIn) L.settings.globalContext.hideTheText else L.settings.globalContext.showExactlyWhatIsSent)
                 }
                 if (showBuiltIn) {
@@ -127,25 +130,29 @@ fun GlobalContextScreen() {
         }
 
         // ----- the user's own -----
-        Spacer(Modifier.height(22.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(L.settings.globalContext.yourContext, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(L.settings.globalContext.yourOwnInstructionsForEveryChat, fontSize = 12.sp, color = muted)
+        Spacer(Modifier.height(12.dp))
+        ai.picodev.ui.settings.agents.AgentCard {
+            Row(Modifier.searchableSetting(SettingsSection.GLOBAL_CONTEXT, L.settings.globalContext.yourContext, hint = L.settings.globalContext.yourOwnInstructionsForEveryChat, keywords = "instructions prompt rules add"),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(L.settings.globalContext.yourContext, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(L.settings.globalContext.yourOwnInstructionsForEveryChat, fontSize = 12.sp, color = muted)
+                }
+                FilledTonalButton(modifier = Modifier.searchableSetting(SettingsSection.GLOBAL_CONTEXT, L.common.add, keywords = "instructions"), onClick = { editing = GlobalContext.Entry(title = "", text = "") }) {
+                    Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(L.common.add)
+                }
             }
-            FilledTonalButton(onClick = { editing = GlobalContext.Entry(title = "", text = "") }) {
-                Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(L.common.add)
+            Spacer(Modifier.height(10.dp))
+            if (entries.isEmpty()) {
+                Text(
+                    L.settings.globalContext.nothingYetExamplesReplyInHindi,
+                    fontSize = 12.5.sp, color = muted, modifier = Modifier.padding(vertical = 8.dp)
+                )
             }
         }
-        Spacer(Modifier.height(10.dp))
-        if (entries.isEmpty()) {
-            Text(
-                L.settings.globalContext.nothingYetExamplesReplyInHindi,
-                fontSize = 12.5.sp, color = muted, modifier = Modifier.padding(vertical = 8.dp)
-            )
-        }
+        Spacer(Modifier.height(12.dp))
         entries.forEach { e ->
             EntryCard(e, onToggle = { GlobalContext.upsert(e.copy(enabled = it)) }, onClick = { editing = e })
             Spacer(Modifier.height(8.dp))
@@ -168,8 +175,8 @@ fun GlobalContextScreen() {
 private fun EntryCard(e: GlobalContext.Entry, onToggle: (Boolean) -> Unit, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        color = ai.picodev.ui.settings.components.settingsCardColor(),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -185,7 +192,8 @@ private fun EntryCard(e: GlobalContext.Entry, onToggle: (Boolean) -> Unit, onCli
                     if (e.forJarvis) Chip(L.settings.globalContext.jarvisToo, highlight = false)
                 }
             }
-            Switch(checked = e.enabled, onCheckedChange = onToggle)
+            // the card itself opens the entry: TalkBack names the switch after it
+            Switch(checked = e.enabled, onCheckedChange = onToggle, modifier = Modifier.semantics { contentDescription = e.title.ifBlank { L.common.untitled } })
         }
     }
 }
@@ -214,8 +222,12 @@ private fun EntryEditor(
     var confirmDelete by remember { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
+    val closeEditor = ai.picodev.ui.settings.agents.rememberEditorClose(
+        title != entry.title || text != entry.text || everyMessage != entry.everyMessage || forJarvis != entry.forJarvis,
+        false, onDismiss
+    )
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = closeEditor,
         properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp),
         title = { Text(if (isNew) L.settings.globalContext.newContext else L.settings.globalContext.editContext, fontWeight = FontWeight.SemiBold) },
@@ -239,7 +251,7 @@ private fun EntryEditor(
                 WhenOption(L.settings.globalContext.everyMessage, L.settings.globalContext.forRulesTheAgentMustNever, everyMessage) { everyMessage = true }
                 Spacer(Modifier.height(10.dp))
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { forJarvis = !forJarvis }.padding(vertical = 6.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { forJarvis = !forJarvis }.semantics { role = Role.Switch; toggleableState = ToggleableState(forJarvis) }.padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -250,7 +262,7 @@ private fun EntryEditor(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Switch(checked = forJarvis, onCheckedChange = { forJarvis = it })
+                    Switch(checked = forJarvis, onCheckedChange = { forJarvis = it }, modifier = Modifier.mergedIntoRow())
                 }
             }
         },
@@ -263,7 +275,7 @@ private fun EntryEditor(
         dismissButton = {
             Row {
                 if (!isNew) TextButton(onClick = { confirmDelete = true }) { Text(L.common.delete, color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text(L.common.cancel) }
+                TextButton(onClick = closeEditor) { Text(L.common.cancel) }
             }
         }
     )
@@ -271,7 +283,7 @@ private fun EntryEditor(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete \"${entry.title.ifBlank { "Untitled" }}\"?") },
+            title = { Text(L.settings.language.deleteTitle(entry.title.ifBlank { L.common.untitled })) },
             text = { Text(L.settings.globalContext.newMessagesWillNoLongerCarry) },
             confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text(L.common.delete, color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(L.common.cancel) } }
@@ -285,11 +297,11 @@ private fun WhenOption(title: String, subtitle: String, selected: Boolean, onSel
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .selectable(selected = selected, onClick = onSelect)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RadioButton(selected = selected, onClick = onSelect)
+        RadioButton(selected = selected, onClick = onSelect, modifier = Modifier.mergedIntoRow())
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 14.sp)
             Text(subtitle, fontSize = 11.5.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

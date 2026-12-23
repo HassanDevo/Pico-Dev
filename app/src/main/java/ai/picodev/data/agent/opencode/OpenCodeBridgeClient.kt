@@ -1,7 +1,12 @@
 package ai.picodev.data.agent.opencode
 
+import ai.picodev.data.memory.memoryPage
+import ai.picodev.data.memory.readChatPage
+import ai.picodev.ui.chat.ChatPerf
 import ai.picodev.data.preferences.AuthPreferences
 import ai.picodev.data.remote.AgyBridgeService
+import ai.picodev.data.remote.McpDeviceId
+import ai.picodev.i18n.L
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -43,6 +48,7 @@ data class OpenCodeCustomModel(
     val context_length: Long? = null,
     val max_output_tokens: Long? = null,
     val reasoning: Boolean = false,
+    val efforts: List<String> = emptyList(),
     val no_tools: Boolean = false,
     val images: Boolean = false,
     /** Fetched models only: where the bridge found what the model can do ("endpoint", "ollama", "models.dev"); never saved. */
@@ -61,6 +67,8 @@ data class OpenCodeCustomProvider(
     val has_api_key: Boolean = false,
     val api_key_hint: String? = null,
     val headers: Map<String, String>? = null,
+    /** Response header / stream chunk timeout in seconds; 0 = default. */
+    val timeout_sec: Int = 0,
     val models: List<OpenCodeCustomModel> = emptyList()
 )
 
@@ -102,6 +110,10 @@ private data class SimpleResponse(val success: Boolean = false, val error: Strin
 class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.instance) {
     private val jsonType = "application/json".toMediaType()
 
+    internal fun commands(chat: String) = ai.picodev.data.agent.watchBridgeCommands(
+        streamClient, url("/commands"), ai.picodev.domain.model.AgentKind.OPENCODE, chat
+    )
+
     private fun url(path: String) = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/opencode" + path
 
     /** Cold starts of `opencode serve` can take a while on a phone. */
@@ -110,22 +122,26 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
     /** The event stream: OpenCode sends a heartbeat every 15 s, so a minute of silence means the connection is dead. */
     private val streamClient by lazy { bridge.client.newBuilder().readTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(true).build() }
 
-    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
-        client.newCall(request).execute().use { resp ->
+    private suspend fun execute(request: Request, timeoutMs: Long? = null): String = withContext(Dispatchers.IO) {
+        val call = client.newCall(request)
+        if (timeoutMs != null) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+        call.execute().use { resp ->
             val text = resp.body?.string().orEmpty()
-            val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
-            if (resp.code == 404 && !isJson) throw OpenCodeUnavailableException("This server has no OpenCode support yet. Update and restart the server.", outdated = true)
-            if (resp.code == 503 && text.contains("\"disabled\":true")) {
-                throw OpenCodeUnavailableException("The server was started with OpenCode turned off. Restart it to use OpenCode.", disabled = true)
-            }
-            if (!resp.isSuccessful) {
-                val msg = runCatching { OpenCodeJson.parseToJsonElement(text).obj() }.getOrNull()
-                    ?.let { it.str("error") ?: it.str("message") }
-                    ?: text.trim().take(200)
-                error(msg.ifBlank { "HTTP ${resp.code}" })
-            }
+            if (!resp.isSuccessful) failRequest(resp.code, text)
             text
         }
+    }
+
+    private fun failRequest(code: Int, text: String): Nothing {
+        val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
+        if (code == 404 && !isJson) throw OpenCodeUnavailableException("This server has no OpenCode support yet. Update and restart the server.", outdated = true)
+        if (code == 503 && text.contains("\"disabled\":true")) {
+            throw OpenCodeUnavailableException("The server was started with OpenCode turned off. Restart it to use OpenCode.", disabled = true)
+        }
+        val msg = runCatching { OpenCodeJson.parseToJsonElement(text).obj() }.getOrNull()
+            ?.let { it.str("error") ?: it.str("message") }
+            ?: text.trim().take(200)
+        error(msg.ifBlank { "HTTP $code" })
     }
 
     // ---- OpenCode API (relayed)
@@ -137,12 +153,42 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
             method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonType)
             else -> null
         }
+        val perfStart = if (ChatPerf.on) System.nanoTime() else 0L
         val text = execute(Request.Builder().url(url("/x$path")).method(method, rb).build())
-        if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
+        if (!ChatPerf.on) return@runCatching if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
+        val perfFetched = System.nanoTime()
+        val parsed = if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
+        ChatPerf.net("opencode $method ${path.substringBefore('?')}", text.length.toLong(), (perfFetched - perfStart) / 1_000_000, (System.nanoTime() - perfFetched) / 1_000_000)
+        parsed
     }
 
     suspend fun get(path: String) = api("GET", path)
+
+    internal suspend fun memoryMessages(path: String, onRead: (Long) -> Unit): JsonObject =
+        client.memoryPage(Request.Builder().url(url("/x$path")).get().build(), OpenCodeJson, onRead)
+
+    /** Decode one bounded message page and report its decompressed size. */
+    internal suspend fun messagePage(path: String): Result<Pair<JsonObject, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder().url(url("/x$path")).get().build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) failRequest(response.code, response.peekBody(4096).string())
+                var bytes = 0
+                val page = checkNotNull(response.body).readChatPage<JsonObject>(OpenCodeJson) { bytes = it.toInt() }
+                page to bytes
+            }
+        }
+    }
     suspend fun post(path: String, body: JsonElement? = null) = api("POST", path, body)
+
+    /** Pair with the foreground server that owns our chats. The CLI's pair command targets a different service. */
+    suspend fun webLink(): OpenCodeWebLink {
+        val endpoint = url("/web")
+        val request = Request.Builder().url(endpoint).post("{}".toRequestBody(jsonType)).build()
+        val pair = OpenCodeJson.parseToJsonElement(execute(request)).obj()
+        check(url("/web") == endpoint)
+        return OpenCodeWebLink.fromPair(pair) ?: error("Invalid OpenCode pairing response")
+    }
 
     /**
      * OpenCode's live events (every session), reconnecting until the collector stops. [onConnected] runs after each
@@ -205,9 +251,22 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         if (!r.success) error(r.error ?: "OpenCode did not restart")
     }
 
-    /** Starts installing ("install") or updating ("update") OpenCode on the server. */
-    suspend fun startCliJob(action: String): Result<OpenCodeCliJob> = runCatching {
-        val r = OpenCodeJson.decodeFromString<CliJobResponse>(execute(Request.Builder().url(url("/cli/$action")).post("{}".toRequestBody(jsonType)).build()))
+    /** Inspects what uninstalling OpenCode will remove (binary size/paths and optional dot/XDG data). */
+    suspend fun uninstallInfo(): Result<ai.picodev.ui.agents.AgentUninstallInfo> = runCatching {
+        val text = execute(Request.Builder().url(url("/cli/uninstall-info")).get().build())
+        val info = OpenCodeJson.decodeFromString<ai.picodev.ui.agents.AgentUninstallInfo>(text)
+        if (info.success && !info.installed && info.reason.isBlank() && info.method.isBlank()) {
+            error("The bridge is older than the app (no OpenCode uninstall). Update the bridge.")
+        }
+        info
+    }
+
+    /** Starts installing ("install"), updating ("update"), or uninstalling ("uninstall") OpenCode on the server. */
+    suspend fun startCliJob(action: String, deleteData: Boolean = false): Result<OpenCodeCliJob> = runCatching {
+        val body = if (action == "uninstall") {
+            kotlinx.serialization.json.buildJsonObject { put("delete_data", kotlinx.serialization.json.JsonPrimitive(deleteData)) }.toString()
+        } else "{}"
+        val r = OpenCodeJson.decodeFromString<CliJobResponse>(execute(Request.Builder().url(url("/cli/$action")).post(body.toRequestBody(jsonType)).build()))
         if (!r.success) error(r.error ?: "Could not start the $action")
         r.job ?: OpenCodeCliJob(kind = action, running = true)
     }
@@ -221,12 +280,12 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
     suspend fun integrations(): Result<List<OpenCodeAuth.Integration>> =
         get("/integration").map { OpenCodeAuth.integrations(it.obj().a("data")) }
 
-    /** Starts an OAuth sign-in ([answer]: the method's form). */
-    suspend fun startOAuth(integrationId: String, methodId: String, answer: Map<String, JsonElement>): Result<OpenCodeAuth.Attempt> =
+    /** Starts an OAuth sign-in ([answer]: the method's form; [label]: optional custom account name). */
+    suspend fun startOAuth(integrationId: String, methodId: String, answer: Map<String, JsonElement>, label: String? = null): Result<OpenCodeAuth.Attempt> =
         post("/integration/$integrationId/connect/oauth", kotlinx.serialization.json.buildJsonObject {
             put("methodID", kotlinx.serialization.json.JsonPrimitive(methodId))
             if (answer.isNotEmpty()) put("answer", JsonObject(answer))
-            put("label", kotlinx.serialization.json.JsonPrimitive("Added from Pico Dev"))
+            label?.trim()?.takeIf { it.isNotEmpty() }?.let { put("label", kotlinx.serialization.json.JsonPrimitive(it)) }
         }).mapCatching { OpenCodeAuth.attempt(it.obj()) ?: error("OpenCode did not start the sign-in") }
 
     suspend fun oauthStatus(integrationId: String, attemptId: String): Result<OpenCodeAuth.AttemptStatus> =
@@ -242,18 +301,18 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         api("DELETE", "/integration/$integrationId/connect/oauth/$attemptId").map { }
 
     /** Uses credentials already on the server (Claude Code's login, an AWS profile, gcloud). */
-    suspend fun connectExternal(integrationId: String, methodId: String, answer: Map<String, JsonElement>): Result<Unit> =
+    suspend fun connectExternal(integrationId: String, methodId: String, answer: Map<String, JsonElement>, label: String? = null): Result<Unit> =
         post("/integration/$integrationId/connect/external", kotlinx.serialization.json.buildJsonObject {
             put("methodID", kotlinx.serialization.json.JsonPrimitive(methodId))
             if (answer.isNotEmpty()) put("answer", JsonObject(answer))
-            put("label", kotlinx.serialization.json.JsonPrimitive("Added from Pico Dev"))
+            label?.trim()?.takeIf { it.isNotEmpty() }?.let { put("label", kotlinx.serialization.json.JsonPrimitive(it)) }
         }).map { }
 
-    suspend fun connectKey(integrationId: String, key: String, answer: Map<String, JsonElement> = emptyMap(), label: String = "Added from Pico Dev"): Result<Unit> =
+    suspend fun connectKey(integrationId: String, key: String, answer: Map<String, JsonElement> = emptyMap(), label: String? = null): Result<Unit> =
         post("/integration/$integrationId/connect/key", kotlinx.serialization.json.buildJsonObject {
             put("key", kotlinx.serialization.json.JsonPrimitive(key))
             if (answer.isNotEmpty()) put("answer", JsonObject(answer))
-            put("label", kotlinx.serialization.json.JsonPrimitive(label))
+            label?.trim()?.takeIf { it.isNotEmpty() }?.let { put("label", kotlinx.serialization.json.JsonPrimitive(it)) }
         }).map { }
 
     /** The saved accounts (the bridge leaves their secrets out). */
@@ -264,6 +323,17 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
     }
 
     suspend fun activateCredential(id: String): Result<Unit> = post("/credential/$id/activate").map { }
+
+    /** Renames a saved account credential (`PATCH /api/credential/{id}`). */
+    suspend fun renameCredential(id: String, label: String): Result<Unit> {
+        val clean = label.trim()
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Account name cannot be empty"))
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+        return api("PATCH", "/credential/$encoded", kotlinx.serialization.json.buildJsonObject {
+            put("label", kotlinx.serialization.json.JsonPrimitive(clean))
+        }).map { }
+    }
+
     suspend fun removeCredential(id: String): Result<Unit> = api("DELETE", "/credential/$id").map { }
 
     /** Server mode: hands the 127.0.0.1 address a browser sign-in came back to over to the server (see the bridge). */
@@ -286,8 +356,8 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
     data class McpServer(val name: String, val saved: Boolean, val config: JsonObject?, val status: String?, val error: String?)
 
     /** The servers the app added plus every server OpenCode reports (the user's own config included), with their status. */
-    suspend fun mcpList(): Result<List<McpServer>> = runCatching {
-        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp")).get().build())).obj()
+    suspend fun mcpList(timeoutMs: Long? = null): Result<List<McpServer>> = runCatching {
+        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp")).get().build(), timeoutMs)).obj()
         if (o.bool("success") == false) error(o.str("error") ?: "Could not list the MCP servers")
         val saved = o.o("servers") ?: JsonObject(emptyMap())
         val live = o.o("status").a("data").orEmpty().mapNotNull { it.obj() }.associateBy { it.str("name").orEmpty() }
@@ -325,6 +395,16 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         if (o.bool("success") != true) error(o.str("error") ?: "Could not remove the MCP server")
     }
 
+    /**
+     * Teams: hidden `crew-…` agents (a member's persona and tool rules), extra MCP servers and tool patterns denied to every
+     * other chat (the bridge's /api/opencode/crew; a null value removes an entry). The bridge rewrites the config and reloads.
+     */
+    suspend fun crew(change: JsonObject): Result<Unit> = runCatching {
+        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/crew"))
+            .post(OpenCodeJson.encodeToString(JsonElement.serializer(), change).toRequestBody(jsonType)).build())).obj()
+        if (o.bool("success") != true) error(o.str("error") ?: "Could not set up the team member")
+    }
+
     /** Adds (or replaces) a remote MCP server for every OpenCode chat. */
     suspend fun addRemoteMcp(name: String, url: String, headers: Map<String, String>): Result<Unit> = runCatching {
         val body = kotlinx.serialization.json.buildJsonObject {
@@ -332,6 +412,19 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
             put("url", kotlinx.serialization.json.JsonPrimitive(url))
             if (headers.isNotEmpty()) put("headers", kotlinx.serialization.json.JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }))
         }
+        putMcp(name, body)
+    }
+
+    internal suspend fun updateMcpHeaders(name: String, url: String, headers: Map<String, String>): Result<Unit> = runCatching {
+        val config = mcpList().getOrThrow().firstOrNull { it.name == name && it.saved }?.config
+        check(config != null && config.str("type") == "remote" && config.str("url") == url && McpDeviceId.isAppEndpoint(url)) {
+            L.settings.mcpDeviceId.serverChanged
+        }
+        val updated = JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) })
+        putMcp(name, JsonObject(config + ("headers" to updated)))
+    }
+
+    private suspend fun putMcp(name: String, body: JsonObject) {
         val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name"))
             .put(OpenCodeJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)).build())).obj()
         if (o.bool("success") != true) error(o.str("error") ?: "Could not add the MCP server")

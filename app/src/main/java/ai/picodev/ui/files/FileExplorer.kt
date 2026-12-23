@@ -1,7 +1,13 @@
 package ai.picodev.ui.files
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import ai.picodev.ui.components.ToolAddButton
+import ai.picodev.ui.components.capturePage
+import ai.picodev.ui.components.rememberPane
+import ai.picodev.theme.ModernUi
+import androidx.compose.ui.platform.LocalView
+import ai.picodev.theme.pageWallpaper
+import ai.picodev.theme.chatPartBackground
+import ai.picodev.data.clipboard.SafeClipboard
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -28,7 +34,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import ai.picodev.theme.ChatType
+import ai.picodev.ui.components.ToolAction
+import ai.picodev.ui.components.ToolBack
+import ai.picodev.ui.components.ToolMore
+import ai.picodev.ui.components.ToolScaffold
+import ai.picodev.ui.components.ChatMenuRow
+import ai.picodev.ui.components.ChatMenuDivider
+import ai.picodev.ui.components.ToolFilter
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.*
@@ -40,6 +53,19 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,11 +137,7 @@ private fun arrange(list: List<ExplorerEntry>, s: ExplorerSettings): List<Explor
 
 private fun parentOf(path: String) = path.trimEnd('/').substringBeforeLast('/', "").ifBlank { "/" }
 
-private fun copyText(context: Context, text: String) {
-    runCatching {
-        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("path", text))
-    }
-}
+private fun copyText(context: Context, text: String): Boolean = SafeClipboard.copy(context, "path", text)
 
 private enum class DestOp { COPY, MOVE, EXTRACT }
 
@@ -238,15 +260,13 @@ fun FileExplorer(
     var saveName by remember(saveFileName) { mutableStateOf(saveFileName ?: "") }
 
     // ----- sheets & dialogs -----
-    var menuOpen by remember { mutableStateOf(false) }
-    var selMenuOpen by remember { mutableStateOf(false) }
     var placesOpen by remember { mutableStateOf(false) }
     var roots by remember { mutableStateOf<List<ExplorerRoot>>(emptyList()) }
     var viewOptionsOpen by remember { mutableStateOf(false) }
-    var createOpen by remember { mutableStateOf(false) }
+    var actionsFor by remember { mutableStateOf<ExplorerEntry?>(null) }
     var newIsDir by remember { mutableStateOf<Boolean?>(null) }
     var newProjectOpen by remember { mutableStateOf(false) }
-    var actionsFor by remember { mutableStateOf<ExplorerEntry?>(null) }
+    val favorites by ExplorerPrefs.favorites.collectAsState()
     var openWithFor by remember { mutableStateOf<ExplorerEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<ExplorerEntry>?>(null) }
     var renameTarget by remember { mutableStateOf<ExplorerEntry?>(null) }
@@ -562,7 +582,8 @@ fun FileExplorer(
         }
     }
 
-    val shown = remember(entries, settings) { arrange(entries, settings) }
+    // rows are keyed by path: a listing that repeats a name (Android storage can) would crash the list
+    val shown = remember(entries, settings) { arrange(entries, settings).distinctBy { it.path } }
     val visible: List<ExplorerEntry> = when {
         searching && deep -> deepResults.orEmpty()
         searching && query.isNotBlank() -> shown.filter { it.name.contains(query.trim(), ignoreCase = true) }
@@ -583,13 +604,16 @@ fun FileExplorer(
         }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    // The floating button samples the file viewport, never itself or an open menu.
+    val filesPage = if (isVisible && loaded && !selecting && !searching &&
+        ModernUi.effects && ModernUi.effectsAvailable(LocalView.current)
+    ) rememberPane(MaterialTheme.colorScheme.surface) else null
+    ToolScaffold(
+        modifier = modifier.fillMaxSize().pageWallpaper(),
+        visible = isVisible,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
+            Surface(color = chatPartBackground()) {
                 Column(Modifier.fillMaxWidth().statusBarsPadding()) {
                     when {
                         selecting && onPickFiles != null -> {
@@ -612,20 +636,18 @@ fun FileExplorer(
                             onCopy = { ExplorerClipboard.set(selected.values.toList(), move = false, side); selected.clear(); snack(if (phoneTab) L.files.fileExplorer.copiedOpenAFolderEitherTab else L.files.fileExplorer.copiedOpenAFolderAndTap) },
                             onCut = { ExplorerClipboard.set(selected.values.toList(), move = true, side); selected.clear(); snack(if (phoneTab) L.files.fileExplorer.cutOpenAFolderEitherTab else L.files.fileExplorer.cutOpenAFolderAndTap) },
                             onDelete = { deleteTargets = selected.values.toList() },
-                            menuOpen = selMenuOpen,
-                            onMenu = { selMenuOpen = it },
-                            menu = {
+                            menu = { dismiss ->
                                 val sel = selected.values.toList()
-                                DropdownMenuItem(text = { Text(L.common.share) }, leadingIcon = { Icon(Icons.Outlined.Share, null) }, onClick = { selMenuOpen = false; shareEntries(sel) })
-                                DropdownMenuItem(text = { Text(L.files.fileExplorer.compressToZip) }, leadingIcon = { Icon(Icons.Outlined.FolderZip, null) }, onClick = { selMenuOpen = false; compressTargets = sel })
-                                DropdownMenuItem(text = { Text(L.files.fileExplorer.copyTo) }, leadingIcon = { Icon(Icons.Outlined.FileCopy, null) }, onClick = { selMenuOpen = false; destRequest = DestRequest(DestOp.COPY, sel, side) })
-                                DropdownMenuItem(text = { Text(L.files.fileExplorer.moveTo) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null) }, onClick = { selMenuOpen = false; destRequest = DestRequest(DestOp.MOVE, sel, side) })
+                                ChatMenuRow(L.common.share, Icons.Outlined.Share) { dismiss(); shareEntries(sel) }
+                                ChatMenuRow(L.files.fileExplorer.compressToZip, Icons.Outlined.FolderZip) { dismiss(); compressTargets = sel }
+                                ChatMenuRow(L.files.fileExplorer.copyTo, Icons.Outlined.FileCopy) { dismiss(); destRequest = DestRequest(DestOp.COPY, sel, side) }
+                                ChatMenuRow(L.files.fileExplorer.moveTo, Icons.AutoMirrored.Outlined.DriveFileMove) { dismiss(); destRequest = DestRequest(DestOp.MOVE, sel, side) }
                                 if (sel.size == 1) {
-                                    DropdownMenuItem(text = { Text(L.common.rename) }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) }, onClick = { selMenuOpen = false; renameTarget = sel.first() })
-                                    DropdownMenuItem(text = { Text(L.common.details) }, leadingIcon = { Icon(Icons.Outlined.Info, null) }, onClick = { selMenuOpen = false; detailsFor = sel.first() })
+                                    ChatMenuRow(L.common.rename, Icons.Outlined.DriveFileRenameOutline) { dismiss(); renameTarget = sel.first() }
+                                    ChatMenuRow(L.common.details, Icons.Outlined.Info) { dismiss(); detailsFor = sel.first() }
                                 }
-                                DropdownMenuItem(text = { Text(L.files.fileExplorer.copyPaths) }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = {
-                                    selMenuOpen = false; copyText(context, sel.joinToString("\n") { it.path }); snack(L.files.fileExplorer.pathsCopied)
+                                ChatMenuRow(L.files.fileExplorer.copyPaths, Icons.Outlined.Link, onClick = {
+                                    dismiss(); if (copyText(context, sel.joinToString("\n") { it.path })) snack(L.files.fileExplorer.pathsCopied)
                                 })
                             }
                         )
@@ -642,7 +664,7 @@ fun FileExplorer(
                                     scope.launch {
                                         deepLoading = true
                                         src().search(path, query.trim(), settings.showHidden)
-                                            .onSuccess { deepResults = it.first; deepTruncated = it.second }
+                                            .onSuccess { deepResults = it.first.distinctBy { e -> e.path }; deepTruncated = it.second }
                                             .onFailure { snack(it.message ?: L.files.fileExplorer.searchFailed) }
                                         deepLoading = false
                                     }
@@ -655,7 +677,7 @@ fun FileExplorer(
                                     scope.launch {
                                         deepLoading = true
                                         src().search(path, query.trim(), settings.showHidden)
-                                            .onSuccess { deepResults = it.first; deepTruncated = it.second }
+                                            .onSuccess { deepResults = it.first.distinctBy { e -> e.path }; deepTruncated = it.second }
                                             .onFailure { snack(it.message ?: L.files.fileExplorer.searchFailed) }
                                         deepLoading = false
                                     }
@@ -663,49 +685,52 @@ fun FileExplorer(
                             }
                         )
                         else -> Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { if (!goBack()) onClose() }) {
-                                Icon(if (inDialog && history.isEmpty()) Icons.Outlined.Close else Icons.AutoMirrored.Filled.ArrowBack, contentDescription = L.common.back)
+                            if (inDialog && history.isEmpty()) {
+                                ToolAction({ if (!goBack()) onClose() }) { Icon(Icons.Outlined.Close, L.common.back) }
+                            } else {
+                                ToolBack { if (!goBack()) onClose() }
                             }
-                            Column(Modifier.weight(1f).padding(start = 2.dp)) {
-                                if (title != null) Text(title, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(folderName, fontSize = if (title != null) 18.sp else 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(Modifier.weight(1f).padding(start = 2.dp).semantics(mergeDescendants = true) { heading() }) {
+                                if (title != null) Text(title, style = ChatType.project, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(folderName, style = ChatType.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, contentDescription = L.common.search) }
+                            ToolAction(onClick = { searching = true }) { Icon(Icons.Outlined.Search, contentDescription = L.common.search) }
                             // phone-only mode: tabs on demand (server / PC mode always shows them)
                             if (multiTab && !phoneTab) {
-                                IconButton(onClick = { setTabsOn(!tabMode) }) {
+                                ToolAction(onClick = { setTabsOn(!tabMode) }) {
                                     Icon(Icons.Outlined.Tab, contentDescription = if (tabMode) L.files.fileExplorer.turnOffTabs else L.files.fileExplorer.openFoldersInTabs,
                                         tint = if (tabMode) MaterialTheme.colorScheme.primary else LocalContentColor.current)
                                 }
                             }
-                            IconButton(onClick = { ExplorerPrefs.update { it.copy(grid = !it.grid) } }) {
+                            ToolAction(onClick = { ExplorerPrefs.update { it.copy(grid = !it.grid) } }) {
                                 Icon(if (settings.grid) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView, contentDescription = if (settings.grid) L.files.fileExplorer.listView else L.files.fileExplorer.gridView)
                             }
-                            Box {
-                                IconButton(onClick = { menuOpen = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = L.common.more) }
-                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, shape = RoundedCornerShape(14.dp)) {
-                                    DropdownMenuItem(text = { Text(L.files.fileExplorer.newFolder) }, leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) }, onClick = { menuOpen = false; newIsDir = true })
-                                    DropdownMenuItem(text = { Text(L.files.fileExplorer.newFile) }, leadingIcon = { Icon(Icons.Outlined.NoteAdd, null) }, onClick = { menuOpen = false; newIsDir = false })
-                                    HorizontalDivider()
-                                    DropdownMenuItem(text = { Text(L.common.selectAll) }, leadingIcon = { Icon(Icons.Outlined.SelectAll, null) }, onClick = { menuOpen = false; visible.forEach { selected[it.path] = it } })
-                                    DropdownMenuItem(
-                                        text = { Text(L.files.fileExplorer.showHiddenFiles) },
-                                        leadingIcon = { Icon(if (settings.showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff, null) },
-                                        trailingIcon = { Checkbox(checked = settings.showHidden, onCheckedChange = null) },
-                                        onClick = { ExplorerPrefs.update { it.copy(showHidden = !it.showHidden) } }
-                                    )
-                                    DropdownMenuItem(text = { Text(L.files.fileExplorer.sortView) }, leadingIcon = { Icon(Icons.Outlined.Sort, null) }, onClick = { menuOpen = false; viewOptionsOpen = true })
-                                    DropdownMenuItem(text = { Text(L.common.refresh) }, leadingIcon = { Icon(Icons.Outlined.Refresh, null) }, onClick = { menuOpen = false; reload(silent = false) })
-                                    HorizontalDivider()
-                                    if (onOpenFolderInIde != null && side == ExplorerSide.BRIDGE) {
-                                        DropdownMenuItem(text = { Text(L.files.fileExplorer.openThisFolderInIde) }, leadingIcon = { Icon(Icons.Outlined.Code, null) }, onClick = { menuOpen = false; onOpenFolderInIde(path) })
-                                    }
-                                    DropdownMenuItem(text = { Text(L.files.fileExplorer.copyFolderPath) }, leadingIcon = { Icon(Icons.Outlined.Link, null) }, onClick = { menuOpen = false; copyText(context, path); snack(L.files.fileExplorer.pathCopied) })
-                                    DropdownMenuItem(text = { Text(L.files.fileExplorer.folderDetails) }, leadingIcon = { Icon(Icons.Outlined.Info, null) }, onClick = {
-                                        menuOpen = false
-                                        detailsFor = ExplorerEntry(name = path.trimEnd('/').substringAfterLast('/').ifBlank { "/" }, path = path, isDir = true, childCount = entries.size)
-                                    })
+                            ToolMore { dismiss ->
+                                ChatMenuRow(L.files.fileExplorer.newFolder, Icons.Outlined.CreateNewFolder) { dismiss(); newIsDir = true }
+                                ChatMenuRow(L.files.fileExplorer.newFile, Icons.Outlined.NoteAdd) { dismiss(); newIsDir = false }
+                                ChatMenuDivider()
+                                ChatMenuRow(L.common.selectAll, Icons.Outlined.SelectAll) { dismiss(); visible.forEach { selected[it.path] = it } }
+                                Row(
+                                    Modifier.fillMaxWidth().toggleable(
+                                        value = settings.showHidden, role = Role.Checkbox,
+                                        onValueChange = { show -> ExplorerPrefs.update { it.copy(showHidden = show) } }
+                                    ).heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(L.files.fileExplorer.showHiddenFiles, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 19.sp)
+                                    Checkbox(checked = settings.showHidden, onCheckedChange = null, modifier = Modifier.size(20.dp))
                                 }
+                                ChatMenuRow(L.files.fileExplorer.sortView, Icons.Outlined.Sort) { dismiss(); viewOptionsOpen = true }
+                                ChatMenuRow(L.common.refresh, Icons.Outlined.Refresh) { dismiss(); reload(silent = false) }
+                                ChatMenuDivider()
+                                if (onOpenFolderInIde != null && side == ExplorerSide.BRIDGE) {
+                                    ChatMenuRow(L.files.fileExplorer.openThisFolderInIde, Icons.Outlined.Code) { dismiss(); onOpenFolderInIde(path) }
+                                }
+                                ChatMenuRow(L.files.fileExplorer.copyFolderPath, Icons.Outlined.Link) { dismiss(); if (copyText(context, path)) snack(L.files.fileExplorer.pathCopied) }
+                                ChatMenuRow(L.files.fileExplorer.folderDetails, Icons.Outlined.Info, onClick = {
+                                    dismiss()
+                                    detailsFor = ExplorerEntry(name = path.trimEnd('/').substringAfterLast('/').ifBlank { "/" }, path = path, isDir = true, childCount = entries.size)
+                                })
                             }
                         }
                     }
@@ -737,7 +762,7 @@ fun FileExplorer(
                                 scope.launch { roots = src().roots().second }
                             },
                             onCrumb = { c -> if (c.path != path) go(c.path) },
-                            onCopyPath = { copyText(context, path); snack(L.files.fileExplorer.pathCopied) }
+                            onCopyPath = { if (copyText(context, path)) snack(L.files.fileExplorer.pathCopied) }
                         )
                     }
                     if (busy != null || loading || deepLoading) {
@@ -759,11 +784,15 @@ fun FileExplorer(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()
                     ) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.inverseOnSurface)
+                            // the text says what is going on: the spinner isn't a second TalkBack stop
+                            CircularProgressIndicator(Modifier.size(16.dp).clearAndSetSemantics { }, strokeWidth = 2.dp, color = MaterialTheme.colorScheme.inverseOnSurface)
                             Spacer(Modifier.width(12.dp))
                             Text(
                                 (busy ?: "") + (busyProgress?.let { "  ${(it * 100).toInt()}%" } ?: ""),
-                                color = MaterialTheme.colorScheme.inverseOnSurface, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.inverseOnSurface, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                // TalkBack says the step ("Copying 3 items…") when it changes, not every percent (the progress
+                                // bar under the top bar has the percentage)
+                                modifier = Modifier.clearAndSetSemantics { busy?.let { contentDescription = it }; liveRegion = LiveRegionMode.Polite }
                             )
                         }
                     }
@@ -808,17 +837,28 @@ fun FileExplorer(
         },
         floatingActionButton = {
             AnimatedVisibility(!selecting && !searching && loaded, enter = fadeIn(), exit = fadeOut()) {
-                FloatingActionButton(
-                    onClick = { createOpen = true },
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) { Icon(Icons.Outlined.Add, contentDescription = L.common.create) }
+                ToolAddButton(L.common.create, backdrop = filesPage) { dismiss ->
+                    ChatMenuRow(L.files.explorerDialogs.folder, Icons.Outlined.CreateNewFolder) {
+                        dismiss()
+                        newIsDir = true
+                    }
+                    ChatMenuRow(L.common.file, Icons.Outlined.NoteAdd, detail = L.files.explorerDialogs.emptyFileAnyExtension) {
+                        dismiss()
+                        newIsDir = false
+                    }
+                    if (onProjectCreated != null && side == ExplorerSide.BRIDGE) {
+                        ChatMenuRow(L.files.explorerDialogs.projectFromTemplate, Icons.Outlined.RocketLaunch,
+                            detail = L.files.explorerDialogs.pythonNodeJsWebKotlinC) {
+                            dismiss()
+                            newProjectOpen = true
+                        }
+                    }
+                }
             }
         }
     ) { padding ->
         CompositionLocalProvider(LocalExplorerSide provides side) {
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().capturePage(filesPage).padding(padding)) {
             // the phone tab without storage access: what to do, and a reload once it is allowed
             var storageOk by remember(side) { mutableStateOf(side != ExplorerSide.PHONE || ai.picodev.data.local.TermuxStorageSetupManager.hasStoragePermission(context)) }
             if (!storageOk) {
@@ -836,7 +876,7 @@ fun FileExplorer(
                 ) {
                     Button(onClick = { ai.picodev.data.local.TermuxStorageSetupManager.requestStoragePermission(context) }) { Text(L.common.allow) }
                 }
-                !loaded && loadError == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                !loaded && loadError == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.semantics { contentDescription = L.common.loading }) }
                 !loaded -> EmptyState(Icons.Outlined.CloudOff, L.files.fileExplorer.filesAreNotAvailable, loadError ?: "") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = { scope.launch { loadError = null; load(path, null) } }) { Text(L.common.retry) }
@@ -845,7 +885,7 @@ fun FileExplorer(
                 }
                 searching && deep && deepLoading && deepResults == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
+                        CircularProgressIndicator(Modifier.clearAndSetSemantics { })
                         Spacer(Modifier.height(12.dp))
                         Text(L.files.fileExplorer.searchingAllSubfoldersOfFoldername(folderName), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -923,7 +963,8 @@ fun FileExplorer(
                                     e, selected.containsKey(e.path), selecting, settings.thumbnails,
                                     dimmed = pickingFolder && !e.isDir, cut = e.path in cutPaths,
                                     subtitleOverride = if (searching && deep) e.path.removePrefix(path).trim('/').substringBeforeLast('/', "").let { rel -> if (rel.isBlank()) entrySubtitle(e) else "in $rel" } else null,
-                                    onClick = { rowClick(e) }, onLongClick = { rowLong(e) }, onMore = { actionsFor = e }
+                                    onClick = { rowClick(e) }, onLongClick = { rowLong(e) },
+                                    onMore = { actionsFor = e }
                                 )
                             }
                             item(key = "summary") { SummaryFooter(summary) }
@@ -976,7 +1017,17 @@ fun FileExplorer(
     if (placesOpen) {
         PlacesSheet(
             roots = roots, projects = projects, recent = ExplorerPrefs.recentFolders(), currentPath = path,
-            onPick = { placesOpen = false; go(it) }, onDismiss = { placesOpen = false }
+            onPick = { placesOpen = false; go(it) }, onDismiss = { placesOpen = false },
+            favorites = favorites.filter { it.side == side },
+            onPickFavorite = { f ->
+                placesOpen = false
+                if (f.isDir) go(f.path) else {
+                    // a file: show its folder, then open it as a tap on it would
+                    go(f.path.substringBeforeLast('/').ifBlank { "/" })
+                    openEntry(ExplorerEntry(name = f.name, path = f.path, isDir = false))
+                }
+            },
+            onRemoveFavorite = { f -> ExplorerPrefs.removeFavorite(f) }
         )
     }
 
@@ -988,16 +1039,6 @@ fun FileExplorer(
             rememberedCount = remembered,
             onForgetChoices = { ExplorerPrefs.forgetChoices(); remembered = 0; snack(L.files.fileExplorer.alwaysOpenWithChoicesCleared) },
             onDismiss = { viewOptionsOpen = false }
-        )
-    }
-
-    if (createOpen) {
-        CreateSheet(
-            allowProject = onProjectCreated != null && side == ExplorerSide.BRIDGE,
-            onFolder = { createOpen = false; newIsDir = true },
-            onFile = { createOpen = false; newIsDir = false },
-            onProject = { createOpen = false; newProjectOpen = true },
-            onDismiss = { createOpen = false }
         )
     }
 
@@ -1065,9 +1106,15 @@ fun FileExplorer(
             onExtractHere = { close(); extract(e, null) },
             onExtractTo = { close(); destRequest = DestRequest(DestOp.EXTRACT, listOf(e)) },
             onViewArchive = { close(); archiveFor = e },
-            onCopyPath = { close(); copyText(context, e.path); snack(L.files.fileExplorer.pathCopied) },
+            onCopyPath = { close(); if (copyText(context, e.path)) snack(L.files.fileExplorer.pathCopied) },
             onDetails = { close(); detailsFor = e },
-            onDelete = { close(); deleteTargets = listOf(e) }
+            onDelete = { close(); deleteTargets = listOf(e) },
+            isFavorite = favorites.any { it.side == side && it.path == e.path },
+            onToggleFavorite = {
+                close()
+                val starred = ExplorerPrefs.toggleFavorite(side, e.path, e.isDir)
+                snack(if (starred) L.files.fileExplorer.addedNameToFavorites(e.name) else L.files.fileExplorer.removedNameFromFavorites(e.name))
+            }
         )
     }
 
@@ -1158,7 +1205,7 @@ fun FileExplorer(
     }
 
     detailsFor?.let { e ->
-        DetailsSheet(entry = e, onCopyPath = { copyText(context, it); snack(L.files.fileExplorer.pathCopied) }, onDismiss = { detailsFor = null }, side = side)
+        DetailsSheet(entry = e, onCopyPath = { if (copyText(context, it)) snack(L.files.fileExplorer.pathCopied) }, onDismiss = { detailsFor = null }, side = side)
     }
 
     archiveFor?.let { e ->
@@ -1309,8 +1356,9 @@ private fun PickSelectionBar(
 ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClear) { Icon(Icons.Outlined.Close, contentDescription = L.files.fileExplorer.clearSelection) }
-        Text(L.files.fileExplorer.countSelected(count), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        IconButton(onClick = onSelectAll) { Icon(if (allSelected) Icons.Outlined.Deselect else Icons.Outlined.SelectAll, contentDescription = L.files.fileExplorer.selectAllFiles) }
+        // live region: TalkBack says "3 selected" as files are picked
+        Text(L.files.fileExplorer.countSelected(count), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        IconButton(onClick = onSelectAll) { Icon(if (allSelected) Icons.Outlined.Deselect else Icons.Outlined.SelectAll, contentDescription = if (allSelected) L.files.fileExplorer.deselectAll else L.files.fileExplorer.selectAllFiles) }
         Button(onClick = onPick, enabled = count > 0, modifier = Modifier.padding(end = 8.dp)) { Text("$label ($count)") }
     }
 }
@@ -1324,21 +1372,17 @@ private fun SelectionBar(
     onCopy: () -> Unit,
     onCut: () -> Unit,
     onDelete: () -> Unit,
-    menuOpen: Boolean,
-    onMenu: (Boolean) -> Unit,
-    menu: @Composable ColumnScope.() -> Unit
+    menu: @Composable (dismiss: () -> Unit) -> Unit
 ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClear) { Icon(Icons.Outlined.Close, contentDescription = L.files.fileExplorer.clearSelection) }
-        Text(L.files.fileExplorer.countSelected(count), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        IconButton(onClick = onSelectAll) { Icon(if (allSelected) Icons.Outlined.Deselect else Icons.Outlined.SelectAll, contentDescription = L.common.selectAll) }
+        // live region: TalkBack says "3 selected" as entries are picked
+        Text(L.files.fileExplorer.countSelected(count), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        IconButton(onClick = onSelectAll) { Icon(if (allSelected) Icons.Outlined.Deselect else Icons.Outlined.SelectAll, contentDescription = if (allSelected) L.files.fileExplorer.deselectAll else L.common.selectAll) }
         IconButton(onClick = onCopy) { Icon(Icons.Outlined.ContentCopy, contentDescription = L.common.copy) }
         IconButton(onClick = onCut) { Icon(Icons.Outlined.ContentCut, contentDescription = L.files.fileExplorer.cut) }
         IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, contentDescription = L.common.delete, tint = MaterialTheme.colorScheme.error) }
-        Box {
-            IconButton(onClick = { onMenu(true) }) { Icon(Icons.Outlined.MoreVert, contentDescription = L.common.more) }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }, shape = RoundedCornerShape(14.dp), content = menu)
-        }
+        ToolMore(content = menu)
     }
 }
 
@@ -1356,14 +1400,16 @@ private fun SearchBar(
     LaunchedEffect(Unit) { focus.requestFocus() }
     Column {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = L.files.fileExplorer.closeSearch) }
+            ToolBack(L.files.fileExplorer.closeSearch, onBack)
             TextField(
                 value = query,
                 onValueChange = onQuery,
                 placeholder = { Text(L.files.fileExplorer.searchInFoldername(folderName), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(50),
                 colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                     unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
                 ),
@@ -1373,9 +1419,9 @@ private fun SearchBar(
                 modifier = Modifier.weight(1f).padding(end = 8.dp).focusRequester(focus)
             )
         }
-        Row(Modifier.padding(start = 16.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !deep, onClick = { onDeep(false) }, label = { Text(L.files.fileExplorer.thisFolder) })
-            FilterChip(selected = deep, onClick = { onDeep(true) }, label = { Text(L.files.fileExplorer.allSubfolders) }, leadingIcon = { Icon(Icons.Outlined.AccountTree, null, Modifier.size(16.dp)) })
+        Row(Modifier.padding(start = 16.dp, bottom = 8.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolFilter(selected = !deep, onClick = { onDeep(false) }, label = L.files.fileExplorer.thisFolder)
+            ToolFilter(selected = deep, onClick = { onDeep(true) }, label = L.files.fileExplorer.allSubfolders, leadingIcon = { Icon(Icons.Outlined.AccountTree, null, Modifier.size(16.dp)) })
         }
     }
 }
@@ -1469,23 +1515,23 @@ private fun SummaryFooter(text: String) {
 /** The two tabs while the bridge is on another machine: its files, and this phone's. */
 @Composable
 private fun SideTabs(side: ExplorerSide, bridgeName: String, enabled: Boolean, onSide: (ExplorerSide) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         @Composable
         fun Tab(s: ExplorerSide, label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier) {
             val on = s == side
             Surface(
                 onClick = { onSide(s) },
                 enabled = enabled || on,
-                shape = RoundedCornerShape(12.dp),
-                color = if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = androidx.compose.foundation.BorderStroke(1.dp, if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                modifier = modifier.height(38.dp)
+                shape = RoundedCornerShape(50),
+                color = if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                // TalkBack: "Selected, This phone, tab" (the colour alone showed it)
+                modifier = modifier.height(38.dp).semantics { this.selected = on; this.role = Role.Tab }
             ) {
                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    Icon(icon, null, tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                    Icon(icon, null, tint = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(7.dp))
                     Text(label, fontSize = 13.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                        color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                 }
             }
         }
@@ -1512,7 +1558,6 @@ private fun FolderTabs(
 ) {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(active, tabs.size) { if (active in tabs.indices) listState.animateScrollToItem(active) }
-    var addMenu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         androidx.compose.foundation.lazy.LazyRow(
             state = listState,
@@ -1525,10 +1570,10 @@ private fun FolderTabs(
                 val on = i == active
                 Surface(
                     onClick = { onOpen(i) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                    modifier = Modifier.height(36.dp)
+                    shape = RoundedCornerShape(50),
+                    color = if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                    // TalkBack: which tab is shown (the colour alone showed it)
+                    modifier = Modifier.height(36.dp).semantics { this.selected = on; this.role = Role.Tab }
                 ) {
                     Row(Modifier.padding(start = 10.dp, end = if (tabs.size > 1) 2.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -1538,18 +1583,18 @@ private fun FolderTabs(
                                 else -> Icons.Outlined.Folder
                             },
                             null,
-                            tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             t.label, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            color = if (on) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp)
                         )
                         if (tabs.size > 1) {
                             IconButton(onClick = { onClose(i) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Outlined.Close, contentDescription = L.files.fileExplorer.closeTab, modifier = Modifier.size(14.dp),
+                                Icon(Icons.Outlined.Close, contentDescription = L.files.fileExplorer.closeTabName(t.label), modifier = Modifier.size(14.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -1557,16 +1602,19 @@ private fun FolderTabs(
                 }
             }
         }
-        Box {
-            IconButton(onClick = { if (showSides) addMenu = true else onAdd(ExplorerSide.BRIDGE) }) {
-                Icon(Icons.Outlined.Add, contentDescription = L.common.newTab)
+        if (showSides) {
+            ToolAddButton(L.common.newTab, compact = true, backdrop = null) { dismiss ->
+                ChatMenuRow(L.files.fileExplorer.newTabOnBridgename(bridgeName), Icons.Outlined.Computer) {
+                    dismiss()
+                    onAdd(ExplorerSide.BRIDGE)
+                }
+                ChatMenuRow(L.files.fileExplorer.newTabOnThisPhone, Icons.Outlined.PhoneAndroid) {
+                    dismiss()
+                    onAdd(ExplorerSide.PHONE)
+                }
             }
-            DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }, shape = RoundedCornerShape(14.dp)) {
-                DropdownMenuItem(text = { Text(L.files.fileExplorer.newTabOnBridgename(bridgeName)) }, leadingIcon = { Icon(Icons.Outlined.Computer, null) },
-                    onClick = { addMenu = false; onAdd(ExplorerSide.BRIDGE) })
-                DropdownMenuItem(text = { Text(L.files.fileExplorer.newTabOnThisPhone) }, leadingIcon = { Icon(Icons.Outlined.PhoneAndroid, null) },
-                    onClick = { addMenu = false; onAdd(ExplorerSide.PHONE) })
-            }
+        } else {
+            ToolAction({ onAdd(ExplorerSide.BRIDGE) }) { Icon(Icons.Outlined.Add, L.common.newTab) }
         }
     }
 }

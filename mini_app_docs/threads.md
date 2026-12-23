@@ -2,21 +2,21 @@
 
 Heavy work (parsing, image processing, search, math) can run on other CPU cores so the page never stutters. Standard
 Web Workers work, and the SDK is loaded inside every worker of the app, so `fetch`, `XMLHttpRequest`, `WebSocket`,
-`EventSource`, `indexedDB` and most of `Pico Dev` behave there exactly as in the page, with the same permissions. On top
-of that, `picodev.thread` runs a plain function on a pool of worker threads without writing a worker file. Threads
+`EventSource`, `indexedDB` and most of `PicoDev` behave there exactly as in the page, with the same permissions. On top
+of that, `PicoDev.thread` runs a plain function on a pool of worker threads without writing a worker file. Threads
 share data by copying messages: `SharedArrayBuffer` is not available.
 
-## picodev.thread
+## PicoDev.thread
 
 ```js
 // one call on another core
-const sum = await picodev.thread.run((a, b) => a + b, [2, 40]);   // 42
+const sum = await PicoDev.thread.run((a, b) => a + b, [2, 40]);   // 42
 
 // a list spread over all threads; results come back in the same order
-const sizes = await picodev.thread.map(urls, async (url) => (await (await fetch(url)).arrayBuffer()).byteLength);
+const sizes = await PicoDev.thread.map(urls, async (url) => (await (await fetch(url)).arrayBuffer()).byteLength);
 
 // a pool of your own (for example 2 threads for background work), closed when done
-const pool = picodev.thread.pool(2);
+const pool = PicoDev.thread.pool(2);
 const parsed = await pool.run((text) => JSON.parse(text).items.length, [bigJsonText]);
 pool.close();
 ```
@@ -35,14 +35,14 @@ How it works:
 - **The function is copied to the thread as source code.** It can't use variables from outside its own body: pass
   everything in `args`. Use an arrow function or a `function` expression; a method written in shorthand
   (`{ f() {} }`) or a bound function can't be rebuilt from its source. You may also pass the source as a string.
-- The function may be `async`, and may use `fetch`, `indexedDB`, `picodev.fs`, `picodev.mcp` and the rest of the
+- The function may be `async`, and may use `fetch`, `indexedDB`, `PicoDev.fs`, `PicoDev.mcp` and the rest of the
   [worker SDK](#what-workers-have).
 - Arguments and the result are copied with structured clone. An `ArrayBuffer` or typed array returned as the result
   is moved, not copied. To move arguments instead of copying them, list them in `transfer`:
 
   ```js
   const pixels = ctx.getImageData(0, 0, w, h).data.buffer;
-  const out = await picodev.thread.run((buf) => { const p = new Uint8ClampedArray(buf); for (let i = 0; i < p.length; i += 4) p[i] = 255 - p[i]; return buf; },
+  const out = await PicoDev.thread.run((buf) => { const p = new Uint8ClampedArray(buf); for (let i = 0; i < p.length; i += 4) p[i] = 255 - p[i]; return buf; },
     [pixels], { transfer: [pixels] });
   ```
 
@@ -86,16 +86,16 @@ self.onmessage = async (e) => {
 
 | Available | Not available |
 |---|---|
-| `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` (native, same permissions as the page) | `localStorage`, `sessionStorage`, `picodev.storage` |
-| `indexedDB` (the same databases as the page) | `picodev.ui` dialogs, `viewMedia`, `statusBar` |
-| `picodev.fs`: `read`, `readJSON`, `write`, `writeJSON`, `list`, `stat`, `exists`, `mkdir`, `delete`, `move`, `url(path, {thumb?})`, `folders` | `picodev.fs.pick`, `pickFolder`, `forgetFolder` |
-| `picodev.notify`: `show`, `dismiss`, `schedule`, `list`, `cancel`, `cancelAll` | `picodev.notify.channel`, `deleteChannel`, `active` |
-| `picodev.cookies`: `list`, `set`, `delete` | `picodev.cookies.get`, `import`, `clear` |
-| `picodev.mcp.list`, `picodev.mcp.call` | `picodev.on` / `off` (no events), `picodev.onBack`, `picodev.nav`, `picodev.intent`, `picodev.background` |
-| `picodev.permissions.all`, `query` | `picodev.permissions.request` |
-| `picodev.ui.toast`, `picodev.device.haptic`, `copy`, `info` | `picodev.device.share`, `paste`, `openUrl`, `status` |
-| `picodev.thread` | `picodev.dev`, `picodev.theme`, `picodev.page` |
-| `picodev.app`, `picodev.sdk`, `picodev.worker` (`true`) | |
+| `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` (native, same permissions as the page) | `localStorage`, `sessionStorage`, `PicoDev.storage` |
+| `indexedDB` (the same databases as the page) | `PicoDev.ui` dialogs, `viewMedia`, `statusBar` |
+| `PicoDev.fs`: `read`, `readJSON`, `write`, `writeJSON`, `list`, `stat`, `exists`, `mkdir`, `delete`, `move`, `url(path, {thumb?})`, `folders` | `PicoDev.fs.pick`, `pickFolder`, `forgetFolder` |
+| `PicoDev.notify`: `show`, `dismiss`, `schedule`, `list`, `cancel`, `cancelAll` | `PicoDev.notify.channel`, `deleteChannel`, `active` |
+| `PicoDev.cookies`: `list`, `set`, `delete` | `PicoDev.cookies.get`, `import`, `clear` |
+| `PicoDev.mcp.list`, `PicoDev.mcp.call` | `PicoDev.on` / `off` (no events), `PicoDev.onBack`, `PicoDev.nav`, `PicoDev.intent`, `PicoDev.background` |
+| `PicoDev.permissions.all`, `query` | `PicoDev.permissions.request` |
+| `PicoDev.ui.toast`, `PicoDev.device.haptic`, `copy`, `info` | `PicoDev.device.share`, `paste`, `openUrl`, `status` |
+| `PicoDev.thread` | `PicoDev.dev`, `PicoDev.theme`, `PicoDev.page` |
+| `PicoDev.app`, `PicoDev.sdk`, `PicoDev.worker` (`true`) | |
 
 Inside workers, `Date` values are converted to epoch milliseconds as in pages: in `notify.show` and `notify.schedule`
 (`at`, `until`, `repeat.until`, `countdown`, `chronometer`, message times) and in cookie `expires`.

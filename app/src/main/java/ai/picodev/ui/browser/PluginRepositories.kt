@@ -24,7 +24,24 @@ data class PluginRepo(val owner: String, val name: String, val ref: String = "")
 }
 
 /** One plugin a repository offers; [version] comes from the index, or from its manifest when the index has none. */
-data class RepoPlugin(val path: String, val id: String, val name: String, val version: String, val description: String, val iconUrl: String)
+/** [owner] and [upstream] are set for a community plugin: who made it and the repository it is installed from. */
+/** [author] is the manifest's (or index's) author when the listing read it, else blank. */
+data class RepoPlugin(val path: String, val id: String, val name: String, val version: String, val description: String, val iconUrl: String,
+                      val owner: String = "", val upstream: String = "", val author: String = "")
+
+/**
+ * What a repository plugin's manifest asks for, read by the IDE bridge before an install (for a community plugin, at
+ * the reviewed commit and checked against its SHA-256). [skills] is null when the file list couldn't be read;
+ * [files] and [bytes] are 0 unless known (community plugins). [upstream] is repo@commit for community plugins.
+ */
+data class RepoPluginDetails(
+    val id: String, val name: String, val version: String, val description: String, val author: String,
+    val homepage: String, val license: String, val owner: String, val upstream: String,
+    val permissions: List<String>, val hostPermissions: List<String>, val sites: List<String>,
+    val tools: List<String>, val skills: List<String>?, val files: Int, val bytes: Long,
+    /** The code on GitHub, its repository's issues, and the author's page (blank when unknown). */
+    val sourceUrl: String = "", val issuesUrl: String = "", val authorUrl: String = ""
+)
 
 data class RepoListing(val title: String, val plugins: List<RepoPlugin>, val fromIndex: Boolean)
 
@@ -49,7 +66,7 @@ object PluginVersions {
 }
 
 /**
- * The user's plugin repositories and what each offers. Listing (from a repo's `Plugins/picodev-plugins.json`, or its
+ * The user's plugin repositories and what each offers. Listing (from a repo's `picodev-plugins.json`, or its
  * top-level folders with a manifest.json) and installing a single folder are done by the IDE bridge.
  */
 object PluginRepositories {
@@ -58,6 +75,7 @@ object PluginRepositories {
     /**
      * The official repositories, each added once (for new and existing users) under its own "added" flag, so a
      * repository added later still reaches users who already got the earlier ones. A removed one stays removed.
+     * This is also the order they are shown in, always first, before the repositories the user added.
      */
     private val DEFAULT_REPOS = listOf(
         "HassanDevo/Pico-Dev-RSS" to "default_repo_added_pico_dev_rss"
@@ -90,6 +108,11 @@ object PluginRepositories {
             prefs.edit().putBoolean(addedKey, true).apply()
             persist()
         }
+        // The official repositories always come first, in DEFAULT_REPOS order (also for users who already had them
+        // in another order); the user's own follow in the order they were added
+        val official = DEFAULT_REPOS.map { it.first.lowercase() }
+        val ordered = repos.sortedBy { repo -> official.indexOf(repo.slug.lowercase()).let { if (it < 0) official.size else it } }
+        if (ordered != repos.toList()) { repos.clear(); repos.addAll(ordered); persist() }
     }
 
     /** Accepts `owner/repo`, `owner/repo@branch`, `https://github.com/owner/repo` and `…/tree/branch` URLs. */
@@ -97,15 +120,27 @@ object PluginRepositories {
         val text = input.trim().removeSuffix("/").removeSuffix(".git").replace(Regex("^(https?://)?(www\\.)?github\\.com/"), "")
         val tree = Regex("^($NAME)/($NAME)/tree/(.+)$").find(text)
         val plain = Regex("^($NAME)/($NAME)(?:@(.+))?$").find(text)
-        val match = tree ?: plain ?: throw IllegalArgumentException("Use owner/repo, owner/repo@branch or a github.com repository URL")
+        val match = tree ?: plain ?: throw IllegalArgumentException(L.settings.pluginRepositoriesTab.ownerRepoOwnerRepoBranchOr)
         val ref = match.groupValues[3]
-        require(ref.none { it.isWhitespace() } && ref.split('/').none { it.isEmpty() || it == ".." } || ref.isEmpty()) { "Invalid branch or tag: $ref" }
+        require(ref.none { it.isWhitespace() } && ref.split('/').none { it.isEmpty() || it == ".." } || ref.isEmpty()) { L.settings.extensions.badRef(ref) }
         return PluginRepo(match.groupValues[1], match.groupValues[2], ref)
     }
 
     fun add(repo: PluginRepo) {
-        require(repos.none { it.label.equals(repo.label, ignoreCase = true) }) { "${repo.label} is already added" }
+        require(repos.none { it.label.equals(repo.label, ignoreCase = true) }) { L.settings.extensions.duplicate(repo.label) }
         repos.add(repo); persist()
+    }
+
+    fun replace(previous: PluginRepo, replacement: PluginRepo) {
+        val index = repos.indexOf(previous)
+        require(index >= 0) { L.settings.shell.unavailable }
+        require(repos.none { it != previous && it.label.equals(replacement.label, ignoreCase = true) }) {
+            L.settings.extensions.duplicate(replacement.label)
+        }
+        repos[index] = replacement
+        listings.remove(previous.label)
+        errors.remove(previous.label)
+        persist()
     }
 
     fun remove(repo: PluginRepo) {
@@ -119,13 +154,16 @@ object PluginRepositories {
 
     suspend fun refreshAll() = coroutineScope { repos.toList().map { async { refresh(it) } }.awaitAll() }
 
-    suspend fun refresh(repo: PluginRepo) {
-        if (repo.label in loading) return
-        withContext(Dispatchers.Main) { loading.add(repo.label) }
-        val result = runCatching { PluginBridge.repoList(repo.label) }
-        withContext(Dispatchers.Main) {
+    suspend fun refresh(repo: PluginRepo) = withContext(Dispatchers.Main) {
+        if (repo.label in loading) return@withContext
+        loading.add(repo.label)
+        try {
+            val result = runCatching { PluginBridge.repoList(repo.label) }
+            if (repo !in repos) return@withContext
             result.onSuccess { listings[repo.label] = it; errors.remove(repo.label) }
                 .onFailure { errors[repo.label] = it.message ?: L.browser.pluginRepositories.couldNotReadLabel(repo.label) }
+            Unit
+        } finally {
             loading.remove(repo.label)
         }
     }
@@ -145,7 +183,8 @@ object PluginRepositories {
         return offered.takeIf { (PluginVersions.compare(it.version, extension.version) ?: 0) > 0 }
     }
 
-    suspend fun install(repo: PluginRepo, plugin: RepoPlugin, folder: String, updateId: String?, asNew: Boolean = false): BrowserExtension = coroutineScope {
+    /** [shown]: what the user approved in the plugin's details dialog, so the confirmation after the download isn't asked again. */
+    suspend fun install(repo: PluginRepo, plugin: RepoPlugin, folder: String, updateId: String?, asNew: Boolean = false, shown: RepoPluginDetails? = null): BrowserExtension = coroutineScope {
         withContext(Dispatchers.Main) { installProgress = RepoInstallProgress("listing", 0, 0, 0, 0) }
         val poller = launch(Dispatchers.IO) {
             while (true) {
@@ -156,7 +195,7 @@ object PluginRepositories {
             }
         }
         try {
-            BrowserExtensionManager.instance.installFromRepo(repo.label, plugin.path, folder, updateId, asNew)
+            BrowserExtensionManager.instance.installFromRepo(repo.label, plugin.path, folder, updateId, asNew, shown)
         } finally {
             poller.cancel()
             withContext(Dispatchers.Main + NonCancellable) { installProgress = null }

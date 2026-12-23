@@ -21,8 +21,8 @@ import ai.picodev.i18n.L
 object MiniAppStore {
     const val REPO = "HassanDevo/Pico-Dev-RSS"
     const val INDEX = "MiniApps/Pico%20Dev-mini-apps.json"
-    /** The mini-app catalog in our resource repository. */
-    const val CATALOG = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main/$INDEX"
+    /** The mini-app catalog in Pico Dev's resource repository. */
+    const val CATALOG = "https://raw.githubusercontent.com/$REPO/main/$INDEX"
     const val PAGE = "https://github.com/$REPO"
     /** SHA-256 of the key that signs this repository's apps (the official ones). */
     const val SIGNER = "4dc979c3789079e99059dec3c70eb5d6e7e02110fc865754fb14de3fcec9e14c"

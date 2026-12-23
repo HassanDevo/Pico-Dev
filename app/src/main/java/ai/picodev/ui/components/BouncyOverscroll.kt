@@ -15,9 +15,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -106,6 +111,44 @@ fun Modifier.bouncyVerticalScroll(state: ScrollState): Modifier {
         .verticalScroll(state, enabled = canScroll, overscrollEffect = bounce)
 }
 
+/**
+ * [bounceWhenNotScrollable] for a row: while [active] (the row's content fits, so it cannot scroll), a sideways drag
+ * pulls [effect] and letting go springs back or bounces. Up / down drags and taps are left alone.
+ */
+fun Modifier.bounceSidewaysWhenNotScrollable(active: Boolean, effect: BouncyOverscrollEffect): Modifier =
+    if (!active) this else pointerInput(effect) {
+        try {
+            val tracker = VelocityTracker()
+            detectHorizontalDragGestures(
+                onDragStart = { tracker.resetTracking() },
+                onDragEnd = { effect.release(tracker.calculateVelocity()) },
+                onDragCancel = { effect.release(Velocity.Zero) },
+                onHorizontalDrag = { change, dx ->
+                    tracker.addPointerInputChange(change)
+                    change.consume()
+                    effect.applyToScroll(Offset(dx, 0f), NestedScrollSource.UserInput) { Offset.Zero }
+                }
+            )
+        } finally {
+            // taken off in the middle of a drag (the row became scrollable): never leave the content moved
+            effect.settle()
+        }
+    }
+
+/**
+ * `horizontalScroll` with the iOS bounce at both ends, also when the content fits and nothing can scroll (a short row):
+ * a sideways drag then still pulls the whole row and springs back.
+ */
+@Composable
+fun Modifier.bouncyHorizontalScroll(state: ScrollState): Modifier {
+    val bounce = rememberBouncyOverscrollEffect()
+    // derived: recomposes only when the answer changes, not each time an edge flag flips
+    val canScroll by remember(state) { derivedStateOf { state.canScrollForward || state.canScrollBackward } }
+    return this
+        .bounceSidewaysWhenNotScrollable(!canScroll, bounce)
+        .horizontalScroll(state, enabled = canScroll, overscrollEffect = bounce)
+}
+
 /** What a LazyColumn needs for the bounce (see [rememberBouncyLazyScroll]). */
 class BouncyLazyScroll(val modifier: Modifier, val userScrollEnabled: Boolean, val overscrollEffect: OverscrollEffect)
 
@@ -114,8 +157,10 @@ class BouncyLazyScroll(val modifier: Modifier, val userScrollEnabled: Boolean, v
  * [BouncyLazyScroll.userScrollEnabled] and [BouncyLazyScroll.overscrollEffect] to it, with the same [state].
  */
 @Composable
-fun rememberBouncyLazyScroll(state: LazyListState): BouncyLazyScroll {
-    val bounce = rememberBouncyOverscrollEffect()
+fun rememberBouncyLazyScroll(state: LazyListState, edgeFeedback: Boolean = false): BouncyLazyScroll {
+    val scope = rememberCoroutineScope()
+    val feedback = if (edgeFeedback) LocalHapticFeedback.current else null
+    val bounce = remember(state, scope, feedback) { BouncyOverscrollEffect(scope, feedback) }
     // derived: recomposes only when the answer changes, not each time an edge flag flips (a streaming chat at its
     // bottom flips canScrollForward with every new chunk of text)
     val canScroll by remember(state) { derivedStateOf { state.canScrollForward || state.canScrollBackward } }
@@ -133,7 +178,13 @@ private class BouncyOverscrollFactory(private val scope: CoroutineScope) : Overs
  * the finger's direction (positive = moved down / right). They are plain state, changed in the same frame as the
  * drag, so the content never lags or jumps.
  */
-class BouncyOverscrollEffect internal constructor(private val scope: CoroutineScope) : OverscrollEffect {
+class BouncyOverscrollEffect internal constructor(
+    private val scope: CoroutineScope,
+    private val feedback: HapticFeedback? = null
+) : OverscrollEffect {
+    private var lastEdge = 0f
+    private var userDrag = false
+
     var offsetX by mutableFloatStateOf(0f)
         private set
     var offsetY by mutableFloatStateOf(0f)
@@ -156,6 +207,7 @@ class BouncyOverscrollEffect internal constructor(private val scope: CoroutineSc
     override fun applyToScroll(delta: Offset, source: NestedScrollSource, performScroll: (Offset) -> Offset): Offset {
         // flings are handled in applyToFling (the list stops at its end and hands back the speed left)
         if (source != NestedScrollSource.UserInput) return performScroll(delta)
+        userDrag = true
         stopRelease()
 
         // 1) dragging back toward the content first takes the pull back, with the same resistance as pulling out
@@ -168,6 +220,8 @@ class BouncyOverscrollEffect internal constructor(private val scope: CoroutineSc
         // 2) the rest scrolls the list as usual
         val left = delta - takenBack
         val scrolled = if (left != Offset.Zero) performScroll(left) else Offset.Zero
+
+        if (abs(scrolled.y) > .5f) lastEdge = 0f
 
         // 3) what the list could not scroll (it is at its end) pulls the content past the edge
         val over = left - scrolled
@@ -185,6 +239,8 @@ class BouncyOverscrollEffect internal constructor(private val scope: CoroutineSc
 
     override suspend fun applyToFling(velocity: Velocity, performFling: suspend (Velocity) -> Velocity) {
         stopRelease()
+        val fromDrag = userDrag
+        userDrag = false
         val job = if (isInProgress) {
             // let go while pulled: no fling, the content springs back
             performFling(Velocity.Zero)
@@ -192,7 +248,13 @@ class BouncyOverscrollEffect internal constructor(private val scope: CoroutineSc
             startRelease(pullReleaseBounce(velocity))
         } else {
             // a normal fling; when it hits the end, the speed left makes the content bounce past it and back
-            startRelease(flingBounce(velocity - performFling(velocity)))
+            val remaining = velocity - performFling(velocity)
+            val direction = sign(remaining.y)
+            if (fromDrag && abs(remaining.y) > MIN_BOUNCE_VELOCITY && lastEdge != direction) {
+                feedback?.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                lastEdge = direction
+            }
+            startRelease(flingBounce(remaining))
         }
         job?.join()
     }
@@ -202,6 +264,7 @@ class BouncyOverscrollEffect internal constructor(private val scope: CoroutineSc
      * so the list cannot scroll): springs back when pulled, or bounces with the flick's [velocity].
      */
     fun release(velocity: Velocity) {
+        userDrag = false
         if (isInProgress) onPullReleased?.invoke(offsetY)
         springBack(velocity)
     }

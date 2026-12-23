@@ -3,8 +3,8 @@
 #
 #   bash scripts/render_bundle/build_render_bundle.sh
 #
-# Output: scripts/render_bundle/out/picodev-render-bundle-v1.zip (+ .sha256), git-ignored.
-# Upload that zip to a GitHub release with the tag in BUNDLE_TAG (same file name), then put the printed
+# Output: scripts/render_bundle/out/Pico Dev-render-bundle-v1.zip (+ .sha256), git-ignored.
+# Upload that zip to Pico-Dev-RSS (Render/, same file name), then put the printed
 # SHA-256 in RenderBundle.BUNDLE_SHA256 (app/src/main/java/ai/picodev/data/render/RenderBundle.kt).
 #
 # Every library is pinned to an exact version: the app tells the model these exact versions.
@@ -13,7 +13,7 @@ set -euo pipefail
 
 BUNDLE_VERSION=1
 BUNDLE_TAG="render-v${BUNDLE_VERSION}"
-ZIP_NAME="picodev-render-bundle-v${BUNDLE_VERSION}.zip"
+ZIP_NAME="Pico Dev-render-bundle-v${BUNDLE_VERSION}.zip"
 
 MERMAID_V="10.9.8"          # same major as the CDN copy the app already uses (mermaid@10)
 SMILES_V="2.4.1"
@@ -115,4 +115,4 @@ SIZE="$(wc -c < "$OUT/$ZIP_NAME" | tr -d ' ')"
 echo
 echo "Bundle:  $OUT/$ZIP_NAME  ($SIZE bytes)"
 echo "SHA-256: $SHA"
-echo "Upload it to: https://github.com/HassanDevo/Pico-Dev/releases/tag/$BUNDLE_TAG (asset name $ZIP_NAME)"
+echo "Upload it to: https://github.com/HassanDevo/Pico-Dev-RSS/tree/main/Render (asset name $ZIP_NAME)"

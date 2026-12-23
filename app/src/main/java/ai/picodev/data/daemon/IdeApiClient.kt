@@ -27,34 +27,38 @@ data class ProjectItem(
 )
 
 fun mergeProjects(
-    conversations: List<ai.picodev.domain.model.Conversation> = emptyList(),
-    daemonProjects: List<ProjectItem> = emptyList(),
-    activeProject: ProjectItem? = null
+    chatWorkspaceUris: List<String>,
+    daemonProjects: List<ProjectItem>,
+    activeProject: ProjectItem?
 ): List<ProjectItem> {
     val list = mutableListOf<ProjectItem>()
+    // one entry per folder however it is spelled (`file:///c:/My%20App` from a chat, `c:\My App` from the bridge)
     val seenPaths = mutableSetOf<String>()
+    val bridgePaths = daemonProjects.filter { it.path.isNotBlank() }
+        .associate { ai.picodev.data.remote.HostFileUri.folderKey(it.path) to it.path }
 
-    // 1. Add conversations workspace paths (from AGY)
-    conversations.forEach { conv ->
-        if (conv.workspaceUri.isNotBlank()) {
-            val path = conv.workspaceUri.removePrefix("file://").trimEnd('/')
-            if (path.isNotBlank() && seenPaths.add(path)) {
-                val name = java.io.File(path).name.ifBlank { L.daemon.ideApiClient.workspace }
-                list.add(ProjectItem(name = name, path = path, isCustom = false))
-            }
-        }
+    // 1. Add local workspace paths from chat history
+    for (uri in chatWorkspaceUris) {
+        val chatPath = ai.picodev.data.remote.HostFileUri.toPath(uri).trimEnd('/')
+        if (chatPath.isBlank()) continue
+        val key = ai.picodev.data.remote.HostFileUri.folderKey(chatPath)
+        if (!seenPaths.add(key)) continue
+        // the bridge's own spelling when it lists the folder too: that is what it gets sent back
+        val path = bridgePaths[key] ?: chatPath
+        val name = ai.picodev.data.remote.HostFileUri.name(path).ifBlank { L.daemon.ideApiClient.workspace }
+        list.add(ProjectItem(name = name, path = path, isCustom = false))
     }
 
     // 2. Add daemon & saved projects
     daemonProjects.forEach { proj ->
-        if (proj.path.isNotBlank() && seenPaths.add(proj.path)) {
+        if (proj.path.isNotBlank() && seenPaths.add(ai.picodev.data.remote.HostFileUri.folderKey(proj.path))) {
             list.add(proj)
         }
     }
 
     // 3. Add active project if not already present
     activeProject?.let {
-        if (it.path.isNotBlank() && seenPaths.add(it.path)) {
+        if (it.path.isNotBlank() && seenPaths.add(ai.picodev.data.remote.HostFileUri.folderKey(it.path))) {
             list.add(it)
         }
     }
@@ -187,47 +191,35 @@ object IdeApiClient {
         }
     }
 
-    suspend fun getProjects(): List<ProjectItem> = withContext(Dispatchers.IO) {
+    /** A null result means the bridge did not return a usable listing. */
+    suspend fun getProjects(bridgeUrl: String): List<ProjectItem>? = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
-                .url("$baseUrl/api/projects")
+                .url("$bridgeUrl/api/projects")
                 .get()
                 .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val bodyStr = response.body?.string() ?: return@withContext emptyList()
-                val list = mutableListOf<ProjectItem>()
-                if (bodyStr.trim().startsWith("[")) {
-                    val jsonArr = JSONArray(bodyStr)
-                    for (i in 0 until jsonArr.length()) {
-                        val obj = jsonArr.getJSONObject(i)
-                        list.add(
-                            ProjectItem(
-                                name = obj.getString("name"),
-                                path = obj.getString("path"),
-                                isCustom = obj.optBoolean("isCustom", false)
-                            )
-                        )
-                    }
-                } else {
-                    val jsonObj = JSONObject(bodyStr)
-                    val jsonArr = jsonObj.optJSONArray("projects") ?: JSONArray()
-                    for (i in 0 until jsonArr.length()) {
-                        val obj = jsonArr.getJSONObject(i)
-                        list.add(
-                            ProjectItem(
-                                name = obj.getString("name"),
-                                path = obj.getString("path"),
-                                isCustom = obj.optBoolean("isCustom", false)
-                            )
-                        )
+            client.newCall(request).executeCancellable { response ->
+                if (!response.isSuccessful) return@executeCancellable null
+                val body = response.body?.string()?.trim() ?: return@executeCancellable null
+                val rows = when {
+                    body == "null" -> JSONArray() // The Go bridge encodes a nil list as JSON null.
+                    body.startsWith("[") -> JSONArray(body)
+                    else -> {
+                        val payload = JSONObject(body)
+                        if (payload.opt("projects") === JSONObject.NULL) JSONArray()
+                        else payload.getJSONArray("projects")
                     }
                 }
-                list
+                List(rows.length()) { index ->
+                    val row = rows.getJSONObject(index)
+                    ProjectItem(row.getString("name"), row.getString("path"), row.optBoolean("isCustom", false))
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching projects", e)
-            emptyList()
+            null
         }
     }
 
@@ -519,7 +511,6 @@ object IdeApiClient {
     }
 
     suspend fun patchFile(path: String, startLine: Int, endLine: Int, replacement: String): Boolean = withContext(Dispatchers.IO) {
-        ai.picodev.data.remote.HubMediaResolver.invalidateDocument(path)
         try {
             val payload = JSONObject().apply {
                 put("path", path)
@@ -539,7 +530,6 @@ object IdeApiClient {
     }
 
     suspend fun createFileOrDir(path: String, isDir: Boolean): Boolean = withContext(Dispatchers.IO) {
-        ai.picodev.data.remote.HubMediaResolver.invalidateDocument(path)
         try {
             val payload = JSONObject().apply {
                 put("path", path)
@@ -556,7 +546,6 @@ object IdeApiClient {
     }
 
     suspend fun deleteFileOrDir(path: String): Boolean = withContext(Dispatchers.IO) {
-        ai.picodev.data.remote.HubMediaResolver.invalidateDocument(path)
         try {
             val payload = JSONObject().apply {
                 put("path", path)
@@ -572,8 +561,6 @@ object IdeApiClient {
     }
 
     suspend fun renameFileOrDir(path: String, newPath: String): Boolean = withContext(Dispatchers.IO) {
-        ai.picodev.data.remote.HubMediaResolver.invalidateDocument(path)
-        ai.picodev.data.remote.HubMediaResolver.invalidateDocument(newPath)
         try {
             val payload = JSONObject().apply {
                 put("path", path)
@@ -603,6 +590,33 @@ object IdeApiClient {
         } catch (e: Exception) {
             Log.e(TAG, "copyFileOrDir failed: ${e.message}")
             false
+        }
+    }
+
+    internal suspend fun <T> projectSearchRequest(
+        bridgeUrl: String,
+        route: String,
+        payload: JSONObject,
+        timeoutSeconds: Long? = null,
+        decode: (JSONObject) -> T
+    ): Result<T> {
+        if (baseUrl != bridgeUrl) return Result.failure(IllegalStateException(L.ide.projectSearch.bridgeChanged))
+        return try {
+            val request = Request.Builder().url(bridgeUrl.trimEnd('/') + route)
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+            val call = client.newCall(request)
+            if (timeoutSeconds != null) call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+            call.executeCancellable { response ->
+                when {
+                    response.code == 404 -> Result.failure(IllegalStateException(L.ide.projectSearch.bridgeUpdate))
+                    !response.isSuccessful -> Result.failure(IllegalStateException(errorText(response)))
+                    else -> Result.success(decode(JSONObject(response.body?.string().orEmpty())))
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

@@ -203,7 +203,7 @@ object MiniAppNotify {
         val ongoing = p.optBoolean("ongoing")
         val silent = p.optBoolean("silent")
         val channel = p.optString("channel").takeIf { it.isNotBlank() }?.let { c ->
-            channelId(app.id, c).also { if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(it) == null) throw MiniAppError("NotFoundError", "No channel \"$c\": create it with picodev.notify.channel()") }
+            channelId(app.id, c).also { if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(it) == null) throw MiniAppError("NotFoundError", "No channel \"$c\": create it with PicoDev.notify.channel()") }
         } ?: when { silent -> CHANNEL_STATUS; ongoing -> CHANNEL_ONGOING; else -> CHANNEL_ALERTS }
         val title = p.optString("title").take(200)
         val body = p.optString("body").take(4000)
@@ -229,7 +229,7 @@ object MiniAppNotify {
 
         // small icon: the app's own monochrome glyph if it has one, else Pico Dev's
         val small = p.optString("smallIcon").takeIf { it.isNotBlank() }?.let { bitmap(context, app, it, 96) }
-        if (small != null) b.setSmallIcon(IconCompat.createWithBitmap(small)) else b.setSmallIcon(R.mipmap.ic_launcher)
+        if (small != null) b.setSmallIcon(IconCompat.createWithBitmap(small)) else b.setSmallIcon(R.drawable.ic_notif_picodev)
         val large = p.optString("icon").let { if (it.isBlank()) MiniApps.iconBitmap(app, 128) else bitmap(context, app, it, 256) }
         if (large != null) b.setLargeIcon(large)
         if (color != null) { b.color = color; b.setColorized(p.optBoolean("colorized")) }

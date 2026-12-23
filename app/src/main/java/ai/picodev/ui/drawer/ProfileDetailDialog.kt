@@ -41,6 +41,8 @@ import ai.picodev.ui.components.label
 import ai.picodev.theme.ClaudeTerracotta
 import ai.picodev.theme.QuotaGreen
 import ai.picodev.i18n.L
+import ai.picodev.ui.components.LocalTalkBackOn
+import ai.picodev.ui.components.a11yMinTouchTarget
 
 /**
  * Safely parses base64 data URIs ("data:image/jpeg;base64,...") into ByteArray for Coil,
@@ -104,7 +106,7 @@ fun ProfileDetailDialog(
                 ) {
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,

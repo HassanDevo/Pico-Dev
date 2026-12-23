@@ -15,7 +15,8 @@ import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.widget.FrameLayout
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import ai.picodev.SafeComponentActivity
+import ai.picodev.ui.components.registerFilePickerLauncher
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -96,10 +97,10 @@ sealed class NativeDialog {
 
 /**
  * A mini app on screen. The root page ([MiniAppActivity]) is its own task (own Recents card, icon and color);
- * pages opened with picodev.nav.push are [MiniAppPageActivity] in the same task, so back/swipe and the
+ * pages opened with PicoDev.nav.push are [MiniAppPageActivity] in the same task, so back/swipe and the
  * slide transitions are the system's.
  */
-open class MiniAppActivity : ComponentActivity(), MiniAppHost {
+open class MiniAppActivity : SafeComponentActivity(), MiniAppHost {
     companion object {
         const val EXTRA_APP_ID = "mini_app_id"
         const val EXTRA_PATH = "mini_app_path"
@@ -156,8 +157,8 @@ open class MiniAppActivity : ComponentActivity(), MiniAppHost {
 
     // ---- activity results as suspend functions
     private var pickCont: CancellableContinuation<List<Uri>>? = null
-    private val pickOne = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> pickCont?.resume(listOfNotNull(uri)); pickCont = null }
-    private val pickMany = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris -> pickCont?.resume(uris); pickCont = null }
+    private val pickOne = registerFilePickerLauncher(ActivityResultContracts.GetContent()) { uri -> finishFilePick(listOfNotNull(uri)) }
+    private val pickMany = registerFilePickerLauncher(ActivityResultContracts.GetMultipleContents(), ::finishFilePick)
     private var permCont: CancellableContinuation<Boolean>? = null
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r -> permCont?.resume(r.values.all { it }); permCont = null }
 
@@ -341,8 +342,14 @@ open class MiniAppActivity : ComponentActivity(), MiniAppHost {
         runCatching { if (video) takeVideo.launch(uri) else takePicture.launch(uri) }.onFailure { captureCont = null; if (c.isActive) c.resume(null) }
     }
 
+    private fun finishFilePick(uris: List<Uri>) {
+        val continuation = pickCont
+        pickCont = null
+        continuation?.resume(uris)
+    }
+
     override suspend fun pickFiles(accept: String, multiple: Boolean): List<Uri> = suspendCancellableCoroutine { c ->
-        pickCont?.resume(emptyList())
+        finishFilePick(emptyList())
         pickCont = c
         if (multiple) pickMany.launch(accept) else pickOne.launch(accept)
     }
@@ -493,13 +500,17 @@ open class MiniAppActivity : ComponentActivity(), MiniAppHost {
 
     @Composable
     private fun Screen() {
-        val scheme = ThemeManager.schemeOf(ThemeManager.themeFor(isDark))
-        // theme edits (Settings → Themes, theme_mcp) reach the open app live
-        LaunchedEffect(ThemeManager.lightId, ThemeManager.darkId, ThemeManager.customThemes) {
-            backgroundColor = themeColor("background"); applySystemBars(); page.pushTheme()
-        }
+        // Mini apps own their system bars, but use the same saved palette as chat even on cold launch.
+        val dark = ai.picodev.theme.savedDarkMode()
+        val appearance = ThemeManager.appearance
+        val day = ai.picodev.theme.baseScheme(appearance, false, false)
+        val night = ai.picodev.theme.baseScheme(appearance, true, false)
+        ThemeManager.publish(day.theme, night.theme, dark)
+        val scheme = if (dark) night.material else day.material
+        LaunchedEffect(scheme) { onThemeChanged(dark) }
+        ai.picodev.i18n.ProvideAppLanguageDirection {
         MaterialTheme(colorScheme = scheme, typography = ai.picodev.theme.Typography) {
-            Box(Modifier.fillMaxSize().background(Color(backgroundColor))) {
+            Box(Modifier.fillMaxSize().background(scheme.background)) {
                 AndroidView(factory = { page.webView.also { (it.parent as? ViewGroup)?.removeView(it) } }, modifier = Modifier.fillMaxSize())
 
                 AnimatedVisibility(visible = splash && !isPushed, exit = fadeOut()) { Splash() }
@@ -511,6 +522,8 @@ open class MiniAppActivity : ComponentActivity(), MiniAppHost {
                 dialogs.lastOrNull()?.let { d -> NativeDialogHost(d) }
                 // an agent's / Jarvis' / a mini app's question that only the user may answer (UserConfirm)
                 ai.picodev.ui.components.UserConfirmHost()
+                // "Add to home screen" from the app's menu or App info: the icon dialog first
+                ai.picodev.ui.homescreen.ShortcutIconHost()
                 if (consoleOpen) ConsoleSheet(app.id, onEval = { code, done -> page.evaluate(code, done) }, onDevtools = { consoleOpen = false; page.openDevtools() }, onDismiss = { consoleOpen = false })
                 if (devMenuOpen) DevMenu()
                 if (infoOpen) AppInfoSheet(app, onDismiss = { infoOpen = false; page.pushPermissions(); if (!isPushed) loadIfAllowed() }, onClearData = { page.reload() })
@@ -530,6 +543,7 @@ open class MiniAppActivity : ComponentActivity(), MiniAppHost {
                     )
                 }
             }
+        }
         }
     }
 
@@ -624,7 +638,7 @@ open class MiniAppActivity : ComponentActivity(), MiniAppHost {
     }
 }
 
-/** A page opened with picodev.nav.push: same task as the root, slides in and out. */
+/** A page opened with PicoDev.nav.push: same task as the root, slides in and out. */
 class MiniAppPageActivity : MiniAppActivity() {
     override val isPushed = true
 }

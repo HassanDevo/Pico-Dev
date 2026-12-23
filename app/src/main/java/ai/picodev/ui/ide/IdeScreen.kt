@@ -1,5 +1,9 @@
 package ai.picodev.ui.ide
 
+import ai.picodev.ui.components.AppDropdownMenu
+import ai.picodev.ui.components.ChatMenuRow
+import ai.picodev.ui.components.ToolMenuLayer
+import ai.picodev.ui.components.ToolMore
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.core.view.doOnLayout
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,8 +32,16 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Search
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Sidebar
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,6 +60,8 @@ import ai.picodev.data.daemon.GitApiClient
 import ai.picodev.data.daemon.IdeApiClient
 import ai.picodev.data.daemon.OpenTab
 import ai.picodev.data.daemon.ProjectItem
+import ai.picodev.data.daemon.ProjectSearchHit
+import ai.picodev.data.remote.HostFileUri
 import ai.picodev.data.daemon.IdeDaemonManager
 import ai.picodev.theme.ClaudeTerracotta
 import ai.picodev.ui.components.LocalTerminalContent
@@ -61,7 +76,6 @@ import ai.picodev.ui.chat.ChatViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 import android.widget.Toast
@@ -82,13 +96,21 @@ import ai.picodev.data.ide.RunConfiguration
 import ai.picodev.data.local.LocalTerminalManager
 import ai.picodev.ui.browser.BrowserSessionManager
 import ai.picodev.i18n.L
+import ai.picodev.ui.components.mergedIntoRow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import ai.picodev.ui.components.HideFromTalkBackWhile
+import ai.picodev.ui.components.a11yMinTouchTarget
+import ai.picodev.ui.components.rememberTalkBackOn
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IdeScreen(
     viewModel: ChatViewModel? = null,
     isVisible: Boolean = true,
-    onNavigateToChat: () -> Unit,
     onExecuteRunCommand: (command: String) -> Unit = {},
     onNavigateToTerminal: () -> Unit = {},
     onNavigateToBrowser: () -> Unit = {},
@@ -97,7 +119,6 @@ fun IdeScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    val conversations by (viewModel?.conversations ?: MutableStateFlow(emptyList())).collectAsState()
     val allProjects by IdeDaemonManager.projects.collectAsState()
     val activeProject by IdeDaemonManager.activeProject.collectAsState()
     val openTabs by IdeDaemonManager.openTabs.collectAsState()
@@ -105,6 +126,8 @@ fun IdeScreen(
 
     val fileTree = remember { IdeFileTreeState() }
     var openingPath by remember { mutableStateOf<String?>(null) }
+    var sidebarTab by rememberSaveable { mutableStateOf(SidebarTab.EXPLORER) }
+    var searchJump by remember { mutableStateOf<ProjectSearchHit?>(null) }
     val openJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     var isWordWrap by remember { mutableStateOf(false) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
@@ -119,11 +142,14 @@ fun IdeScreen(
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
+    var showGoToLine by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var isCaseSensitive by remember { mutableStateOf(false) }
     var searchMatchCount by remember { mutableIntStateOf(0) }
     var currentMatchIndex by remember { mutableIntStateOf(-1) }
     val tabListState = rememberLazyListState()
+    // bigger buttons and tab bar while TalkBack is on
+    val talkBackOn = rememberTalkBackOn()
 
     var showRunMenu by remember { mutableStateOf(false) }
     var showAddProfileDialog by remember { mutableStateOf(false) }
@@ -240,7 +266,7 @@ fun IdeScreen(
         // the path bar's "~": read once per bridge, again when it reconnects
         coroutineScope.launch { BridgeHome.load(force) }
         coroutineScope.launch {
-            val projs = IdeDaemonManager.loadProjects(conversations)
+            val projs = IdeDaemonManager.loadProjects()
             val current = IdeDaemonManager.activeProject.value
             if (current != null) {
                 fileTree.refreshVisible(force)
@@ -308,10 +334,21 @@ fun IdeScreen(
     val isImageFile = activeExt in IdeFileLauncher.VIEWER_IMAGE_EXTS
     val isSvgFile = activeExt == "svg"
     var showSvgSource by remember(activeTabPath) { mutableStateOf(false) }
-    // an HTML tab opens as source; the top bar's eye button shows it as a web page with its folder's assets
+    // a Markdown tab opens as source; the top bar's eye button switches it to the rendered preview and back
+    val isMarkdownFile = activeTab != null && FileKinds.of(activeTab.name) == ai.picodev.data.files.FileKind.MARKDOWN
+    var showMarkdownPreview by remember(activeTabPath) { mutableStateOf(false) }
+    val isMarkdownPreview = isMarkdownFile && showMarkdownPreview
+    // an HTML tab opens as source too; the same eye button shows it as a web page
     val isHtmlFile = activeTab != null && !activeTab.isDiff && activeExt in HTML_PREVIEW_EXTS
     var showHtmlPreview by remember(activeTabPath) { mutableStateOf(false) }
     val isHtmlPreview = isHtmlFile && showHtmlPreview
+    LaunchedEffect(searchJump, activeTabPath) {
+        if (searchJump != null && searchJump?.path == activeTabPath) {
+            if (isSvgFile) showSvgSource = true
+            showMarkdownPreview = false
+            showHtmlPreview = false
+        }
+    }
     var binaryWarningDialog by remember { mutableStateOf<BinaryWarningTab?>(null) }
     var tooLargeDialog by remember { mutableStateOf<TooLargeFile?>(null) }
 
@@ -320,18 +357,28 @@ fun IdeScreen(
     // The tree's shown folders are checked every 3 s only while the sidebar is open (an unchanged folder costs the
     // bridge one stat), and right away when it opens.
     val sidebarOpen = drawerState.targetValue == DrawerValue.Open
-    LaunchedEffect(isVisible, sidebarOpen) {
-        if (isVisible && sidebarOpen) {
+    LaunchedEffect(isVisible) {
+        if (!isVisible) drawerState.snapTo(DrawerValue.Closed)
+    }
+    androidx.activity.compose.BackHandler(enabled = isVisible && (sidebarOpen || drawerState.isOpen)) {
+        coroutineScope.launch { drawerState.close() }
+    }
+    LaunchedEffect(isVisible, sidebarOpen, sidebarTab) {
+        if (isVisible && sidebarOpen && sidebarTab != SidebarTab.SEARCH) {
             while (true) {
                 fileTree.refreshVisible()
                 delay(3000)
             }
         }
     }
+    // TalkBack: the code editor (a native View) is out of reach while the sidebar or the full-height run panel covers
+    // it, or the IDE screen is hidden
+    HideFromTalkBackWhile(currentEditorView, !isVisible || sidebarOpen || (runnerSession != null && isRunnerMaximized))
 
     /** Opens a file through the same size and type checks as everywhere else; a new tap cancels the last open. */
-    fun openInIde(path: String, name: String, size: Long, force: Boolean = false) {
+    fun openInIde(path: String, name: String, size: Long, force: Boolean = false, hit: ProjectSearchHit? = null) {
         openJob[0]?.cancel()
+        searchJump = null
         openingPath = null
         openJob[0] = coroutineScope.launch {
             // most files open in a few ms: the row's spinner only shows for a slow one
@@ -340,12 +387,24 @@ fun IdeScreen(
                 openingPath = path
             }
             try {
-                when (val r = IdeFileLauncher.open(path, name, size, force)) {
-                    is IdeFileLauncher.Outcome.Opened -> drawerState.close()
-                    is IdeFileLauncher.Outcome.NeedsConfirm -> binaryWarningDialog = BinaryWarningTab(path, name, size, r.mimeType)
+                val outcome = IdeFileLauncher.open(
+                    path, name, size, force,
+                    textual = if (hit != null) true else null,
+                    refreshOpenTab = hit != null
+                )
+                when (outcome) {
+                    is IdeFileLauncher.Outcome.Opened -> {
+                        if (hit != null) {
+                            showFindBar = false
+                            if (path == activeTabPath) currentEditorView?.stopSearch()
+                        }
+                        drawerState.close()
+                        if (hit != null) searchJump = hit.copy(path = path)
+                    }
+                    is IdeFileLauncher.Outcome.NeedsConfirm -> binaryWarningDialog = BinaryWarningTab(path, name, size, outcome.mimeType)
                     is IdeFileLauncher.Outcome.Failed ->
-                        if (r.tooLarge) tooLargeDialog = TooLargeFile(path, name, r.message)
-                        else Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                        if (outcome.tooLarge) tooLargeDialog = TooLargeFile(path, name, outcome.message)
+                        else Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
                 }
             } finally {
                 spinner.cancel()
@@ -355,9 +414,12 @@ fun IdeScreen(
         }
     }
 
+    ToolMenuLayer(modifier, visible = isVisible, allowCapture = false) { layerModifier ->
     ModalNavigationDrawer(
+        modifier = layerModifier,
         drawerState = drawerState,
-        gesturesEnabled = isVisible && (drawerState.isOpen || runnerSession == null),
+        // no swipe-to-open over the run panel or the HTML preview (the page gets its own swipes); the menu button still opens it
+        gesturesEnabled = isVisible && (drawerState.isOpen || (runnerSession == null && !isHtmlPreview)),
         drawerContent = {
             ModalDrawerSheet(
                 // the sidebar's own color, so the sheet's strip right of it and behind the status bar match it
@@ -369,6 +431,14 @@ fun IdeScreen(
                     activeProject = activeProject,
                     fileTree = fileTree,
                     activeFilePath = activeTabPath,
+                    selectedTab = sidebarTab,
+                    onSelectTab = { sidebarTab = it },
+                    searchEnabled = isVisible && sidebarOpen,
+                    onOpenSearchHit = { hit ->
+                        val fileKey = HostFileUri.folderKey(hit.path)
+                        val existing = IdeDaemonManager.openTabs.value.firstOrNull { HostFileUri.folderKey(it.path) == fileKey }
+                        openInIde(existing?.path ?: hit.path, hit.file.substringAfterLast('/'), -1, hit = hit)
+                    },
                     openingPath = openingPath,
                     onSelectProject = { proj ->
                         IdeDaemonManager.setActiveProject(proj)
@@ -460,8 +530,9 @@ fun IdeScreen(
                             }
                         }) {
                             Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = L.ide.screen.toggleSidebar
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
+                                contentDescription = L.ide.screen.toggleSidebar,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     },
@@ -476,11 +547,28 @@ fun IdeScreen(
                         )
                     },
                     actions = {
-                        val isTextFile = activeTab != null && (!isImageFile || (isSvgFile && showSvgSource)) && !isHtmlPreview
+                        val isTextFile = activeTab != null && (!isImageFile || (isSvgFile && showSvgSource)) && !isMarkdownPreview && !isHtmlPreview
                         val isTextEditable = isTextFile && !activeTab.isReadOnly
-                        // the preview keeps the editor's buttons in place (greyed out), so the eye button doesn't move
-                        val showEditorButtons = isTextFile || isHtmlPreview
-                        var showMoreOptionsMenu by remember { mutableStateOf(false) }
+                        // a Markdown / HTML preview keeps the editor's buttons in place (greyed out), so the eye button doesn't move
+                        val showEditorButtons = isTextFile || isMarkdownPreview || isHtmlPreview
+
+                        // Markdown Source / Rendered Preview Toggle
+                        if (isMarkdownFile) {
+                            IconButton(
+                                onClick = {
+                                    if (!showMarkdownPreview) showFindBar = false
+                                    showMarkdownPreview = !showMarkdownPreview
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showMarkdownPreview) Icons.Default.Code else Icons.Default.Visibility,
+                                    contentDescription = if (showMarkdownPreview) L.ide.screen.editMarkdownSource else L.ide.screen.previewMarkdown,
+                                    tint = if (showMarkdownPreview) ClaudeTerracotta else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
 
                         // HTML Source / Rendered Page Toggle
                         if (isHtmlFile) {
@@ -500,84 +588,41 @@ fun IdeScreen(
                             }
                         }
 
-                        // Three-Dot More Options Menu (Word Wrap, Find in file, SVG toggle)
                         if (showEditorButtons) {
-                            Box {
-                                IconButton(
-                                    onClick = { showMoreOptionsMenu = true },
-                                    enabled = isTextFile,
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = L.ide.screen.moreEditorOptions,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                            ToolMore(
+                                label = L.ide.screen.moreEditorOptions,
+                                compactSize = 36.dp,
+                                iconSize = 20.dp,
+                                enabled = isTextFile
+                            ) { dismiss ->
+                                ChatMenuRow(L.ide.screen.wordWrap, Icons.AutoMirrored.Filled.WrapText, active = isWordWrap) {
+                                    isWordWrap = !isWordWrap
+                                    dismiss()
                                 }
-
-                                DropdownMenu(
-                                    expanded = showMoreOptionsMenu,
-                                    onDismissRequest = { showMoreOptionsMenu = false }
-                                ) {
-                                    // Word Wrap with Checkbox
-                                    DropdownMenuItem(
-                                        text = { Text(L.ide.screen.wordWrap, fontSize = 13.sp) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.WrapText,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        trailingIcon = {
-                                            Checkbox(
-                                                checked = isWordWrap,
-                                                onCheckedChange = { isWordWrap = it },
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            isWordWrap = !isWordWrap
-                                        }
-                                    )
-
-                                    // Find / Search in File
-                                    DropdownMenuItem(
-                                        text = { Text(L.ide.screen.findInFile, fontSize = 13.sp) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.Search,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            showMoreOptionsMenu = false
-                                            showFindBar = true
-                                        }
-                                    )
-
-                                    // SVG Source / Graphic Preview Toggle
-                                    if (isSvgFile) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = if (showSvgSource) L.ide.screen.previewSvgGraphic else L.ide.screen.editSvgXmlSource,
-                                                    fontSize = 13.sp
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (showSvgSource) Icons.Default.Image else Icons.Default.Code,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                showMoreOptionsMenu = false
-                                                showSvgSource = !showSvgSource
-                                            }
-                                        )
+                                ChatMenuRow(L.ide.screen.findInFile, Icons.Outlined.Search) {
+                                    dismiss()
+                                    showFindBar = true
+                                }
+                                if (activeProject != null) {
+                                    ChatMenuRow(L.ide.projectSearch.field, Icons.Outlined.Search) {
+                                        dismiss()
+                                        sidebarTab = SidebarTab.SEARCH
+                                        coroutineScope.launch { drawerState.open() }
+                                    }
+                                }
+                                if (currentEditorView != null && !isMarkdownPreview) {
+                                    ChatMenuRow(L.ide.screen.goToLine, Icons.Outlined.FormatListNumbered) {
+                                        dismiss()
+                                        showGoToLine = true
+                                    }
+                                }
+                                if (isSvgFile) {
+                                    ChatMenuRow(
+                                        if (showSvgSource) L.ide.screen.previewSvgGraphic else L.ide.screen.editSvgXmlSource,
+                                        if (showSvgSource) Icons.Outlined.Image else Icons.Outlined.Code
+                                    ) {
+                                        dismiss()
+                                        showSvgSource = !showSvgSource
                                     }
                                 }
                             }
@@ -696,7 +741,7 @@ fun IdeScreen(
                                             }
                                         }
                                     },
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.a11yMinTouchTarget(talkBackOn).size(34.dp)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -726,6 +771,9 @@ fun IdeScreen(
                                         showRunMenu = true
                                     },
                                     modifier = Modifier
+                                        .a11yMinTouchTarget(talkBackOn)
+                                        // TalkBack: "Run configurations, drop-down list" (it opens a menu)
+                                        .semantics { role = Role.DropdownList }
                                         .size(22.dp)
                                         .padding(end = 4.dp)
                                 ) {
@@ -738,7 +786,7 @@ fun IdeScreen(
                                 }
                             }
 
-                            DropdownMenu(
+                            AppDropdownMenu(
                                 expanded = showRunMenu,
                                 onDismissRequest = { showRunMenu = false },
                                 modifier = Modifier.widthIn(min = 250.dp)
@@ -961,19 +1009,6 @@ fun IdeScreen(
                                 )
                             }
                         }
-
-                        // AI Chat Drawer Toggle Button
-                        IconButton(
-                            onClick = onNavigateToChat,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = L.ide.screen.aiChat,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
@@ -1013,14 +1048,14 @@ fun IdeScreen(
                         state = tabListState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(38.dp)
+                            .height(if (talkBackOn) 48.dp else 38.dp) // 48dp tabs while TalkBack is on
                             .background(ai.picodev.theme.AppColors.editorPanel)
                     ) {
                         items(openTabs) { tab ->
                             val isSelected = tab.path == activeTabPath
                             Row(
                                 modifier = Modifier
-                                    .height(38.dp)
+                                    .height(if (talkBackOn) 48.dp else 38.dp)
                                     .background(if (isSelected) ai.picodev.theme.AppColors.editorBg else ai.picodev.theme.AppColors.editorLine)
                                     .clickable { IdeDaemonManager.setActiveTabPath(tab.path) }
                                     .padding(horizontal = 12.dp),
@@ -1037,7 +1072,7 @@ fun IdeScreen(
                                 } else if (tab.isReadOnly) {
                                     Icon(
                                         imageVector = Icons.Default.Lock,
-                                        contentDescription = "Read-Only",
+                                        contentDescription = L.ide.screen.readOnly,
                                         tint = ai.picodev.theme.AppColors.warning.copy(alpha = 0.85f),
                                         modifier = Modifier.size(12.dp)
                                     )
@@ -1050,12 +1085,11 @@ fun IdeScreen(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = L.common.closeTab,
-                                    tint = Color.Gray,
+                                // the tap area: the icon's own 14dp, 48dp while TalkBack is on (the icon stays 14dp)
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(14.dp)
+                                        .a11yMinTouchTarget(talkBackOn)
                                         .clickable {
                                             if (tab.isModified) {
                                                 tabToClose = tab
@@ -1063,7 +1097,14 @@ fun IdeScreen(
                                                 IdeDaemonManager.closeTab(tab.path)
                                             }
                                         }
-                                )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = L.common.closeTab,
+                                        tint = Color.Gray,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.width(1.dp))
                         }
@@ -1071,7 +1112,7 @@ fun IdeScreen(
                 }
 
                 // Interactive Find in File Bar
-                if (showFindBar && activeTab != null && !isImageFile && !(isSvgFile && !showSvgSource) && !isHtmlPreview) {
+                if (showFindBar && activeTab != null && !isImageFile && !(isSvgFile && !showSvgSource) && !isMarkdownPreview && !isHtmlPreview) {
                     LaunchedEffect(Unit) {
                         currentEditorView?.editor?.clearFocus()
                         currentEditorView?.clearFocus()
@@ -1164,7 +1205,7 @@ fun IdeScreen(
                                                 searchMatchCount = 0
                                                 currentMatchIndex = -1
                                             },
-                                            modifier = Modifier.size(24.dp)
+                                            modifier = Modifier.a11yMinTouchTarget(talkBackOn).size(24.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Close,
@@ -1197,7 +1238,7 @@ fun IdeScreen(
                             IconButton(
                                 onClick = { currentEditorView?.findPrevious() },
                                 enabled = searchMatchCount > 0,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.a11yMinTouchTarget(talkBackOn).size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowUp,
@@ -1211,7 +1252,7 @@ fun IdeScreen(
                             IconButton(
                                 onClick = { currentEditorView?.findNext() },
                                 enabled = searchMatchCount > 0,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.a11yMinTouchTarget(talkBackOn).size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
@@ -1228,7 +1269,7 @@ fun IdeScreen(
                                     isCaseSensitive = newCase
                                     currentEditorView?.search(findQuery, newCase)
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.a11yMinTouchTarget(talkBackOn).size(32.dp)
                             ) {
                                 Text(
                                     text = L.ide.screen.aa,
@@ -1248,7 +1289,7 @@ fun IdeScreen(
                                     currentMatchIndex = -1
                                     keyboardController?.hide()
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.a11yMinTouchTarget(talkBackOn).size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -1431,6 +1472,22 @@ fun IdeScreen(
                                 .weight(1f),
                             onToggleXmlSource = if (isSvgFile) { { showSvgSource = true } } else null
                         )
+                    } else if (isMarkdownPreview) {
+                        // the same renderer as the Markdown viewer, fed the tab's current text (unsaved edits included)
+                        val mdBlocks = remember(activeTab.content) { ai.picodev.ui.components.parseMarkdownBlocks(activeTab.content) }
+                        androidx.compose.foundation.lazy.LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .weight(1f)
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            items(mdBlocks) { block ->
+                                ai.picodev.ui.components.MarkdownBlockView(
+                                    block = block,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            }
+                        }
                     } else if (isHtmlPreview) {
                         // the tab's current text (unsaved edits included); its CSS, JS and pictures from its folder
                         HtmlFilePreview(
@@ -1447,7 +1504,9 @@ fun IdeScreen(
                             AndroidView<CodeEditorView>(
                                 factory = { ctx ->
                                     CodeEditorView(ctx).apply {
-                                        applyThemeColors(editorThemeColors)
+                                        applyAppearance(editorThemeColors)
+                                        // the pinch-zoomed size carries over to the next tab
+                                        rememberTextSize()
                                         isWordWrapEnabled = isWordWrap
                                         isReadOnly = activeTab.isReadOnly
                                         setFile(activeTab.name, activeTab.content)
@@ -1469,7 +1528,7 @@ fun IdeScreen(
                                 },
                                 update = { view ->
                                     currentEditorView = view
-                                    view.applyThemeColors(editorThemeColors)
+                                    view.applyAppearance(editorThemeColors)
                                     view.editor.isFocusable = isVisible
                                     view.editor.isFocusableInTouchMode = isVisible
                                     view.isFocusable = isVisible
@@ -1497,6 +1556,19 @@ fun IdeScreen(
                                     }
                                     if (showFindBar && findQuery.isNotEmpty()) {
                                         view.search(findQuery, isCaseSensitive)
+                                    }
+                                    searchJump?.takeIf { it.path == activeTab.path }?.let { hit ->
+                                        view.doOnLayout {
+                                            // A refreshed buffer may have queued its scroll restoration.
+                                            view.post {
+                                                if (view.isAttachedToWindow && view.editor.isFocusable &&
+                                                    searchJump === hit && IdeDaemonManager.activeTabPath.value == hit.path
+                                                ) {
+                                                    view.goToMatch(hit.line, hit.column, hit.endColumn, hit.visibleMatch)
+                                                    searchJump = null
+                                                }
+                                            }
+                                        }
                                     }
                                 },
                                 onRelease = { view ->
@@ -1533,6 +1605,57 @@ fun IdeScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Go to Line dialog: moves the editor's cursor only (no text copy, no recomposition of the editor)
+            if (showGoToLine) {
+                val editorView = currentEditorView
+                if (editorView == null) {
+                    showGoToLine = false
+                } else {
+                    val maxLine = remember(editorView) { editorView.lineCount() }
+                    var lineInput by remember { mutableStateOf("") }
+                    val lineNumber = lineInput.toIntOrNull()
+                    val canGo = lineNumber != null && lineNumber >= 1
+                    val goToLine = {
+                        if (lineNumber != null && lineNumber >= 1) {
+                            editorView.goToLine(lineNumber)
+                            showGoToLine = false
+                        }
+                    }
+                    AlertDialog(
+                        onDismissRequest = { showGoToLine = false },
+                        title = { Text(L.ide.screen.goToLine, fontWeight = FontWeight.Bold) },
+                        text = {
+                            OutlinedTextField(
+                                value = lineInput,
+                                onValueChange = { v -> lineInput = v.filter { it.isDigit() }.take(9) },
+                                label = { Text(L.ide.screen.lineNumberRange(maxLine)) },
+                                singleLine = true,
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                                    imeAction = androidx.compose.ui.text.input.ImeAction.Go
+                                ),
+                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { goToLine() }),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = { goToLine() },
+                                enabled = canGo,
+                                colors = ButtonDefaults.buttonColors(containerColor = ClaudeTerracotta)
+                            ) {
+                                Text(L.ide.screen.go)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showGoToLine = false }) {
+                                Text(L.common.cancel)
+                            }
+                        }
+                    )
                 }
             }
 
@@ -1891,8 +2014,10 @@ fun IdeScreen(
                         LocalTerminalContent(
                             customSession = session,
                             showFloatingPill = false,
-                            backgroundColor = ai.picodev.theme.AppColors.terminalBg,
+                            backgroundColor = ai.picodev.theme.ThemeTerminal.bg,
                             isMaximized = isRunnerMaximized,
+                            // TalkBack: out of reach while the sidebar is drawn over it
+                            coveredForA11y = sidebarOpen,
                             onToggleMaximize = {
                                 if (isRunnerMaximized) {
                                     isRunnerMaximized = false
@@ -1929,6 +2054,7 @@ fun IdeScreen(
         }
     }
 }
+    }
 }
 
 @Composable
@@ -2027,8 +2153,9 @@ private fun AddRunProfileDialog(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.clickable { isDefault = !isDefault }
+                        .semantics { role = Role.Checkbox; toggleableState = ToggleableState(isDefault) }
                 ) {
-                    Checkbox(checked = isDefault, onCheckedChange = { isDefault = it })
+                    Checkbox(checked = isDefault, onCheckedChange = { isDefault = it }, modifier = Modifier.mergedIntoRow())
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(L.ide.screen.setAsDefaultRunProfile, fontSize = 12.5.sp)
                 }

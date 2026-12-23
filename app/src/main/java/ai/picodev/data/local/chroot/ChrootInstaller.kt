@@ -116,7 +116,7 @@ object ChrootInstaller {
     /** The rootfs folder this installer created (so a retry may clear its own partial extraction). */
     private var createdPath: String? = null
     private var downloaded: Pair<String, File>? = null
-    /** The archive was an Pico Dev backup (its manifest came with it): its user, settings and packages are kept. */
+    /** The archive was a Pico Dev backup (its manifest came with it): its user, settings and packages are kept. */
     private var restoredBackup: ChrootFound? = null
 
     private fun log(line: String) {
@@ -135,15 +135,15 @@ object ChrootInstaller {
     private class InstallError(message: String) : Exception(message)
 
     fun prebuiltAsset(): String = "ubuntu-24.04-picodev-${if (ChrootManager.defaultArch() == "x86_64") "amd64" else "arm64"}.tar.xz"
+
     fun prebuiltUrl(): String = "https://github.com/$PREBUILT_REPO/releases/download/$PREBUILT_TAG/${prebuiltAsset()}"
 
     /** Whether Pico Dev's prebuilt image and its checksum are both published for this CPU (null: no answer). */
-    suspend fun prebuiltAvailable(): Boolean? = prebuiltPublished()
-
-    private suspend fun prebuiltPublished(): Boolean? = withContext(Dispatchers.IO) {
+    suspend fun prebuiltAvailable(): Boolean? = withContext(Dispatchers.IO) {
         try {
             val archiveOk = http.newCall(Request.Builder().url(prebuiltUrl()).head().build()).execute().use { it.isSuccessful }
-            archiveOk && httpText("${prebuiltUrl()}.sha256") != null
+            val shaOk = http.newCall(Request.Builder().url("${prebuiltUrl()}.sha256").head().build()).execute().use { it.isSuccessful }
+            archiveOk && shaOk
         } catch (_: Exception) {
             null
         }
@@ -207,7 +207,7 @@ object ChrootInstaller {
             // the archive is only kept for a retry
             downloaded?.second?.delete(); downloaded = null
             _state.value = _state.value.copy(running = false, step = null, progress = 1f, detail = L.local.chrootInstaller.ready, result = install)
-            log("✅ Ubuntu chroot ready at ${install.path} (user ${install.user}, uid ${install.uid})")
+            log(L.settings.connections.rootReady(install.path, install.user, install.uid))
             if (sha != null) Log.d(TAG, "installed from an archive with sha256 $sha")
         } catch (e: kotlinx.coroutines.CancellationException) {
             log("Cancelled.")
@@ -223,10 +223,10 @@ object ChrootInstaller {
 
     private suspend fun check(context: Context, req: ChrootInstallRequest) {
         set(ChrootInstallStep.CHECK, L.local.chrootInstaller.askingForRootAccess)
-        log("Checking root access (accept the root manager's prompt)…")
+        log(L.settings.connections.rootCheck)
         val probe = ChrootManager.probe(context)
-        if (!probe.rootOk) throw InstallError(probe.error ?: "No root access.")
-        log("Root: ${probe.rootManager ?: "granted"} · busybox: ${probe.busybox ?: "none (toybox)"} · SELinux: ${probe.selinux} · kernel ${probe.kernel}")
+        if (!probe.rootOk) throw InstallError(probe.error ?: L.settings.connections.noRoot)
+        log(L.settings.connections.rootInfo(probe.rootManager ?: L.settings.connections.granted, probe.busybox ?: L.settings.connections.noBusybox, probe.selinux, probe.kernel))
         if (req.config.nsMode == ChrootNsMode.PRIVATE && !probe.canPrivateNs) {
             throw InstallError(L.local.chrootInstaller.thisPhoneHasNoUnshareNsenter)
         }
@@ -237,7 +237,7 @@ object ChrootInstaller {
         }
         val free = try { StatFs("/data").availableBytes } catch (_: Exception) { -1L }
         if (free in 0 until MIN_FREE_BYTES) throw InstallError(L.local.chrootInstaller.onlyValueMbFreeOnData(free / (1 shl 20)))
-        log("Free on /data: ${if (free >= 0) "${free / (1 shl 20)} MB" else "unknown"}")
+        log(L.settings.connections.freeSpace(if (free >= 0) L.settings.connections.sizeMb(free / (1 shl 20)) else L.settings.connections.unknown))
     }
 
     /** Downloads the source (unless the same verified archive is still there): the file and its expected sha256. */
@@ -246,7 +246,7 @@ object ChrootInstaller {
         val (url, sha) = when (source) {
             is ChrootSource.Official -> resolveOfficial(source.release)
             is ChrootSource.Prebuilt -> {
-                if (prebuiltPublished() != true) {
+                if (prebuiltAvailable() != true) {
                     log("Pico Dev prebuilt Ubuntu is not published; falling back to the official Ubuntu 24.04 base.")
                     resolveOfficial(UbuntuRelease.NOBLE)
                 } else {
@@ -255,12 +255,19 @@ object ChrootInstaller {
                     prebuiltUrl() to shaText.trim().split(Regex("\\s+")).firstOrNull()
                 }
             }
-            is ChrootSource.Url -> source.url to source.sha256?.trim()?.lowercase()?.takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+            is ChrootSource.Url -> {
+                val pinned = source.sha256?.trim()?.lowercase()?.takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+                // the rootfs runs as root: a plain http:// download is only taken with a hash the user got elsewhere
+                if (!source.url.startsWith("https://", ignoreCase = true) && pinned == null) {
+                    throw InstallError(L.local.chrootInstaller.aPlainHttpLinkNeedsIts)
+                }
+                source.url to pinned
+            }
             is ChrootSource.LocalFile -> error("no download for a local file")
         }
         log("Source: $url")
-        sha?.let { log("Expected sha256: $it") }
-        downloaded?.let { (u, f) -> if (u == url && f.exists()) { log("Using the archive downloaded before."); return f to sha } }
+        sha?.let { log(L.settings.connections.expectedHash(it)) }
+        downloaded?.let { (u, f) -> if (u == url && f.exists()) { log(L.settings.connections.reuseArchive); return f to sha } }
         val ext = when {
             url.endsWith(".tar.xz") || url.endsWith(".txz") -> "tar.xz"
             url.endsWith(".tar.gz") || url.endsWith(".tgz") -> "tar.gz"
@@ -305,7 +312,7 @@ object ChrootInstaller {
             if (total > 0 && read != total) throw InstallError(L.local.chrootInstaller.downloadIncompleteReadOfTotalBytes(read, total))
         }
         if (!part.renameTo(file)) throw InstallError(L.local.chrootInstaller.couldNotSaveTheDownload)
-        log("Downloaded ${file.length() / (1 shl 20)} MB")
+        log(L.settings.connections.downloaded(L.settings.connections.sizeMb(file.length() / (1 shl 20))))
         downloaded = url to file
         return file to sha
     }
@@ -318,7 +325,7 @@ object ChrootInstaller {
         val best = sums.lines().mapNotNull { pattern.find(it.trim()) }
             .maxByOrNull { m -> m.groupValues[3].split('.').map { it.toIntOrNull() ?: 0 }.let { it.getOrElse(2) { 0 } } }
             ?: throw InstallError(L.local.chrootInstaller.noUbuntuVersionBaseImageFor(release.version, arch))
-        log("Newest point release: ${best.groupValues[2]}")
+        log(L.settings.connections.newest(best.groupValues[2]))
         return (dir + best.groupValues[2]) to best.groupValues[1]
     }
 
@@ -333,7 +340,7 @@ object ChrootInstaller {
     private suspend fun verify(file: File, expected: String?) {
         if (expected == null) {
             set(ChrootInstallStep.VERIFY, L.local.chrootInstaller.noChecksumGivenSkipped)
-            log("No checksum to verify against.")
+            log(L.settings.connections.noHash)
             return
         }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -357,7 +364,7 @@ object ChrootInstaller {
             file.delete(); downloaded = null
             throw InstallError(L.local.chrootInstaller.checksumMismatchTheDownloadIsDamaged(actual))
         }
-        log("✅ sha256 matches")
+        log(L.settings.connections.matches)
     }
 
     private suspend fun extract(context: Context, req: ChrootInstallRequest, archive: File?) {
@@ -365,7 +372,7 @@ object ChrootInstaller {
         var prep = ChrootManager.runCtl(context, listOf("prepare", "--root", req.path))
         if (!prep.ok && createdPath == req.path) {
             // our own partial extraction from the failed attempt
-            log("Removing the partial extraction from the last attempt…")
+            log(L.settings.connections.cleanup)
             val del = ChrootManager.runCtl(context, listOf("delete", "--root", req.path), timeoutMs = 30 * 60_000L)
             if (!del.ok) throw InstallError(L.local.chrootInstaller.couldNotClearPathMessage(req.path, del.message()))
             prep = ChrootManager.runCtl(context, listOf("prepare", "--root", req.path))
@@ -381,7 +388,7 @@ object ChrootInstaller {
         val (raw, total) = openSource(context, req.source, archive)
         val counting = CountingInputStream(raw)
         val tarStream = decompress(BufferedInputStream(counting, 256 * 1024))
-        log("Extracting into ${req.path} (as root, owners and permissions kept)…")
+        log(L.settings.connections.extract(req.path))
         var last = 0L
         val r = ChrootManager.runCtl(context, listOf("extract", "--root", req.path), stdin = { out ->
             tarStream.use { input ->
@@ -406,8 +413,7 @@ object ChrootInstaller {
         val f = ChrootManager.scan(context, req.path).firstOrNull { it.path == req.path }
         restoredBackup = f?.takeIf { it.hasManifest && it.manifest["INSTALLING"] == null && !it.manifest["USER"].isNullOrBlank() }
         restoredBackup?.let {
-            log("This is an Pico Dev backup of ${it.manifest["NAME"] ?: "an Ubuntu chroot"} (user ${it.manifest["USER"]}): " +
-                "its user, home, settings and packages are kept; the user moves to this app's uid.")
+            log(L.settings.connections.exported(it.manifest["NAME"] ?: L.settings.connections.archiveName, it.manifest["USER"]))
         }
     }
 
@@ -459,7 +465,7 @@ object ChrootInstaller {
     private suspend fun configure(context: Context, req: ChrootInstallRequest) {
         val backup = restoredBackup
         if (backup?.hasConf == true) {
-            log("Keeping the backup's settings (mounts, DNS, shared folders): change them on its page.")
+            log(L.settings.connections.restoredSettings)
         } else {
             set(ChrootInstallStep.CONFIGURE, L.local.chrootInstaller.writingTheChrootsSettings)
             ChrootManager.writeMeta(context, req.path, "chroot.conf", req.config.toConf())
@@ -480,7 +486,7 @@ object ChrootInstaller {
     private suspend fun packages(context: Context, req: ChrootInstallRequest) {
         if (restoredBackup != null) {
             set(ChrootInstallStep.PACKAGES, L.local.chrootInstaller.keptFromTheBackup)
-            log("Packages: the backup's are kept (none installed now).")
+            log(L.settings.connections.restoredPackages)
             return
         }
         val bundles = req.bundles + ChrootPackageBundle.ESSENTIALS

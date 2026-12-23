@@ -1,7 +1,6 @@
 package ai.picodev.ui.miniapps
 
 import android.annotation.SuppressLint
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -123,7 +122,7 @@ class MiniAppPage(private val host: MiniAppHost, app: MiniApp, override val path
             mediaPlaybackRequiresUserGesture = false
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
-            userAgentString = "$userAgentString Pico DevMiniApp/${MiniApps.SDK_VERSION}"
+            userAgentString = "$userAgentString PicoDevMiniApp/${MiniApps.SDK_VERSION}"
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) WebSettingsCompat.setSafeBrowsingEnabled(settings, false)
         overScrollMode = View.OVER_SCROLL_NEVER
@@ -521,7 +520,11 @@ class MiniAppPage(private val host: MiniAppHost, app: MiniApp, override val path
             if (!touch.recent() && MiniAppPermissions.state(ctx, app, "clipboard") != MiniAppPermissions.State.GRANTED) {
                 throw MiniAppError("NotAllowedError", "device.copy needs a tap by the user right before it (or the clipboard permission)")
             }
-            clipboard().setPrimaryClip(ClipData.newPlainText(app.name, p.optString("text"))); null
+            // too big for the clipboard: the user sees the error and the page's promise is rejected
+            if (!ai.picodev.data.clipboard.SafeClipboard.copy(ctx, app.name, p.optString("text"))) {
+                throw MiniAppError("DataError", "device.copy: the text could not be copied (at most ${ai.picodev.data.clipboard.SafeClipboard.MAX_CHARS} characters)")
+            }
+            null
         }
         "device.paste" -> {
             require("clipboard")
@@ -567,7 +570,7 @@ class MiniAppPage(private val host: MiniAppHost, app: MiniApp, override val path
         else -> throw MiniAppError("NotSupportedError", "Unknown method $m")
     }
 
-    /** ops: [{a: "l" (localStorage) | "s" (picodev.storage) | "ss" (sessionStorage), op: set|del|clear, k, v}] */
+    /** ops: [{a: "l" (localStorage) | "s" (PicoDev.storage) | "ss" (sessionStorage), op: set|del|clear, k, v}] */
     private fun kv(p: JSONObject) {
         val ops = p.optJSONArray("ops") ?: return
         val shared = JSONArray()
@@ -592,7 +595,7 @@ class MiniAppPage(private val host: MiniAppHost, app: MiniApp, override val path
     }
 
     /**
-     * picodev.intent.send: the user picks which app gets it (mini apps that declared they accept it, or Android's
+     * PicoDev.intent.send: the user picks which app gets it (mini apps that declared they accept it, or Android's
      * own share sheet). A file goes along as a one-day read grant for that file only.
      */
     private suspend fun sendIntent(p: JSONObject): Any? {
@@ -632,7 +635,7 @@ class MiniAppPage(private val host: MiniAppHost, app: MiniApp, override val path
         return JSONObject().put("to", target.id)
     }
 
-    /** Items for the native viewer: paths are permission-checked like picodev.fs, URLs like the network layer. */
+    /** Items for the native viewer: paths are permission-checked like PicoDev.fs, URLs like the network layer. */
     private fun mediaItems(a: JSONArray): List<MediaItem> = (0 until minOf(a.length(), 5000)).mapNotNull { i ->
         val o = a.opt(i)
         val src = (if (o is JSONObject) o.optString("src") else o?.toString()).orEmpty().trim()
@@ -663,7 +666,7 @@ class MiniAppPage(private val host: MiniAppHost, app: MiniApp, override val path
         }
     }
 
-    /** picodev.fs.pickFolder: the user chooses a folder in Pico Dev's file explorer; the app gets the manifest's "pick" access to it. */
+    /** PicoDev.fs.pickFolder: the user chooses a folder in Pico Dev's file explorer; the app gets the manifest's "pick" access to it. */
     private suspend fun pickFolder(): Any? {
         val access = app.storagePick ?: throw MiniAppError("NotAllowedError", "The manifest doesn't allow picking folders (permissions.storage.pick)")
         val folder = host.pickFolder(L.miniapps.miniApp.chooseAFolderForName(app.name)) ?: return JSONObject.NULL
@@ -749,7 +752,7 @@ class MiniAppPage(private val host: MiniAppHost, app: MiniApp, override val path
     }
 
     /**
-     * picodev.mcp: only what the manifest declared and the user allowed (the whole server, its read-only tools, or
+     * PicoDev.mcp: only what the manifest declared and the user allowed (the whole server, its read-only tools, or
      * single tools), and, where asked for, the user's OK before each call.
      */
     private suspend fun mcp(m: String, p: JSONObject): Any? {

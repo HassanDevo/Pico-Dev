@@ -170,13 +170,21 @@ object RemoteServerManager {
         _ssh.value = SshState(false, L.remote.serverManager.notConnected)
     }
 
-    internal fun friendly(e: Throwable): String {
+    /** A readable SSH error. [pc]: Connect to PC (a changed host key means pairing again, not Settings > Server). */
+    internal fun friendly(e: Throwable, pc: Boolean = AuthPreferences.pcOverride != null): String {
         val m = e.message.orEmpty()
         return when {
             m.contains("Auth fail", true) || m.contains("Auth cancel", true) ->
                 L.remote.serverManager.sshLoginFailedCheckTheUser
-            m.contains("HostKey has been changed", true) || m.contains("reject HostKey", true) ->
-                L.remote.serverManager.theServersSshHostKeyChanged
+            m.contains("HostKey has been changed", true) || m.contains("reject HostKey", true) -> {
+                val fp = SshSessionFactory.lastChangedFingerprint
+                when {
+                    pc && fp != null -> L.remote.serverManager.thePcsSshHostKeyChanged(fp)
+                    pc -> L.remote.serverManager.thePcsSshHostKeyChanged2
+                    fp != null -> L.remote.serverManager.theServersSshHostKeyChanged2(fp)
+                    else -> L.remote.serverManager.theServersSshHostKeyChanged
+                }
+            }
             m.contains("timeout", true) || m.contains("timed out", true) ->
                 L.remote.serverManager.sshConnectionTimedOutCheckThe
             m.contains("refused", true) -> L.remote.serverManager.sshConnectionRefusedIsSshdRunning
@@ -468,7 +476,7 @@ object RemoteServerManager {
         val agyEnabled = ai.picodev.domain.model.AgentKind.AGY in enabledAgents
         val core = buildString {
             // no --token: other users on the server would see it with `ps`. The bridge reads it from the 0600 file
-            // startInternal writes first (${'$'}HOME/.picodev_bridge/csrf_token.txt)
+            // startInternal writes first (~/.picodev_bridge/csrf_token.txt)
             append(q(bin)).append(" -f")
             append(" -p ").append(p.bridgePort)
             append(" --hub-port ").append(p.hubPort)
@@ -593,9 +601,7 @@ object RemoteServerManager {
                     if (runCatching { serverLoopbackHealthy(s, p.bridgePort) }.getOrDefault(false)) {
                         _detail.value = ""
                         LocalServerManager.publishRemoteStatus(LocalServerStatus.Error(
-                            "The bridge is running on the server (port ${p.bridgePort}) but the app cannot reach " +
-                                "${AuthPreferences.currentBridgeHttpUrl}. ${unreachableHint()} " +
-                                "(Restart relaunches the bridge)."
+                            L.remote.serverManager.theBridgeIsRunningOnThe(p.bridgePort, AuthPreferences.currentBridgeHttpUrl, unreachableHint())
                         ))
                         refreshLogInternal(context, s)
                         return@withContext
@@ -842,6 +848,7 @@ object RemoteServerManager {
             ch.disconnect()
         }
     }
+
     /** The bridge reads its token from here when started without --token (`security.ResolveToken`). */
     private fun tokenDir(home: String) = "$home/.picodev_bridge"
     private const val TOKEN_FILE = "csrf_token.txt"
@@ -984,9 +991,9 @@ object RemoteServerManager {
     }
 
     /** One-shot checks for the Settings "Test" buttons (works before the server is started). */
-    suspend fun testSsh(host: String, port: Int, user: String, pass: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun testSsh(host: String, port: Int, user: String, pass: String, key: String? = null, phrase: String? = null): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val s = SshSessionFactory.open(host, port, user, pass, connectTimeoutMs = 10_000)
+            val s = SshSessionFactory.open(host, port, user, pass, connectTimeoutMs = 10_000, privateKey = key, keyPassphrase = phrase)
             try {
                 val (_, out) = exec(s, "uname -srm; id -un; command -v tmux >/dev/null && echo 'tmux: yes' || echo 'tmux: no'", 10_000)
                 Result.success(out)

@@ -9,11 +9,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.Collections
 import java.util.WeakHashMap
@@ -29,7 +33,8 @@ val LocalWebViewSlot = staticCompositionLocalOf<String?> { null }
  * a block scrolled away and back doesn't build, load and draw its page again. A block's view is parked (paused, off
  * screen) when it scrolls away and handed back when it returns.
  *
- * So it can't run the phone out of memory: at most [MAX_PARKED] views are parked (the least recently seen go first);
+ * So it can't run the phone out of memory: at most [maxParked] views are parked (the least recently seen go first:
+ * [MAX_PARKED] on a phone with a large heap, half that on a smaller one);
  * every parked view is let go when Android says memory is low, or before a new view is built while memory is low; a
  * view whose renderer died is dropped (and built again if it is on screen) instead of crashing the app. Everything is
  * destroyed by [close], when the chat is left.
@@ -45,6 +50,9 @@ class ChatWebViewCache(context: Context) {
     private val appContext = context.applicationContext
     private val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
 
+    /** Parked views kept for this phone: [MAX_PARKED] with a large heap of 512 MB or more, half that below it. */
+    private val maxParked = activityManager?.let { if (it.isLowRamDevice || it.largeMemoryClass < 512) MAX_PARKED / 2 else MAX_PARKED } ?: MAX_PARKED
+
     /** Access order: the first entries are the least recently seen. */
     private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
 
@@ -55,6 +63,56 @@ class ChatWebViewCache(context: Context) {
     private val generations = mutableStateMapOf<String, Int>()
     private var closed = false
 
+    /**
+     * The chat items holding the most recently shown blocks, pinned in the list ([pin]): they stay composed and their
+     * web views stay attached while scrolled away, so coming back doesn't detach and attach the view (Chromium frees
+     * the page's GPU resources on detach and draws it all again on attach: the hitch of a block coming and going).
+     * At most [maxPinned]; access order, the first is the least recently shown.
+     */
+    private val pins = LinkedHashMap<String, androidx.compose.ui.layout.PinnableContainer.PinnedHandle>(4, 0.75f, true)
+    private val maxPinned = if (activityManager?.isLowRamDevice == true) 1 else MAX_PINNED
+
+    /** Pins the chat item of [slot] in its list (see [pins]); the least recently shown pin beyond [maxPinned] goes. */
+    fun pin(slot: String, container: androidx.compose.ui.layout.PinnableContainer): androidx.compose.ui.layout.PinnableContainer.PinnedHandle? {
+        if (closed) return null
+        releasePin(slot)
+        val handle = container.pin()
+        pins[slot] = handle
+        while (pins.size > maxPinned) releasePin(pins.keys.first())
+        return handle
+    }
+
+    /**
+     * [handle]'s build of the block is gone: its pin is released, unless the cache let it go already (a newer build
+     * pinned the slot, it went over the limit, its renderer died, or the chat closed). A pin is released exactly once:
+     * Compose throws on a second release.
+     */
+    fun unpin(slot: String, handle: androidx.compose.ui.layout.PinnableContainer.PinnedHandle) {
+        if (pins[slot] === handle) releasePin(slot)
+    }
+
+    /** Lets go of the pin of [slot], if it has one (the only place a pin is released). */
+    private fun releasePin(slot: String) {
+        pins.remove(slot)?.let { runCatching { it.release() } }
+    }
+
+    // kept blocks scrolled out of sight ([setShown]), and those whose renderer died while out of sight
+    private val offScreen = HashSet<String>()
+    private val diedAway = HashSet<String>()
+
+    /**
+     * A kept block came on screen or left it. Back on screen after its renderer died while it was away: it is built
+     * again now (not while it was away, when memory was short).
+     */
+    fun setShown(slot: String, shown: Boolean) {
+        if (!shown) {
+            offScreen.add(slot)
+            return
+        }
+        offScreen.remove(slot)
+        if (diedAway.remove(slot) && !closed) generations[slot] = generation(slot) + 1
+    }
+
     private val memoryCallbacks = object : ComponentCallbacks2 {
         @Suppress("DEPRECATION")
         override fun onTrimMemory(level: Int) {
@@ -62,7 +120,7 @@ class ChatWebViewCache(context: Context) {
                 level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> dropParked(0)
                 level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> Unit
                 level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> dropParked(0)
-                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> dropParked(MAX_PARKED / 2)
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> dropParked(maxParked / 2)
             }
         }
 
@@ -102,6 +160,7 @@ class ChatWebViewCache(context: Context) {
         if (isMemoryLow()) dropParked(0)
         val view = create()
         watch(view)
+        diedAway.remove(slot)
         entries[slot] = Entry(view, owner)
         owners[view] = this
         dlog("obtain NEW slot=${slot} view=${wvId(view)} cached=${entries.size}")
@@ -126,7 +185,7 @@ class ChatWebViewCache(context: Context) {
         entry.owner = null
         runCatching { view.onPause() }
         dlog("release PARK slot=${slot} ${wvInfo(view)} parked=${entries.values.count { !it.inUse }}")
-        dropParked(if (isMemoryLow()) 0 else MAX_PARKED)
+        dropParked(if (isMemoryLow()) 0 else maxParked)
     }
 
     fun height(slot: String): Int? = heights[slot]
@@ -144,6 +203,9 @@ class ChatWebViewCache(context: Context) {
         if (closed) return
         dlog("close views=${entries.size}")
         closed = true
+        pins.keys.toList().forEach { releasePin(it) }
+        offScreen.clear()
+        diedAway.clear()
         runCatching { appContext.unregisterComponentCallbacks(memoryCallbacks) }
         entries.values.forEach { destroyView(it.view) }
         entries.clear()
@@ -170,7 +232,12 @@ class ChatWebViewCache(context: Context) {
         dlog("rendererGone slot=${slot} ${wvInfo(view)}")
         if (slot != null) {
             val entry = entries.remove(slot)
-            if (entry?.inUse == true) generations[slot] = generation(slot) + 1
+            // its item is not held in the list any more (off screen, the list lets it go)
+            releasePin(slot)
+            if (entry?.inUse == true) {
+                // on screen: built again now; out of sight: when it comes back (see setShown)
+                if (slot in offScreen) diedAway.add(slot) else generations[slot] = generation(slot) + 1
+            }
         }
         destroyView(view, rendererAlive = false)
     }
@@ -205,8 +272,11 @@ class ChatWebViewCache(context: Context) {
             }
         }
 
-        /** Parked (off screen) views kept per chat. */
+        /** Parked (off screen) views kept per chat on a phone with a large heap (see maxParked). */
         const val MAX_PARKED = 12
+
+        /** Chat items with a block kept attached while scrolled away (see pins); one on a low-RAM phone. */
+        const val MAX_PINNED = 3
 
         private val owners = WeakHashMap<WebView, ChatWebViewCache>()
         private val destroyed: MutableSet<WebView> = Collections.newSetFromMap(WeakHashMap())
@@ -253,22 +323,53 @@ fun KeptWebView(
     val item = LocalWebViewSlot.current
     if (!keep || cache == null || item == null) {
         ChatWebViewCache.dlog("KeptWebView plain part=${part} keep=${keep} cache=${cache != null} item=${item}")
-        AndroidView(factory = factory, update = update, onRelease = { ChatWebViewCache.destroyView(it) }, modifier = modifier)
+        AndroidView(factory = factory, update = update, onRelease = { ChatWebViewCache.destroyView(it) }, modifier = modifier.nativeChatContent())
         return
     }
     val slot = "$item/$part"
     key(cache, slot, cache.generation(slot)) {
         // this build of the block: a release from an older build (put aside by Compose) can't park our view
         val owner = remember { Any() }
+        // the chat item stays composed while scrolled away (see ChatWebViewCache.pins): no detach / attach of the view
+        val pinnable = LocalPinnableContainer.current
+        DisposableEffect(pinnable) {
+            val handle = pinnable?.let { cache.pin(slot, it) }
+            onDispose { handle?.let { cache.unpin(slot, it) } }
+        }
+        // off screen (scrolled out of the chat's list, which clips it): the page's animations are paused
+        val shown = remember { ShownState(cache, slot) }
         AndroidView(
-            factory = { ctx -> cache.obtain(slot, owner) { factory(ctx) } },
+            factory = { ctx -> cache.obtain(slot, owner) { factory(ctx) }.also { shown.view = it } },
             update = { wv ->
                 ChatWebViewCache.dlog("update slot=${slot} ${ChatWebViewCache.wvInfo(wv)}")
+                shown.view = wv
                 update(wv)
             },
-            onRelease = { cache.release(slot, it, owner) },
-            modifier = modifier
+            onRelease = {
+                shown.view = null
+                cache.release(slot, it, owner)
+            },
+            modifier = modifier.nativeChatContent().onGloballyPositioned { c -> shown.set(c.boundsInWindow().let { it.width > 0f && it.height > 0f }) }
         )
+    }
+}
+
+/**
+ * Whether a kept block's web view is on screen, told to the cache ([ChatWebViewCache.setShown]) from its first
+ * placement on; the view is paused while it is not. Acts only on a change, not on every frame.
+ */
+private class ShownState(private val cache: ChatWebViewCache, private val slot: String) {
+    var view: WebView? = null
+    private var onScreen: Boolean? = null
+
+    fun set(visible: Boolean) {
+        if (visible == onScreen) return
+        val known = onScreen != null
+        onScreen = visible
+        cache.setShown(slot, visible)
+        val v = view ?: return
+        // (first placed on screen: it is running already)
+        if (known || !visible) runCatching { if (visible) v.onResume() else v.onPause() }
     }
 }
 

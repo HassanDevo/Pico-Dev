@@ -27,30 +27,6 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
-import ai.picodev.i18n.L
-
-/**
- * The parts of chat rendering that can be turned on: chemistry `\ce{}` (native, always available) and the blocks
- * that need the downloaded bundle. [version] is exactly what the bundle carries (told to the model as is).
- */
-enum class RenderComponent(
-    val id: String,
-    private val titleText: () -> String,
-    private val summaryText: () -> String,
-    val library: String,
-    val version: String,
-    val fromBundle: Boolean
-) {
-    CHEM("chem", { L.render.bundle.chemicalEquations }, { L.render.bundle.ceReactionsAndFormulasInsideDrawn }, "mhchem syntax", "built in", false),
-    SMILES("smiles", { L.render.bundle.moleculeStructures }, { L.render.bundle.smilesBlocks2dStructuresFromSmiles }, "SmilesDrawer", "2.4.1", true),
-    FUNCTION_PLOT("functionplot", { L.render.bundle.functionPlots }, { L.render.bundle.functionplotBlocksGraphsDerivatives }, "function-plot", "1.26.0", true),
-    JSXGRAPH("jsxgraph", { L.render.bundle.interactiveGeometry }, { L.render.bundle.jsxgraphBlocksDraggableGeometryLoci }, "JSXGraph", "1.14.3", true),
-    MATTER("matter", { L.render.bundle.physicsSimulations }, { L.render.bundle.matterBlocks2dRigidBodySimulations }, "Matter.js", "0.20.0", true),
-    TIKZ("tikz", { L.render.bundle.tikzCircuitsFigures }, { L.render.bundle.tikzBlocksTikzCircuitikzPgfplotsChemfig }, "TikZJax", "1.0.0-beta24", true),
-    MERMAID("mermaid", { L.render.bundle.offlineMermaid }, { L.render.bundle.mermaidDiagramsUseTheBundledCopy }, "Mermaid", "10.9.8", true);
-    val title: String get() = titleText()
-    val summary: String get() = summaryText()
-}
 
 /**
  * Settings → STEM & diagrams: one zip from the app's GitHub release (like the bootstrap), extracted into the app's
@@ -63,13 +39,13 @@ object RenderBundle {
     const val BUNDLE_TAG = "render-v1"
     private const val ZIP_NAME = "Pico Dev-render-bundle-v1.zip"
     const val BUNDLE_URL = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main/Render/Pico%20Dev-render-bundle-v1.zip"
-    /** SHA-256 of [ZIP_NAME] in our resource repository: anything else is refused. */
+    /** SHA-256 of [ZIP_NAME] as built by scripts/render_bundle/build_render_bundle.sh: anything else is refused. */
     private const val BUNDLE_SHA256 = "c5e97bbeba24d2970c8c4a7ad502ac8c4292b9ef3db5eac64287913ce954f34a"
     /** Its size in bytes (progress when the server sends no length, and shown before downloading). */
     const val BUNDLE_SIZE = 9_736_582L
     /** What the TikZ bundle adds to TikZJax's own packages. */
     const val TIKZ_EXTRAS = "circuitikz 1.0, pgfplots 1.18.1, chemfig 1.4, tikz-cd 1.0, amsmath, amssymb"
-    /** Mermaid from our resource repository when the bundled copy isn't used. */
+    /** Mermaid from the internet when the bundled copy isn't used: pinned to the bundle's version, so agents are told one exact version. */
     const val MERMAID_CDN = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main/Render/mermaid.min.js"
 
     // ------------------------------------------------------------------ serving
@@ -310,12 +286,15 @@ object RenderBundle {
         }
     }
 
-    /** A WebViewClient that serves the bundle; [allowNetwork] false blocks everything else, and page navigation. */
-    fun webViewClient(allowNetwork: Boolean): WebViewClient = object : WebViewClient() {
+    /**
+     * A WebViewClient that serves the bundle; [allowNetwork] false blocks everything else. [navigate] false keeps the
+     * page where it is: no link, redirect or intent: URL leaves it (off by default without network).
+     */
+    fun webViewClient(allowNetwork: Boolean, navigate: Boolean = allowNetwork): WebViewClient = object : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
             intercept(request, allowNetwork)
 
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = !allowNetwork
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = !navigate
 
         // the renderer died (crash, or killed for memory): drop this view instead of letting the app crash
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

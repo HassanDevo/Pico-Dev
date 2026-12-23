@@ -1,14 +1,16 @@
-// Builds am.apk, the Java code of the Linux system's `am` command, from the termux-am submodule (termux/TermuxAm, left
-// unchanged; its own build.gradle, written for AGP 8, isn't used). The one difference from Termux's build is the
-// package am sends intents as: ai.picodev. Android refuses com.termux for this app, which broke every Termux command
-// that talks to the app (termux-open, termux-wake-lock, termux-setup-storage, the Termux:API commands).
+import ai.picodev.build.ReleaseConfig
+
+// Builds am.apk, the Java code of the Linux system's `am` command, from the vendored termux-am source (termux/TermuxAm, left
+// unchanged; its own build.gradle, written for AGP 8, isn't used). Android requires the sender to match the host
+// app's UID, so both modules resolve the same application ID per build type.
 // app/build.gradle.kts copies the result to assets/bin/am.apk; TermuxRelocation puts it in place of Termux's.
-// Updating to a new TermuxAm: move the submodule, then check its app/build.gradle for new dependencies or versions.
+// Updating to a new TermuxAm: replace the vendored source, then check its app/build.gradle for new dependencies or versions.
 plugins {
     alias(libs.plugins.android.application)
 }
 
-private val termuxAm = rootProject.file("termux-am")
+private val releaseConfig = ReleaseConfig(project)
+private val termuxAm = rootProject.file("termux-am/app/src/main")
 
 android {
     namespace = "com.termux.termuxam"
@@ -20,7 +22,10 @@ android {
         targetSdk = 27
         versionCode = 2
         versionName = "0.8.1"
-        buildConfigField("String", "TERMUX_PACKAGE_NAME", "\"ai.picodev\"")
+    }
+    buildTypes.configureEach {
+        val hostId = releaseConfig.appId(name)
+        buildConfigField("String", "TERMUX_PACKAGE_NAME", "\"$hostId\"")
     }
     buildFeatures {
         buildConfig = true

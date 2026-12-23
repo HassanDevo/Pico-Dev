@@ -12,12 +12,19 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"gemini-server/pkg/cliutil"
+	"gemini-server/pkg/procgroup"
 )
 
 // --- settings.json --------------------------------------------------------------------------------
+
+// Serializes settings writes, including the read-modify-write operations for providers and MCP.
+var settingsMu sync.Mutex
 
 func (m *Manager) settingsPath() string { return filepath.Join(m.HomeDir, ".claude", "settings.json") }
 
@@ -51,6 +58,21 @@ func (m *Manager) handleSandbox(w http.ResponseWriter, r *http.Request) {
 	if raw, err := os.ReadFile(m.settingsPath()); err == nil && json.Unmarshal(raw, &s) == nil {
 		resp["enabled"] = s.Sandbox.Enabled
 	}
+	switch runtime.GOOS {
+	case "darwin":
+		// Claude Code uses Seatbelt (sandbox-exec) on macOS
+		if _, err := os.Stat("/usr/bin/sandbox-exec"); err == nil {
+			resp["available"] = true
+		} else {
+			resp["reason"] = "sandbox-exec is not available"
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	case "windows":
+		resp["reason"] = "Sandboxing is not supported on Windows"
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	bwrap, err := exec.LookPath("bwrap")
 	if err != nil {
 		resp["reason"] = "bubblewrap (bwrap) is not installed"
@@ -82,13 +104,26 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 	path := m.settingsPath()
 	switch r.Method {
 	case http.MethodGet:
-		settings := map[string]interface{}{}
-		if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) > 0 {
-			if err := json.Unmarshal(data, &settings); err != nil {
-				writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "path": path, "error": "settings.json is not valid JSON: " + err.Error()})
-				return
-			}
+		settings, err := readSettingsFile(path)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "path": path, "error": err.Error()})
+			return
 		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "path": path, "settings": settings})
+	case http.MethodPatch:
+		var body struct {
+			APITimeoutSec *int32 `json:"api_timeout_sec"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.APITimeoutSec == nil || *body.APITimeoutSec < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "api_timeout_sec must be a nonnegative integer"})
+			return
+		}
+		settings, err := setAPITimeout(path, *body.APITimeoutSec)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"success": false, "path": path, "error": err.Error()})
+			return
+		}
+		m.invalidateCaches()
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "path": path, "settings": settings})
 	case http.MethodPut:
 		var body struct {
@@ -98,15 +133,70 @@ func (m *Manager) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "settings object required"})
 			return
 		}
-		if err := writeJSONFile(path, body.Settings); err != nil {
+		settingsMu.Lock()
+		err := writeJSONFile(path, body.Settings)
+		settingsMu.Unlock()
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"success": false, "error": err.Error()})
 			return
 		}
 		m.invalidateCaches()
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "path": path})
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "GET or PUT"})
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "GET, PATCH or PUT"})
 	}
+}
+
+func readSettingsFile(path string) (map[string]json.RawMessage, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	settings := map[string]json.RawMessage{}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return nil, fmt.Errorf("settings.json is not valid JSON: %w", err)
+		}
+		if settings == nil {
+			return nil, fmt.Errorf("settings.json must be a JSON object")
+		}
+	}
+	return settings, nil
+}
+
+func setAPITimeout(path string, seconds int32) (map[string]json.RawMessage, error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	settings, err := readSettingsFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var env map[string]json.RawMessage
+	if raw := settings["env"]; raw != nil {
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, fmt.Errorf("settings.json env must be a JSON object: %w", err)
+		}
+	}
+	if seconds == 0 {
+		if _, ok := env["API_TIMEOUT_MS"]; !ok {
+			return settings, nil
+		}
+		delete(env, "API_TIMEOUT_MS")
+	} else {
+		if env == nil {
+			env = map[string]json.RawMessage{}
+		}
+		env["API_TIMEOUT_MS"] = json.RawMessage(strconv.Quote(strconv.FormatInt(int64(seconds)*1000, 10)))
+	}
+	if len(env) == 0 {
+		delete(settings, "env")
+	} else {
+		settings["env"], err = json.Marshal(env)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return settings, writeJSONFile(path, settings)
 }
 
 func writeJSONFile(path string, v interface{}) error {
@@ -119,6 +209,7 @@ func writeJSONFile(path string, v interface{}) error {
 	}
 	if old, err := os.ReadFile(path); err == nil {
 		_ = os.WriteFile(path+".bak", old, 0600)
+		_ = os.Chmod(path+".bak", 0600) // an existing .bak keeps its old mode otherwise
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
@@ -277,14 +368,45 @@ func (m *Manager) handleMcp(w http.ResponseWriter, r *http.Request) {
 			McpServers json.RawMessage `json:"mcpServers"`
 		}
 		_ = json.Unmarshal(resps[0], &status)
-		if status.McpServers == nil {
-			status.McpServers = json.RawMessage("[]")
+		servers := []map[string]interface{}{}
+		_ = json.Unmarshal(status.McpServers, &servers)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "servers": m.withTurnedOffMcp(servers, q.Get("cwd"))})
+	case http.MethodPatch:
+		// turn a server off or on for every chat: {name, enabled}
+		var req struct {
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+			Cwd     string `json:"cwd"`
 		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "servers": status.McpServers})
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !safeNameRe.MatchString(req.Name) {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "valid name required"})
+			return
+		}
+		wasOff := m.turnedOffMcp()[req.Name]
+		if err := m.setMcpTurnedOff(req.Name, !req.Enabled); err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+			return
+		}
+		// a server turned off in Claude itself (/mcp disable, kept for that project folder): Claude turns it on again
+		if req.Enabled && !wasOff && req.Cwd != "" {
+			if _, err := m.oneShot(req.Cwd, 60*time.Second, map[string]interface{}{"subtype": "mcp_toggle", "serverName": req.Name, "enabled": true}); err != nil {
+				writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+				return
+			}
+		}
+		m.invalidateCaches()
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 	case http.MethodPost:
 		var req mcpAddRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !safeNameRe.MatchString(req.Name) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "valid name required"})
+			return
+		}
+		m.mcpMu.Lock()
+		defer m.mcpMu.Unlock()
+		// Claude refuses to add a name it is told to block: adding (or editing) a turned-off server turns it on again
+		if err := m.setMcpTurnedOff(req.Name, false); err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
 			return
 		}
 		scope := req.Scope
@@ -323,15 +445,149 @@ func (m *Manager) handleMcp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "valid name required"})
 			return
 		}
+		m.mcpMu.Lock()
+		defer m.mcpMu.Unlock()
 		args := []string{"mcp", "remove"}
 		if s := q.Get("scope"); s != "" {
 			args = append(args, "--scope", s)
 		}
 		args = append(args, "--", name)
-		m.runAndReply(w, q.Get("cwd"), 60*time.Second, args...)
+		out, err := m.runCLIIn(q.Get("cwd"), 60*time.Second, args...)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": strings.TrimSpace(string(out) + "\n" + err.Error()), "output": string(out)})
+			return
+		}
+		// a removed server leaves nothing behind (a server added later under this name starts turned on)
+		_ = m.setMcpTurnedOff(name, false)
+		m.invalidateCaches()
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "output": string(out)})
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "GET, POST or DELETE"})
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "GET, PATCH, POST or DELETE"})
 	}
+}
+
+// Turning an MCP server off: Claude's own /mcp disable keeps the choice per project folder, so a server is turned
+// off for every chat with Claude's `deniedMcpServers` setting in ~/.claude/settings.json instead ([{serverName}]).
+// Claude then neither starts it nor lists it: [withTurnedOffMcp] adds those servers back to the list as "disabled".
+
+// turnedOffMcp is the names in settings.json's deniedMcpServers.
+func (m *Manager) turnedOffMcp() map[string]bool {
+	out := map[string]bool{}
+	data, err := os.ReadFile(m.settingsPath())
+	if err != nil {
+		return out
+	}
+	var s struct {
+		Denied []struct {
+			ServerName string `json:"serverName"`
+		} `json:"deniedMcpServers"`
+	}
+	if json.Unmarshal(data, &s) != nil {
+		return out
+	}
+	for _, d := range s.Denied {
+		if d.ServerName != "" {
+			out[d.ServerName] = true
+		}
+	}
+	return out
+}
+
+// setMcpTurnedOff adds [name] to deniedMcpServers (off) or takes it out (on); other settings stay as they are.
+func (m *Manager) setMcpTurnedOff(name string, off bool) error {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	path := m.settingsPath()
+	settings := map[string]interface{}{}
+	if data, err := os.ReadFile(path); err == nil && len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return fmt.Errorf("settings.json is not valid JSON: %w", err)
+		} else if settings == nil {
+			settings = map[string]interface{}{}
+		}
+	}
+	old, _ := settings["deniedMcpServers"].([]interface{})
+	list := make([]interface{}, 0, len(old)+1)
+	found := false
+	for _, e := range old {
+		if o, ok := e.(map[string]interface{}); ok && o["serverName"] == name {
+			found = true
+			if !off {
+				continue
+			}
+		}
+		list = append(list, e)
+	}
+	if off == found {
+		return nil // already so
+	}
+	if off {
+		list = append(list, map[string]interface{}{"serverName": name})
+	}
+	if len(list) == 0 {
+		delete(settings, "deniedMcpServers")
+	} else {
+		settings["deniedMcpServers"] = list
+	}
+	return writeJSONFile(path, settings)
+}
+
+// withTurnedOffMcp adds the turned-off servers (which Claude leaves out) to [servers] with status "disabled" and
+// their config from ~/.claude.json (user, or local for [cwd]) or the project's .mcp.json.
+func (m *Manager) withTurnedOffMcp(servers []map[string]interface{}, cwd string) []map[string]interface{} {
+	off := m.turnedOffMcp()
+	if len(off) == 0 {
+		return servers
+	}
+	listed := map[string]bool{}
+	for _, s := range servers {
+		if n, _ := s["name"].(string); n != "" {
+			listed[n] = true
+		}
+	}
+	var global struct {
+		McpServers map[string]json.RawMessage `json:"mcpServers"`
+		Projects   map[string]struct {
+			McpServers map[string]json.RawMessage `json:"mcpServers"`
+		} `json:"projects"`
+	}
+	if data, err := os.ReadFile(filepath.Join(m.HomeDir, ".claude.json")); err == nil {
+		_ = json.Unmarshal(data, &global)
+	}
+	var project struct {
+		McpServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if cwd != "" {
+		if data, err := os.ReadFile(filepath.Join(cwd, ".mcp.json")); err == nil {
+			_ = json.Unmarshal(data, &project)
+		}
+	}
+	names := make([]string, 0, len(off))
+	for n := range off {
+		if !listed[n] {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		entry := map[string]interface{}{"name": n, "status": "disabled"}
+		var cfg json.RawMessage
+		if c, ok := global.Projects[cwd].McpServers[n]; ok && cwd != "" {
+			cfg, entry["scope"] = c, "local"
+		} else if c, ok := project.McpServers[n]; ok {
+			cfg, entry["scope"] = c, "project"
+		} else if c, ok := global.McpServers[n]; ok {
+			cfg, entry["scope"] = c, "user"
+		}
+		if cfg != nil {
+			var c map[string]interface{}
+			if json.Unmarshal(cfg, &c) == nil {
+				entry["config"] = c
+			}
+		}
+		servers = append(servers, entry)
+	}
+	return servers
 }
 
 func sortedKeys(mp map[string]string) []string {
@@ -365,6 +621,7 @@ func (m *Manager) runCLIIn(cwd string, timeout time.Duration, args ...string) ([
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	procgroup.HideConsole(cmd)
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()
 	cmd.Stdin = nil
@@ -468,11 +725,32 @@ func (j *cliJob) snapshot() map[string]interface{} {
 	return map[string]interface{}{"kind": j.Kind, "running": j.Running, "exit_code": j.ExitCode, "log": j.Log, "started": j.Started}
 }
 
-func (m *Manager) handleCLIJob(w http.ResponseWriter, r *http.Request, action string) {
+func (m *Manager) tryStartCLIJob(kind string) (*cliJob, bool) {
 	m.jobMu.Lock()
-	job := m.job
-	m.jobMu.Unlock()
+	defer m.jobMu.Unlock()
+	if m.job != nil {
+		m.job.mu.Lock()
+		running := m.job.Running
+		m.job.mu.Unlock()
+		if running {
+			return nil, false
+		}
+	}
+	nj := &cliJob{Kind: kind, Running: true, Started: time.Now()}
+	m.job = nj
+	return nj, true
+}
+
+func (m *Manager) handleCLIJob(w http.ResponseWriter, r *http.Request, action string) {
+	if r.Method == http.MethodGet && action == "uninstall-info" {
+		info, _, _ := m.uninstallTargets()
+		writeJSON(w, http.StatusOK, info)
+		return
+	}
 	if r.Method == http.MethodGet {
+		m.jobMu.Lock()
+		job := m.job
+		m.jobMu.Unlock()
 		if job == nil {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "job": nil})
 			return
@@ -480,22 +758,53 @@ func (m *Manager) handleCLIJob(w http.ResponseWriter, r *http.Request, action st
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "job": job.snapshot()})
 		return
 	}
-	if job != nil {
-		job.mu.Lock()
-		running := job.Running
-		job.mu.Unlock()
-		if running {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "another install/update is running"})
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "POST only"})
+		return
+	}
+	if action == "uninstall" {
+		req, err := cliutil.DecodeUninstallRequest(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": `expected {"delete_data"?}`})
 			return
 		}
+		info, _, _ := m.uninstallTargets()
+		if !info.Installed {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "Claude Code is not installed"})
+			return
+		}
+		if !info.CanUninstall {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": info.Reason})
+			return
+		}
+		nj, ok := m.tryStartCLIJob("uninstall")
+		if !ok {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "another install/update/uninstall is running"})
+			return
+		}
+		go func() {
+			code := 0
+			if err := m.uninstall(nj, req.DeleteData); err != nil {
+				fmt.Fprintf(nj, "Error: %v\n", err)
+				code = 1
+			}
+			nj.mu.Lock()
+			nj.Running = false
+			nj.ExitCode = &code
+			nj.mu.Unlock()
+			m.invalidateCaches()
+		}()
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "job": nj.snapshot()})
+		return
 	}
 	if runtime.GOOS == "android" && (action == "install" || action == "update") {
 		// Termux: the official binary needs glibc, so it is downloaded like install.sh does and started by the
 		// app's wrapper (see native_install.go)
-		nj := &cliJob{Kind: action, Running: true, Started: time.Now()}
-		m.jobMu.Lock()
-		m.job = nj
-		m.jobMu.Unlock()
+		nj, ok := m.tryStartCLIJob(action)
+		if !ok {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "another install/update/uninstall is running"})
+			return
+		}
 		go func() {
 			code := 0
 			if err := m.nativeInstall(nj); err != nil {
@@ -514,7 +823,12 @@ func (m *Manager) handleCLIJob(w http.ResponseWriter, r *http.Request, action st
 	var cmd *exec.Cmd
 	switch action {
 	case "install":
-		cmd = exec.Command("bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash")
+		if runtime.GOOS == "windows" {
+			// the official Windows installer (never bash there: bash.exe is usually WSL's, a different machine)
+			cmd = exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex")
+		} else {
+			cmd = exec.Command("bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash")
+		}
 	case "update":
 		bin, err := m.ResolveBinary()
 		if err != nil {
@@ -526,18 +840,25 @@ func (m *Manager) handleCLIJob(w http.ResponseWriter, r *http.Request, action st
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"success": false, "error": "unknown cli action"})
 		return
 	}
+	nj, ok := m.tryStartCLIJob(action)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "another install/update/uninstall is running"})
+		return
+	}
 	cmd.Dir = m.HomeDir
 	cmd.Env = os.Environ()
-	nj := &cliJob{Kind: action, Running: true, Started: time.Now()}
+	procgroup.HideConsole(cmd)
 	cmd.Stdout = nj
 	cmd.Stderr = nj
 	if err := cmd.Start(); err != nil {
+		code := 1
+		nj.mu.Lock()
+		nj.Running = false
+		nj.ExitCode = &code
+		nj.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
 		return
 	}
-	m.jobMu.Lock()
-	m.job = nj
-	m.jobMu.Unlock()
 	go func() {
 		_ = cmd.Wait()
 		code := 0

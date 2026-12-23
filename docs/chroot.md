@@ -125,7 +125,7 @@ launcher) or **stopped**.
 | Ubuntu 26.04 LTS | The newest LTS | When you want newer packages. |
 | Ubuntu 22.04 LTS (Jammy) | The older LTS | Only for tools that need it. |
 | Another URL | Any rootfs `.tar.gz` / `.tar.xz` (Debian, Kali, Arch ARM …), with an optional sha256 | Advanced. Non-Ubuntu systems may need manual fixes. |
-| A file on this phone | An Pico Dev backup, or any rootfs archive you downloaded | Restoring a backup ([section 10](#10-backup-restore-and-the-clean-image)). |
+| A file on this phone | A Pico Dev backup, or any rootfs archive you downloaded | Restoring a backup ([section 10](#10-backup-restore-and-the-clean-image)). |
 
 ### 4.4 Location: where the folder goes
 
@@ -437,7 +437,7 @@ to Stop it first. A failed backup's file is removed.
 **Restore a backup…** opens the setup page in restore mode: pick the file, a name and a folder.
 
 - It is installed as **a new copy**. Nothing is overwritten, and your current install stays until you delete it.
-- An Pico Dev backup **keeps its user, home, settings and packages**. Its user moves to this app's uid, so it also works
+- A Pico Dev backup **keeps its user, home, settings and packages**. Its user moves to this app's uid, so it also works
   on another phone or after reinstalling Pico Dev.
 - The restored copy appears in your list. Choose it in **Where agents run** to use it.
 
@@ -455,7 +455,7 @@ caches …), Pico Dev's own files, logs, the apt lists and cache, Pico Dev's sud
 creates the user again (with Ubuntu's usual home files) and runs `apt update` before installing packages.
 
 **To publish it as Pico Dev's prebuilt Ubuntu:** upload both files to the GitHub release **`chroot-ubuntu-v1`** of
-`HassanDevo/Pico-Dev`. The setup page's **Pico Dev Ubuntu (prebuilt)** source then turns on by itself and checks the
+`HassanDevo/picodev`. The setup page's **Pico Dev Ubuntu (prebuilt)** source then turns on by itself and checks the
 download against the `.sha256`. Make the image from a fresh install with the packages you want in it, not from your
 daily one.
 

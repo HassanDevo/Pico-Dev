@@ -13,11 +13,12 @@ fi
 # ==============================================================================
 # Termux Complete Bootstrap Packager (usr + home + dotfiles)
 #
-# Usage: backup_bootstrap [--include-secrets] [output.zip]
+# Usage: backup_bootstrap [--include-secrets] [output.zip | output-folder]
 #   --include-secrets  also back up SSH keys, sign-ins (agent and GitHub logins) and shell history
+#   output-folder      save bootrapz_<time>.zip in this folder (default: Download/PicoDev/backups)
 #
 # The zip is written as <output>.partial, tested entry by entry (unzip -t), and only then renamed to <output>:
-# a file named *.zip in the backups folder is always a complete, readable backup. Restore it in PicoDev's
+# a file named *.zip in the backups folder is always a complete, readable backup. Restore it in Pico Dev's
 # installer ("From a ZIP file"); a backup made in the com.termux app is rewritten for ai.picodev there.
 # Works in both apps: paths come from $PREFIX/$HOME, else from where this script is installed.
 # ==============================================================================
@@ -41,6 +42,10 @@ done
 BACKUP_DIR="/sdcard/Download/PicoDev/backups"
 TIMESTAMP="$(date +"%Y-%m-%d-%H-%M-%S")"
 OUTPUT_ZIP="${OUTPUT_ZIP:-${BACKUP_DIR}/bootrapz_${TIMESTAMP}.zip}"
+# a folder (the one picked in Settings → Backups): the backup gets its usual name in it
+if [ -d "$OUTPUT_ZIP" ] || [ "${OUTPUT_ZIP%/}" != "$OUTPUT_ZIP" ]; then
+    OUTPUT_ZIP="${OUTPUT_ZIP%/}/bootrapz_${TIMESTAMP}.zip"
+fi
 PARTIAL_ZIP="${OUTPUT_ZIP}.partial"
 ZIP_LOG="${FILES_DIR}/.backup_bootstrap.$$.log" # outside usr/ and home/, so not archived
 
@@ -53,7 +58,8 @@ echo "Timestamp  : $TIMESTAMP"
 if [ "$INCLUDE_SECRETS" = 1 ]; then
     echo "Secrets    : INCLUDED (SSH keys, sign-ins, shell history)"
 else
-    echo "Secrets    : left out"
+    echo "Secrets    : left out (SSH and GPG keys, agent and cloud logins, Pico Dev's keys and tokens, agent MCP"
+    echo "             configs, bridge logs, shell history). Make the backup with secrets to keep them."
 fi
 echo "========================================"
 
@@ -70,9 +76,14 @@ if [ ! -d "$FILES_DIR/usr" ] || [ ! -d "$FILES_DIR/home" ]; then
     exit 1
 fi
 
+if ! mkdir -p "$(dirname "$OUTPUT_ZIP")" 2>/dev/null || [ ! -w "$(dirname "$OUTPUT_ZIP")" ]; then
+    echo -e "\n\033[1;31m[ERROR]\033[0m Can't write to $(dirname "$OUTPUT_ZIP"). Allow Pico Dev's storage access, or pick another folder." >&2
+    exit 1
+fi
+
 # Until the backup is complete and checked, only the .partial file exists; it is removed on any failure
 cleanup() {
-    rm -f "$PARTIAL_ZIP" "$ZIP_LOG"
+    rm -f "$PARTIAL_ZIP" "$ZIP_LOG" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -84,22 +95,56 @@ EXCLUDE_PATTERNS=(
     "*/.cache/*"
     "usr/tmp/*"
 )
-# Left out unless --include-secrets: whoever has them can sign in as the user
+# Left out unless --include-secrets: whoever has them can sign in as the user, or reach this phone's tools.
+# Patterns starting with */ also match the homes inside proot-distro rootfs (usr/var/lib/proot-distro/...).
 if [ "$INCLUDE_SECRETS" != 1 ]; then
     EXCLUDE_PATTERNS+=(
-        "home/.ssh/*"
+        # logins and keys
+        "*/.ssh/*"
         "usr/etc/ssh/ssh_host_*"
         "home/.gemini/jetski-standalone-oauth-token*"
         "home/.gemini/*oauth*"
         "home/.gemini/*token*"
-        "home/.claude/.credentials.json"
-        "home/.codex/auth.json"
-        "home/.local/share/opencode/auth.json"
-        "home/.config/gh/hosts.yml"
-        "home/.git-credentials"
-        "home/.netrc"
-        "home/.bash_history"
-        "home/.zsh_history"
+        "*/.claude/.credentials.json"
+        "*/.codex/auth.json"
+        "*/.local/share/opencode/auth.json"
+        "*/.local/share/opencode/mcp-auth.json"
+        "*/.config/gh/hosts.yml"
+        "*/.git-credentials"
+        "*/.netrc"
+        "*/.npmrc"
+        "*/.pypirc"
+        "*/.gnupg/*"
+        "*/.docker/config.json"
+        "*/.aws/*"
+        "*/.config/gcloud/*"
+        "*/.kube/config"
+        # Pico Dev's own keys: ADB key, bridge token, root-exec key, provider API keys
+        "home/.android/adbkey"
+        "home/.android/adbkey.pub"
+        "home/.picodev_bridge/csrf_token.txt"
+        "home/.picodev_bridge/phone_tools_key.txt"
+        "home/.picodev_bridge/opencode/custom_providers.json"
+        "home/.picodev_bridge/opencode/opencode.json"
+        "home/.config/picodev/device-access"
+        "home/.claude/agy_providers*.json"
+        "home/.claude/agy_providers/*.settings.json"
+        # agent configs with this phone's tools key (X-Device-Id) in their MCP entries
+        "home/.claude.json"
+        "home/.gemini/config/mcp_config.json"
+        "home/.gemini/antigravity/mcp_config.json"
+        "home/.codex/config.toml"
+        # bridge logs print the bridge token and the secret header
+        "home/logs/agy-ide-bridge_*.log"
+        # shell and REPL history (commands often hold tokens)
+        "*/.bash_history"
+        "*/.zsh_history"
+        "*/.python_history"
+        "*/.node_repl_history"
+        "*/.psql_history"
+        "*/.mysql_history"
+        "*/.sqlite_history"
+        "*/.local/share/fish/fish_history"
     )
 fi
 
@@ -113,7 +158,6 @@ TOTAL_FILES=$( { find usr home "${FIND_EXCLUDES[@]}" 2>/dev/null || true; } | wc
 TOTAL_FILES=$((TOTAL_FILES + 0))
 echo "      Total entries to package: $TOTAL_FILES"
 
-mkdir -p "$(dirname "$OUTPUT_ZIP")"
 rm -f "$PARTIAL_ZIP"
 
 # Run zip with a live progress bar; its exit status is checked below (warnings go to $ZIP_LOG).

@@ -30,11 +30,16 @@ var upgrader = websocket.Upgrader{
 //	GET  /api/codex/ws?since=N              WebSocket: every notification and request, sequence-numbered
 //	GET  /api/codex/turns-meta?thread=ID    per turn: model, effort, token usage, duration (from the thread's rollout)
 //	GET  /api/codex/cli/job; POST /api/codex/cli/{install|update}   install or update Codex
+//	/api/codex/providers[/...]              custom providers (providers.go)
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/codex")
 	switch {
 	case path == "/ws":
 		m.serveWS(w, r)
+	case path == "/voice/ws":
+		m.serveVoiceWS(w, r)
+	case path == "/voice/settings":
+		m.handleVoiceSettings(w, r)
 	case path == "/rpc" && r.Method == http.MethodPost:
 		m.handleRPC(w, r)
 	case path == "/requests" && r.Method == http.MethodGet:
@@ -58,6 +63,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	case path == "/providers" || strings.HasPrefix(path, "/providers/"):
+		m.handleProviders(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "/providers"), "/"))
 	case path == "/cli/job" || strings.HasPrefix(path, "/cli/"):
 		m.handleInstall(w, r, strings.TrimPrefix(path, "/cli/"))
 	default:
@@ -142,6 +149,10 @@ func (m *Manager) handleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(res) == 0 {
 		res = json.RawMessage("null")
+	}
+	// ?preview=1: big tool outputs of a history page as previews (turns_preview.go)
+	if body.Method == "thread/turns/list" && r.URL.Query().Get("preview") == "1" {
+		res = previewTurns(res)
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "result": res})
 }

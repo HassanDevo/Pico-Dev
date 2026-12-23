@@ -1,5 +1,6 @@
 package ai.picodev.ui.opencode
 
+import ai.picodev.ui.settings.components.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -96,9 +97,18 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import ai.picodev.i18n.L
-
-/** A built-inn OpenCode provider (integration) and the saved connections the user made for it. */
-private data class Integration(val id: String, val name: String, val keyLogin: Boolean, val envNames: List<String>, val connections: List<Pair<String, String>>)
+import ai.picodev.ui.settings.agents.ProviderPart
+import ai.picodev.ui.settings.agents.ProviderParts
+import ai.picodev.ui.settings.agents.rememberEditorClose
+import ai.picodev.ui.components.mergedIntoRow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import ai.picodev.ui.settings.SettingsSection
+import ai.picodev.ui.settings.search.searchableSetting
+import androidx.compose.foundation.selection.selectable
 
 private fun toast(msg: String, ok: Boolean = true) =
     AppToastHelper.showToast(msg, if (ok) ChatToastType.SUCCESS else ChatToastType.ERROR)
@@ -107,47 +117,12 @@ private fun toast(msg: String, ok: Boolean = true) =
 enum class OpenCodeSettingsPage(private val titleText: () -> String, private val subtitleText: () -> String) {
     SERVER({ L.opencode.settings.opencodeCli }, { L.opencode.settings.installUpdateAndRestartOpencode }),
     DEFAULTS({ L.common.permissions }, { L.opencode.settings.whatOpencodeAsksBeforeActingAnd }),
-    PROVIDERS({ L.opencode.settings.customProviders }, { L.opencode.settings.signInOrAddAnApi }),
+    PROVIDERS({ L.settings.agents.provider }, { L.opencode.settings.signInOrAddAnApi }),
     MCP({ L.common.mcpServers }, { L.opencode.settings.toolsOpencodeCanCallPresetsAnd }),
     SKILLS({ L.common.skills }, { L.opencode.settings.addSkillsFromGithubUpdateOr })
 ;
     val title: String get() = titleText()
     val subtitle: String get() = subtitleText()
-}
-
-/** Settings → OpenCode: one row per page, each with its current state. */
-@Composable
-fun OpenCodeSettingsGroup(backend: OpenCodeChatBackend, cardBg: Color, onOpen: (OpenCodeSettingsPage) -> Unit) {
-    val state by backend.state.collectAsState()
-    val status by backend.status.collectAsState()
-    val mode by backend.prefs.permissionMode.collectAsState()
-    val connected by backend.connectedProviders.collectAsState()
-    val models by backend.availableModels.collectAsState()
-    var endpoints by remember { mutableStateOf<Int?>(null) }
-    var mcp by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(Unit) {
-        backend.refreshStatus()
-        backend.refreshModels()
-        backend.client.customProviders().onSuccess { endpoints = it.size }
-        backend.client.mcpList().onSuccess { mcp = it.size }
-    }
-    fun row(page: OpenCodeSettingsPage, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String? = null, valueColor: Color? = null) =
-        ai.picodev.ui.settings.SettingsRowItem(icon, OpenCodeAccent, page.title, value, valueColor) { onOpen(page) }
-    ai.picodev.ui.settings.SettingsRowList(
-        cardBg = cardBg,
-        groups = listOf(
-            listOf(row(OpenCodeSettingsPage.SERVER, Icons.Outlined.Dns,
-                if (state == OpenCodeState.READY) status?.version ?: state.label else state.label,
-                if (state == OpenCodeState.READY) OpenCodeAccent else MaterialTheme.colorScheme.error)),
-            listOf(
-                row(OpenCodeSettingsPage.DEFAULTS, Icons.Outlined.Tune, openCodeModeLabel(mode)),
-                row(OpenCodeSettingsPage.PROVIDERS, Icons.Outlined.Cloud,
-                    (connected.size + (endpoints ?: 0)).takeIf { it > 0 }?.let { "$it connected" } ?: if (models.isNotEmpty()) L.opencode.settings.freeModels else null),
-                row(OpenCodeSettingsPage.MCP, Icons.Outlined.Hub, mcp?.takeIf { it > 0 }?.let { "$it servers" }),
-                row(OpenCodeSettingsPage.SKILLS, Icons.Outlined.Psychology)
-            )
-        )
-    )
 }
 
 /** One page of Settings → OpenCode. */
@@ -160,10 +135,10 @@ fun OpenCodeSettingsScreen(
 ) {
     if (page == OpenCodeSettingsPage.SKILLS) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ai.picodev.ui.settings.AgentSkillsPanel(ai.picodev.domain.model.AgentKind.OPENCODE, OpenCodeAccent)
+            ai.picodev.ui.settings.AgentSkillsPanel(ai.picodev.domain.model.AgentKind.OPENCODE)
         }
         return
     }
@@ -172,60 +147,47 @@ fun OpenCodeSettingsScreen(
     val status by backend.status.collectAsState()
     val mode by backend.prefs.permissionMode.collectAsState()
     val defaultAgent by backend.prefs.agent.collectAsState()
+    val responseTimeoutSec by backend.prefs.responseTimeoutSec.collectAsState()
     val agents by backend.agents.collectAsState()
-    val models by backend.availableModels.collectAsState()
-    var integrations by remember { mutableStateOf<List<Integration>>(emptyList()) }
-    var integrationsError by remember { mutableStateOf<String?>(null) }
     var customs by remember { mutableStateOf<List<OpenCodeCustomProvider>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var restarting by remember { mutableStateOf(false) }
-    var showConnect by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf<OpenCodeCustomProvider?>(null) }
     var editing by remember { mutableStateOf<OpenCodeCustomProvider?>(null) }
 
     suspend fun reload() {
         loading = true
         backend.refreshStatus()
-        backend.client.get("/integration")
-            .onSuccess { res ->
-                integrationsError = null
-                integrations = res.obj().a("data").orEmpty().mapNotNull { it.obj() }.map { o ->
-                    val methods = o.a("methods").orEmpty().mapNotNull { it.obj() }
-                    Integration(
-                        id = o.str("id").orEmpty(),
-                        name = o.str("name") ?: o.str("id").orEmpty(),
-                        keyLogin = methods.any { it.str("type") == "key" },
-                        envNames = methods.filter { it.str("type") == "env" }.flatMap { m -> m.a("names").orEmpty().mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } },
-                        connections = o.a("connections").orEmpty().mapNotNull { it.obj() }.map { c ->
-                            (c.str("id") ?: "") to (c.str("label") ?: c.str("method") ?: c.str("type") ?: "connected")
-                        }
-                    )
-                }.sortedBy { it.name.lowercase() }
-            }
-            .onFailure { integrationsError = it.message }
-        backend.client.customProviders().onSuccess { customs = it }
+        if (page == OpenCodeSettingsPage.PROVIDERS && backend.state.value == OpenCodeState.READY) {
+            backend.client.customProviders()
+                .onSuccess { customs = it; loadError = null }
+                .onFailure { loadError = it.message ?: L.common.failed }
+        }
         loading = false
     }
 
-    LaunchedEffect(Unit) {
-        backend.refreshCliJob()
-        reload()
+    if (ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(Unit) {
+        if (page == OpenCodeSettingsPage.SERVER) backend.refreshCliJob()
+        if (page == OpenCodeSettingsPage.SERVER || page == OpenCodeSettingsPage.PROVIDERS) reload()
     }
     val job by backend.cliJob.collectAsState()
     val jobRunning = job?.running == true
     // a finished install changes everything on this page
-    LaunchedEffect(jobRunning) { if (!jobRunning && job != null) reload() }
+    if (page == OpenCodeSettingsPage.SERVER && ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(jobRunning) { if (!jobRunning && job != null) reload() }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (page == OpenCodeSettingsPage.SERVER) ai.picodev.ui.settings.agents.AgentTarget(L.drawer.chatHistoryDrawer.opencode)
         // ---- server
         if (page == OpenCodeSettingsPage.SERVER) ClaudeCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ai.picodev.ui.agents.AgentMark(ai.picodev.domain.model.AgentKind.OPENCODE, size = 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("OpenCode", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(L.drawer.chatHistoryDrawer.opencode, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
                         listOfNotNull(state.label, status?.version, if (status?.running == true) L.opencode.settings.serverRunning else null).joinToString(" · "),
                         fontSize = 12.sp,
@@ -254,10 +216,15 @@ fun OpenCodeSettingsScreen(
                             onClick = { backend.startCliJob("install") },
                             enabled = !jobRunning,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = OpenCodeAccent, contentColor = Color.White)
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
                         ) { Text(if (jobRunning) L.common.installing else L.opencode.settings.installOpencode) }
                     } else {
-                        OutlinedButton(onClick = { backend.startCliJob("update") }, enabled = !jobRunning, shape = RoundedCornerShape(12.dp)) {
+                        OutlinedButton(
+                            onClick = { backend.startCliJob("update") }, enabled = !jobRunning, shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.searchableSetting(
+                                SettingsSection.OPENCODE_PAGE, L.common.checkForUpdates, keywords = "upgrade version cli", page = "SERVER"
+                            )
+                        ) {
                             Text(if (jobRunning) L.common.checking else L.common.checkForUpdates)
                         }
                     }
@@ -266,27 +233,10 @@ fun OpenCodeSettingsScreen(
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = OpenCodeAccent)
                     }
                 }
-                job?.let { j ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        (if (j.kind == "update") L.common.update else L.common.install) + ": " + when {
-                            j.running -> "running…"
-                            j.exit_code == 0 -> "done"
-                            else -> "failed"
-                        },
-                        fontSize = 12.sp,
-                        color = if (!j.running && j.exit_code != 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                    )
-                    Text(
-                        j.log.trim().lines().takeLast(14).joinToString("\n"),
-                        fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp,
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)).padding(8.dp)
-                    )
-                }
+                job?.let { j -> ai.picodev.ui.settings.agents.AgentJob(j.kind, j.running, j.exit_code, j.log) }
                 if (state == OpenCodeState.NOT_INSTALLED) {
                     Text(
-                        "Or in a terminal on the server: curl -fsSL https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main/Installers/opencode-install.sh | bash",
+                        L.settings.agents.manualInstall + "\n" + "curl -fsSL https://opencode.ai/v2/install | bash",
                         fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.padding(top = 6.dp)
                     )
@@ -308,7 +258,11 @@ fun OpenCodeSettingsScreen(
                         }
                     },
                     enabled = !restarting,
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.searchableSetting(
+                        SettingsSection.OPENCODE_PAGE, L.opencode.settings.restartOpencode, hint = L.opencode.settings.runningRepliesStopWhenOpencodeRestarts,
+                        keywords = "server start reload", page = "SERVER"
+                    )
                 ) {
                     if (restarting) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp) else Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -320,17 +274,35 @@ fun OpenCodeSettingsScreen(
                 )
             }
         }
+        if (page == OpenCodeSettingsPage.SERVER && status?.installed == true) {
+            ai.picodev.ui.agents.AgentUninstallCard(
+                agentName = L.drawer.chatHistoryDrawer.opencode,
+                jobRunning = jobRunning,
+                uninstalling = jobRunning && job?.kind == "uninstall",
+                loadInfo = { backend.uninstallInfo() },
+                onConfirmUninstall = { deleteData -> backend.startCliJob("uninstall", deleteData) },
+                modifier = Modifier.searchableSetting(
+                    SettingsSection.OPENCODE_PAGE,
+                    L.opencode.settings.uninstallOpencode,
+                    keywords = "uninstall remove delete free storage",
+                    page = "SERVER"
+                )
+            )
+        }
 
         // ---- defaults
         if (page == OpenCodeSettingsPage.DEFAULTS) {
         SectionTitle(L.common.approvals)
-        ClaudeCard {
+        ClaudeCard(Modifier.searchableSetting(
+            SettingsSection.OPENCODE_PAGE, L.common.approvals, hint = L.opencode.settings.appliesToNewChatsAndTo,
+            keywords = "permission mode ask auto", page = "DEFAULTS"
+        )) {
             listOf(OpenCodePreferences.MODE_ASK, OpenCodePreferences.MODE_AUTO, OpenCodePreferences.MODE_DEFAULT).forEach { m ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { backend.setPermissionMode(m) }.padding(vertical = 4.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).selectable(selected = mode == m, role = Role.RadioButton) { backend.setPermissionMode(m) }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    RadioButton(selected = mode == m, onClick = { backend.setPermissionMode(m) })
+                    RadioButton(selected = mode == m, onClick = { backend.setPermissionMode(m) }, modifier = Modifier.mergedIntoRow())
                     Column {
                         Text(openCodeModeLabel(m), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                         Text(openCodeModeDescription(m), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
@@ -343,7 +315,10 @@ fun OpenCodeSettingsScreen(
             )
         }
         SectionTitle(L.opencode.settings.agentForNewChats)
-        ClaudeCard {
+        ClaudeCard(Modifier.searchableSetting(
+            SettingsSection.OPENCODE_PAGE, L.opencode.settings.agentForNewChats, hint = L.opencode.settings.buildMakesChangesPlanOnlyReads,
+            keywords = "build plan default mode", page = "DEFAULTS"
+        )) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 agents.ifEmpty {
                     listOf(ai.picodev.data.agent.opencode.OpenCodeAgent("build", "build", ""), ai.picodev.data.agent.opencode.OpenCodeAgent("plan", "plan", ""))
@@ -359,17 +334,44 @@ fun OpenCodeSettingsScreen(
 
         }
 
-        // ---- built-in providers: accounts and signing in
-        if (page == OpenCodeSettingsPage.PROVIDERS) OpenCodeProvidersPage(backend)
+        // ---- response timeout (top of Providers page, where API providers live)
+        if (page == OpenCodeSettingsPage.PROVIDERS) {
+            ai.picodev.ui.agents.AgentTimeoutCard(
+                seconds = responseTimeoutSec,
+                presets = listOf(90, 180, 300, 600, 900, 1800, 0),
+                zeroLabel = L.common.off,
+                accent = MaterialTheme.colorScheme.primary,
+                subtitle = L.opencode.settings.responseTimeoutHint,
+                onSelect = { sec ->
+                    backend.prefs.setResponseTimeoutSec(sec)
+                    toast(L.agents.timeout.saved)
+                },
+                modifier = Modifier.searchableSetting(
+                    SettingsSection.OPENCODE_PAGE,
+                    L.agents.timeout.responseTimeout,
+                    hint = L.opencode.settings.responseTimeoutHint,
+                    keywords = "timeout stall watchdog wait seconds slow model",
+                    page = "PROVIDERS"
+                )
+            )
+            OpenCodeProvidersPage(backend)
+        }
 
         // ---- custom endpoints
         // ---- manual: any OpenAI- / Anthropic-compatible API by its address (on the same page as the providers)
-        if (page == OpenCodeSettingsPage.PROVIDERS) ClaudeCard {
+        if (page == OpenCodeSettingsPage.PROVIDERS) ClaudeCard(Modifier.searchableSetting(
+            SettingsSection.OPENCODE_PAGE, L.common.manual, hint = L.opencode.settings.anyOpenaiCompatibleApiOllamaLm,
+            keywords = "custom endpoint base url ollama", page = "PROVIDERS"
+        )) {
             Text(L.common.manual, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Text(
                 L.opencode.settings.anyOpenaiCompatibleApiOllamaLm,
                 fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
             )
+            loadError?.let {
+                Text(it, color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { scope.launch { reload() } }) { Text(L.common.retry) }
+            }
             customs.forEach { p ->
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -378,22 +380,16 @@ fun OpenCodeSettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                         Text(
-                            L.opencode.settings.kindCompatibleCountModels(p.models.size, if (p.kind == "anthropic") "Anthropic" else "OpenAI") +  // i18n: keep (brand)
+                            L.opencode.settings.kindCompatibleCountModels(p.models.size, when (p.kind) { "anthropic" -> "Anthropic"; "openai-responses" -> "OpenAI Responses"; else -> "OpenAI" }) +  // i18n: keep (brand)
                                 p.models.count { it.images }.let { if (it > 0) L.opencode.settings.valueWithImages(it) else "" } +
-                                (p.api_key_hint?.let { L.opencode.settings.keyHint(it) } ?: if (p.has_api_key) L.opencode.settings.keySet else ""),
+                                (p.api_key_hint?.let { L.opencode.settings.keyHint(it) } ?: if (p.has_api_key) L.opencode.settings.keySet else "") +
+                                if (p.timeout_sec > 0) L.opencode.settings.timeoutSecondsTag(p.timeout_sec) else "",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                         )
                         Text(p.base_url, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { editing = p }) { Icon(Icons.Outlined.Edit, L.common.edit) }
-                    IconButton(onClick = {
-                        scope.launch {
-                            backend.client.deleteCustomProvider(p.id)
-                                .onSuccess { toast(L.opencode.settings.nameRemoved(p.name)); backend.refreshModels() }
-                                .onFailure { toast(L.opencode.settings.couldNotRemoveMessage(it.message), ok = false) }
-                            reload()
-                        }
-                    }) { Icon(Icons.Outlined.Delete, L.common.remove, tint = MaterialTheme.colorScheme.error) }
+                    IconButton(onClick = { removing = p }) { Icon(Icons.Outlined.Delete, L.common.remove, tint = MaterialTheme.colorScheme.error) }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -405,6 +401,25 @@ fun OpenCodeSettingsScreen(
         Spacer(Modifier.height(24.dp))
     }
 
+    removing?.let { p ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text(L.settings.agents.remove(p.name)) },
+            text = { Text(p.base_url) },
+            confirmButton = {
+                TextButton(onClick = {
+                    removing = null
+                    scope.launch {
+                        backend.client.deleteCustomProvider(p.id)
+                            .onSuccess { toast(L.opencode.settings.nameRemoved(p.name)); backend.refreshModels() }
+                            .onFailure { toast(L.opencode.settings.couldNotRemoveMessage(it.message), ok = false) }
+                        reload()
+                    }
+                }) { Text(L.common.remove) }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text(L.common.cancel) } }
+        )
+    }
     editing?.let { p ->
         CustomProviderDialog(
             backend = backend,
@@ -436,6 +451,7 @@ private enum class ModelFilter(private val labelText: () -> String) { ALL({ L.op
  * Adding or editing a custom provider. Nearly full screen: an endpoint can list hundreds of models (OpenRouter has over
  * 400), so they sit in a lazy list with search, filters and select all / none, and each added model has its chips.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCodeCustomProvider, onDismiss: () -> Unit, onSaved: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -444,6 +460,7 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
     var kind by remember { mutableStateOf(initial.kind.ifBlank { "openai" }) }
     var baseUrl by remember { mutableStateOf(initial.base_url) }
     var apiKey by remember { mutableStateOf("") }
+    var timeoutText by remember { mutableStateOf(if (initial.timeout_sec > 0) initial.timeout_sec.toString() else "") }
     // the models that will be saved, by id
     val models = remember { mutableStateMapOf<String, OpenCodeCustomModel>().apply { initial.models.forEach { put(it.id, it) } } }
     var fetched by remember { mutableStateOf<List<OpenCodeCustomModel>>(emptyList()) }
@@ -493,6 +510,7 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
                                 models[f.id] = o.copy(
                                     images = o.images || f.images,
                                     reasoning = o.reasoning || f.reasoning,
+                                    efforts = o.efforts.ifEmpty { f.efforts },
                                     context_length = o.context_length?.takeIf { it > 0 } ?: f.context_length,
                                     max_output_tokens = o.max_output_tokens?.takeIf { it > 0 } ?: f.max_output_tokens,
                                     detected = f.detected ?: o.detected
@@ -507,22 +525,41 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
     }
 
     fun save() {
+        val rawTimeout = timeoutText.trim()
+        val parsedTimeout = rawTimeout.toIntOrNull()
+        val timeoutSec = when {
+            rawTimeout.isEmpty() || parsedTimeout == 0 -> 0
+            // Keep an existing override when the timeout field has not changed.
+            parsedTimeout == initial.timeout_sec -> initial.timeout_sec
+            parsedTimeout == null || parsedTimeout < 10 -> {
+                error = L.agents.timeout.minSecondsError
+                return
+            }
+            else -> parsedTimeout.coerceAtMost(86_400)
+        }
         saving = true
         error = null
         scope.launch {
             backend.client.saveCustomProvider(
                 initial.copy(
                     name = name.trim(), kind = kind, base_url = baseUrl.trim(), api_key = apiKey.trim().ifBlank { null },
+                    timeout_sec = timeoutSec,
                     models = models.values.sortedBy { it.id.lowercase() }
                 )
-            ).onSuccess { toast("${it.name} saved"); onSaved() }
+            ).onSuccess { toast(L.settings.agents.saved(it.name)); onSaved() }
                 .onFailure { error = it.message }
             saving = false
         }
     }
 
     val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // Retain only in composition. This list can contain keys and private request headers.
+    val inputs = listOf(
+        name, kind, baseUrl, apiKey, timeoutText, models.toMap(), newModel
+    )
+    val baseline = remember { inputs }
+    val closeEditor = rememberEditorClose(inputs != baseline, saving, onDismiss, L.settings.agents.discardProvider)
+    Dialog(onDismissRequest = closeEditor, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f)
@@ -530,7 +567,7 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
             Column(Modifier.fillMaxSize()) {
                 // title and Save stay put while the list scrolls
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, L.common.close) }
+                    IconButton(onClick = closeEditor) { Icon(Icons.Outlined.Close, L.common.close) }
                     Text(
                         if (isNew) L.opencode.settings.addACustomProvider else L.opencode.settings.editName(initial.name),
                         fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
@@ -538,7 +575,7 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
                     Button(
                         onClick = { save() },
                         enabled = !saving && name.isNotBlank() && baseUrl.isNotBlank() && models.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(containerColor = OpenCodeAccent)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) { Text(if (saving) L.common.saving else L.common.save) }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)) }
@@ -548,8 +585,9 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
                         Column {
                             OutlinedTextField(name, { name = it }, label = { Text(L.common.name) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = kind == "openai", onClick = { kind = "openai" }, label = { Text("OpenAI-compatible") })
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected = kind == "openai", onClick = { kind = "openai" }, label = { Text(L.settings.agents.compatible) })
+                                FilterChip(selected = kind == "openai-responses", onClick = { kind = "openai-responses" }, label = { Text("OpenAI Responses") })  // i18n: keep (brand)
                                 FilterChip(selected = kind == "anthropic", onClick = { kind = "anthropic" }, label = { Text(L.opencode.settings.anthropic) })
                             }
                             Spacer(Modifier.height(4.dp))
@@ -564,6 +602,13 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
                                 label = { Text(if (!isNew && initial.has_api_key) L.opencode.settings.apiKeyBlankKeepsValue(initial.api_key_hint ?: L.opencode.settings.theSavedOne) else L.opencode.settings.apiKeyOptionalForLocalServers) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                timeoutText, { timeoutText = it.filter(Char::isDigit).take(5) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                label = { Text(L.opencode.settings.requestTimeoutSecondsOptional) },
+                                placeholder = { Text(L.common.default) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                             )
                         }
                     }
@@ -653,9 +698,9 @@ private fun CustomProviderDialog(backend: OpenCodeChatBackend, initial: OpenCode
 private fun ProviderModelRow(model: OpenCodeCustomModel, added: OpenCodeCustomModel?, onToggle: () -> Unit, onChange: (OpenCodeCustomModel) -> Unit) {
     val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
     val cur = added ?: model
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onToggle)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onToggle).semantics { role = Role.Checkbox; toggleableState = ToggleableState(added != null) }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = added != null, onCheckedChange = { onToggle() })
+            Checkbox(checked = added != null, onCheckedChange = { onToggle() }, modifier = Modifier.mergedIntoRow())
             Column(Modifier.weight(1f)) {
                 val title = model.name?.takeIf { it.isNotBlank() && it != model.id }
                 Text(title ?: model.id, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -663,8 +708,8 @@ private fun ProviderModelRow(model: OpenCodeCustomModel, added: OpenCodeCustomMo
                 val facts = listOfNotNull(
                     model.id.takeIf { title != null },
                     cur.context_length?.takeIf { it > 0 }?.let { "${it / 1000}K" },
-                    if (added == null) "images".takeIf { cur.images } else null,
-                    if (added == null) "reasoning".takeIf { cur.reasoning } else null,
+                    if (added == null) L.opencode.settings.images.takeIf { cur.images } else null,
+                    if (added == null) cur.efforts.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: L.common.reasoning.takeIf { cur.reasoning } else null,
                     if (added == null) L.opencode.settings.noTools.takeIf { cur.no_tools } else null
                 )
                 if (facts.isNotEmpty()) Text(facts.joinToString(" · "), fontSize = 10.5.sp, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -678,18 +723,60 @@ private fun ProviderModelRow(model: OpenCodeCustomModel, added: OpenCodeCustomMo
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelCapabilityChips(model: OpenCodeCustomModel, onChange: (OpenCodeCustomModel) -> Unit, modifier: Modifier = Modifier) {
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        CapabilityChip(L.opencode.settings.images, Icons.Outlined.Image, model.images) { onChange(model.copy(images = it)) }
-        CapabilityChip(L.common.reasoning, Icons.Outlined.Psychology, model.reasoning) { onChange(model.copy(reasoning = it)) }
-        CapabilityChip(L.opencode.settings.tools, Icons.Outlined.Build, !model.no_tools) { onChange(model.copy(no_tools = !it)) }
-        model.detected?.takeIf { it.isNotBlank() }?.let {
+    Column(modifier) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            CapabilityChip(L.opencode.settings.images, Icons.Outlined.Image, model.images) { onChange(model.copy(images = it)) }
+            CapabilityChip(L.common.reasoning, Icons.Outlined.Psychology, model.reasoning) { on ->
+                onChange(
+                    model.copy(
+                        reasoning = on,
+                        efforts = when {
+                            !on -> emptyList()
+                            model.efforts.isNotEmpty() -> model.efforts
+                            else -> DEFAULT_CUSTOM_EFFORTS
+                        }
+                    )
+                )
+            }
+            CapabilityChip(L.opencode.settings.tools, Icons.Outlined.Build, !model.no_tools) { onChange(model.copy(no_tools = !it)) }
+            model.detected?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    L.opencode.settings.autoValue(it), fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+            }
+        }
+        if (model.reasoning || model.efforts.isNotEmpty()) {
+            val active = model.efforts.toSet()
             Text(
-                L.opencode.settings.autoValue(it), fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                modifier = Modifier.align(Alignment.CenterVertically)
+                L.dsh.providers.reasoningEfforts, fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                modifier = Modifier.padding(top = 4.dp)
             )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                CUSTOM_EFFORT_LEVELS.forEach { level ->
+                    val on = level in active
+                    val label = if (level == "none") L.common.off else ai.picodev.ui.claude.effortLabel(level).replace("Extra high", "X-high")
+                    FilterChip(
+                        selected = on,
+                        onClick = {
+                            val next = if (on) active - level else active + level
+                            onChange(model.copy(efforts = CUSTOM_EFFORT_LEVELS.filter { it in next }))
+                        },
+                        label = { Text(label, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            selectedLabelColor = OpenCodeAccent
+                        )
+                    )
+                }
+            }
         }
     }
 }
+
+private val CUSTOM_EFFORT_LEVELS = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max")
+private val DEFAULT_CUSTOM_EFFORTS = listOf("low", "medium", "high")
 
 @Composable
 private fun CapabilityChip(label: String, icon: ImageVector, on: Boolean, onToggle: (Boolean) -> Unit) {
@@ -699,7 +786,7 @@ private fun CapabilityChip(label: String, icon: ImageVector, on: Boolean, onTogg
         label = { Text(label, fontSize = 11.5.sp) },
         leadingIcon = { Icon(icon, null, Modifier.size(14.dp)) },
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = OpenCodeAccent.copy(alpha = 0.16f),
+            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
             selectedLeadingIconColor = OpenCodeAccent
         )
     )

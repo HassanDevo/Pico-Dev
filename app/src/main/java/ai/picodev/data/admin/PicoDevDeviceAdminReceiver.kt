@@ -11,12 +11,12 @@ class PicoDevDeviceAdminReceiver : DeviceAdminReceiver() {
 
     override fun onEnabled(context: Context, intent: Intent) {
         super.onEnabled(context, intent)
-        Log.d(TAG, "Pico Dev Device Admin Protection ENABLED")
+        Log.d(TAG, "Pico Device Admin Protection ENABLED")
     }
 
     override fun onDisabled(context: Context, intent: Intent) {
         super.onDisabled(context, intent)
-        Log.d(TAG, "Pico Dev Device Admin Protection DISABLED")
+        Log.d(TAG, "Pico Device Admin Protection DISABLED")
     }
 
     companion object {

@@ -17,6 +17,8 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: checkOrigin,
 }
 
+// checkOrigin lets in the app (OkHttp sends no Origin) and pages served by the bridge itself (same host), never a
+// website or a WebView page from somewhere else.
 func checkOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -27,23 +29,10 @@ func checkOrigin(r *http.Request) bool {
 }
 
 type ClientConn struct {
-	ws        *websocket.Conn
-	mu        sync.Mutex
+	ws *websocket.Conn
+	mu sync.Mutex
+	// wantsCSRF: the client asked for the hub's CSRF value (?hub_csrf=1); everyone else gets hub_status without it
 	wantsCSRF bool
-}
-
-func hubStatusMessage(status, port, csrfToken, errorMsg string, logs []string, withCSRF bool) map[string]interface{} {
-	msg := map[string]interface{}{
-		"type":   "hub_status",
-		"status": status,
-		"port":   port,
-		"error":  errorMsg,
-		"logs":   logs,
-	}
-	if withCSRF {
-		msg["csrf_token"] = csrfToken
-	}
-	return msg
 }
 
 func (c *ClientConn) SendJSON(v interface{}) error {
@@ -78,6 +67,21 @@ func (h *Hub) Broadcast(msg interface{}) {
 	for client := range h.clients {
 		_ = client.SendJSON(msg)
 	}
+}
+
+// hubStatusMessage is the hub_status message; the CSRF value only for a client that asked for it.
+func hubStatusMessage(status, port, csrfToken, errorMsg string, logs []string, withCSRF bool) map[string]interface{} {
+	msg := map[string]interface{}{
+		"type":   "hub_status",
+		"status": status,
+		"port":   port,
+		"error":  errorMsg,
+		"logs":   logs,
+	}
+	if withCSRF {
+		msg["csrf_token"] = csrfToken
+	}
+	return msg
 }
 
 func (h *Hub) BroadcastHubStatus(status string, port string, csrfToken string, errorMsg string, logs []string) {

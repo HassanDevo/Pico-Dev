@@ -1,47 +1,41 @@
 package ai.picodev.ui.components
 
 import android.Manifest
-import android.content.Intent
 import android.media.MediaRecorder
 import android.os.Build
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import ai.picodev.theme.isAppInDarkTheme
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ImageNotSupported
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.HeadsetMic
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,23 +45,24 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import android.net.Uri
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import coil.compose.AsyncImage
+import ai.picodev.data.agent.queue.canSteerMessage
 import ai.picodev.domain.model.AiModel
 import ai.picodev.domain.model.ChatAttachment
 import ai.picodev.domain.model.ModelFamily
@@ -149,13 +144,24 @@ fun LiveAudioWaveform(
 }
 
 /**
- * Claude Android style unified input bar:
- * - Single rounded container enclosing text field, attachments, [+] button, model selector pill, and voice recorder / send button.
- * - Dynamic microphone icon with native MediaRecorder audio recording, stop & attach, or direct send.
+ * Lets the keyboard insert images into the box (Gboard asks the box which content it takes; without this it says
+ * "Pico Dev doesn't support image insertion here") and lets Paste take a copied image. The files go to [onUris]; any text
+ * is left for the box to insert as usual.
  */
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.pastedFilesReceiver(onUris: (List<Uri>) -> Unit): Modifier = contentReceiver(object : ReceiveContentListener {
+    override fun onReceive(transferableContent: TransferableContent): TransferableContent? {
+        val uris = mutableListOf<Uri>()
+        val rest = transferableContent.consume { item -> item.uri?.also { uris += it } != null }
+        if (uris.isNotEmpty()) onUris(uris)
+        return rest
+    }
+})
+
 @Composable
 fun ChatInputBar(
     selectedModel: AiModel,
+    agent: ai.picodev.domain.model.AgentKind,
     quota: ModelQuota?,
     thinkingPreference: ThinkingPreference,
     /** The typed text; the keyboard edits it directly, so typing never waits on the screen redrawing. */
@@ -164,6 +170,7 @@ fun ChatInputBar(
     onOpenThinkingSelector: () -> Unit,
     isStreaming: Boolean,
     isBackgroundActive: Boolean = false,
+    /** Handles the send request and clears [textFieldState] when the draft is consumed. */
     onSendMessage: (String) -> Unit,
     onStopStreaming: () -> Unit,
     attachments: List<ChatAttachment> = emptyList(),
@@ -171,22 +178,36 @@ fun ChatInputBar(
     /** Files being copied to the agent's machine: attachment id → 0..1. */
     attachmentProgress: Map<String, Float> = emptyMap(),
     onRemoveAttachment: (String) -> Unit = {},
+    onRetryAttachment: (String) -> Unit = {},
     onAddAttachment: (ChatAttachment) -> Unit = {},
     onAttachClick: () -> Unit = {},
+    /**
+     * Images or files put into the box from outside: the keyboard's clipboard or image insert (Gboard), or Paste of a
+     * copied image. They become attachments; pasted text still goes into the box. Null: the box takes text only.
+     */
+    onPasteUris: ((List<Uri>) -> Unit)? = null,
     onTranscribeAudioFile: ((File, onDone: (String) -> Unit, onError: (String) -> Unit) -> Unit)? = null,
     isTranscribingAudio: Boolean = false,
     speechManager: ai.picodev.data.audio.SpeechTranscriber? = null,
     cascadeId: String = "",
     isOnline: Boolean = true,
     isAuth: Boolean = true,
+    /** A fresh chat has an available API provider, but its current model requires sign-in. */
+    needsApiModel: Boolean = false,
     /** Shown when sending is blocked because [isOnline] is false. */
     offlineMessage: String = L.components.chatInputBar.serverIsOfflineStartTheServer,
     /** The agent cannot read audio (Claude): the mic records and transcribes to text instead of attaching a file. */
     voiceNotesAsText: Boolean = false,
-    /** The agent has no voice input (OpenCode): no dictation or voice-note buttons; Send stays in their place. */
+    /** The agent has no voice input: no dictation or voice-note buttons; Send stays in their place. */
     voiceEnabled: Boolean = true,
+    /**
+     * The agent's model takes audio (Antigravity): the mic records a voice note it hears. Off: only dictation (the
+     * speech becomes text in the box), and an inactive Send where the mic was.
+     */
+    voiceNotesEnabled: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
     /** Messages sent while the agent was working, waiting to be delivered (card above the box). */
+    messageQueue: ai.picodev.data.agent.queue.MessageQueueManager? = null,
     queuedMessages: List<ai.picodev.domain.model.QueuedMessage> = emptyList(),
     onSendQueuedNow: (String) -> Unit = {},
     onDeleteQueued: (String) -> Unit = {},
@@ -194,19 +215,28 @@ fun ChatInputBar(
     onStartVoiceCall: (() -> Unit)? = null,
     /** A voice call is running (the call button lights up and opens it). */
     voiceCallActive: Boolean = false,
+    /**
+     * The text box fills the height it is given (pass a [modifier] with a weight): a big editor, with the buttons row
+     * still at its bottom. Its button shows in the box's top-right corner from the third line of text on.
+     */
+    expanded: Boolean = false,
+    onExpandedChange: (Boolean) -> Unit = {},
+    accessories: @Composable ColumnScope.() -> Unit = {},
+    pickerVisible: Boolean = false,
+    restoreEditor: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val coroutineScope = rememberCoroutineScope()
-    val isDark = isAppInDarkTheme()
 
     // Audio recording & Speech-to-Text state
     var recordMode by remember { mutableStateOf(AudioRecordMode.VOICE_NOTE) }
     var isLiveDictating by remember { mutableStateOf(false) }
     var isDictationPaused by remember { mutableStateOf(false) }
     var baseTextBeforeDictation by remember { mutableStateOf("") }
+    var originalDraft by remember { mutableStateOf<TextFieldValue?>(null) }
+    var speechSession by remember { mutableIntStateOf(0) }
+    var finalizedSpeech by remember { mutableStateOf("") }
     var pendingActionAfterPermission by remember { mutableStateOf<String?>(null) }
 
     var isRecordingAudio by remember { mutableStateOf(false) }
@@ -229,13 +259,22 @@ fun ChatInputBar(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(cascadeId, speechManager) {
         onDispose {
-            try {
-                mediaRecorder?.stop()
-                mediaRecorder?.release()
-            } catch (_: Exception) {}
-            speechManager?.cancelTranscriptionSession()
+            speechSession++
+            recordingJob?.cancel()
+            pendingActionAfterPermission = null
+            mediaRecorder?.let {
+                runCatching { it.stop() }
+                runCatching { it.release() }
+            }
+            mediaRecorder = null
+            currentRecordingFile?.delete()
+            currentRecordingFile = null
+            if (isRecordingAudio || isLiveDictating) speechManager?.cancelTranscriptionSession()
+            isRecordingAudio = false
+            isLiveDictating = false
+            originalDraft = null
         }
     }
 
@@ -352,7 +391,8 @@ fun ChatInputBar(
             when (pendingActionAfterPermission) {
                 "LIVE_DICTATION" -> startLiveDictationAction()
                 "AUTO_TRANSCRIBE" -> startAutoTranscribeAction()
-                else -> startAudioRecording()
+                "AUDIO_RECORDING" -> startAudioRecording()
+                else -> Unit
             }
         } else {
             Toast.makeText(context, L.components.chatInputBar.microphonePermissionRequiredForSpeech, Toast.LENGTH_SHORT).show()
@@ -375,24 +415,30 @@ fun ChatInputBar(
     }
 
     fun cancelAudioRecording() {
-        if (recordMode == AudioRecordMode.TRANSCRIBE) {
-            speechManager?.cancelTranscriptionSession()
+        speechSession++
+        if (recordMode != AudioRecordMode.VOICE_NOTE) speechManager?.cancelTranscriptionSession()
+        if (isLiveDictating) {
+            originalDraft?.let { draft ->
+                textFieldState.edit {
+                    replace(0, length, draft.text)
+                    selection = draft.selection
+                }
+            }
+            isLiveDictating = false
+            isDictationPaused = false
         }
+        originalDraft = null
         val file = currentRecordingFile
         recordingJob?.cancel()
-        try {
-            mediaRecorder?.stop()
-            mediaRecorder?.release()
-        } catch (_: Exception) {}
-        finally {
-            mediaRecorder = null
-            isRecordingAudio = false
-            isRecordingPaused = false
-            currentRecordingFile = null
-            recordingDurationSeconds = 0
-            waveformAmplitudes.clear()
-            recordMode = AudioRecordMode.VOICE_NOTE
-        }
+        runCatching { mediaRecorder?.stop() }
+        runCatching { mediaRecorder?.release() }
+        mediaRecorder = null
+        isRecordingAudio = false
+        isRecordingPaused = false
+        currentRecordingFile = null
+        recordingDurationSeconds = 0
+        waveformAmplitudes.clear()
+        recordMode = AudioRecordMode.VOICE_NOTE
         file?.delete()
     }
 
@@ -414,13 +460,15 @@ fun ChatInputBar(
             return
         }
 
+        val session = ++speechSession
         baseTextBeforeDictation = textFieldState.text.toString()
+        originalDraft = TextFieldValue(baseTextBeforeDictation, textFieldState.selection)
         isLiveDictating = true
         isDictationPaused = false
         recordMode = AudioRecordMode.LIVE_DICTATION
 
-        val selStart = textFieldState.selection.start.coerceIn(0, textFieldState.text.length)
-        val selEnd = textFieldState.selection.end.coerceIn(0, textFieldState.text.length)
+        val selStart = textFieldState.selection.min.coerceIn(0, textFieldState.text.length)
+        val selEnd = textFieldState.selection.max.coerceIn(0, textFieldState.text.length)
         val pre = textFieldState.text.substring(0, selStart)
         val post = textFieldState.text.substring(selEnd)
 
@@ -429,18 +477,21 @@ fun ChatInputBar(
             cascadeId = cascadeId,
             preCursorText = pre,
             postCursorText = post,
-            onPartialText = { partial ->
+            onPartialText = partial@{ partial ->
+                if (session != speechSession) return@partial
                 val sep = if (baseTextBeforeDictation.isNotBlank() && !baseTextBeforeDictation.endsWith(" ")) " " else ""
                 val combined = baseTextBeforeDictation + sep + partial
                 textFieldState.setTextAndPlaceCursorAtEnd(combined)
             },
-            onFinalText = { finalText ->
+            onFinalText = finalResult@{ finalText ->
+                if (session != speechSession) return@finalResult
                 val sep = if (baseTextBeforeDictation.isNotBlank() && !baseTextBeforeDictation.endsWith(" ")) " " else ""
                 val combined = baseTextBeforeDictation + sep + finalText
                 textFieldState.setTextAndPlaceCursorAtEnd(combined)
                 baseTextBeforeDictation = combined
             },
-            onError = { err ->
+            onError = error@{ err ->
+                if (session != speechSession) return@error
                 Toast.makeText(context, L.components.chatInputBar.dictationErr(err), Toast.LENGTH_SHORT).show()
                 isLiveDictating = false
                 isDictationPaused = false
@@ -451,13 +502,11 @@ fun ChatInputBar(
     startLiveDictationAction = { startLiveDictation() }
 
     fun stopLiveDictation() {
-        speechManager?.stopTranscriptionSession { finalText ->
-            if (finalText.isNotBlank()) {
-                val sep = if (baseTextBeforeDictation.isNotBlank() && !baseTextBeforeDictation.endsWith(" ")) " " else ""
-                val combined = baseTextBeforeDictation + sep + finalText
-                textFieldState.setTextAndPlaceCursorAtEnd(combined)
-            }
-        }
+        // The field already shows every utterance (finals via onFinalText, the unfinished one via onPartialText), so
+        // stop adds nothing; appending the stop text again duplicated it once the utterance had been finalized.
+        speechSession++
+        originalDraft = null
+        speechManager?.stopTranscriptionSession()
         isLiveDictating = false
         isDictationPaused = false
         recordMode = AudioRecordMode.VOICE_NOTE
@@ -481,6 +530,8 @@ fun ChatInputBar(
             return
         }
 
+        val session = ++speechSession
+        finalizedSpeech = ""
         baseTextBeforeDictation = textFieldState.text.toString()
         recordMode = AudioRecordMode.TRANSCRIBE
         isRecordingAudio = true
@@ -498,8 +549,8 @@ fun ChatInputBar(
             }
         }
 
-        val selStart = textFieldState.selection.start.coerceIn(0, textFieldState.text.length)
-        val selEnd = textFieldState.selection.end.coerceIn(0, textFieldState.text.length)
+        val selStart = textFieldState.selection.min.coerceIn(0, textFieldState.text.length)
+        val selEnd = textFieldState.selection.max.coerceIn(0, textFieldState.text.length)
         val pre = textFieldState.text.substring(0, selStart)
         val post = textFieldState.text.substring(selEnd)
 
@@ -509,12 +560,12 @@ fun ChatInputBar(
             preCursorText = pre,
             postCursorText = post,
             onPartialText = { /* In auto transcribe mode, we finalize upon tapping stop */ },
-            onFinalText = { finalText ->
-                val sep = if (baseTextBeforeDictation.isNotBlank() && !baseTextBeforeDictation.endsWith(" ")) " " else ""
-                val combined = baseTextBeforeDictation + sep + finalText
-                textFieldState.setTextAndPlaceCursorAtEnd(combined)
+            // Keep interim utterances out of the draft until the user accepts them.
+            onFinalText = { text ->
+                if (session == speechSession) finalizedSpeech = "$finalizedSpeech $text".trim()
             },
-            onError = { err ->
+            onError = error@{ err ->
+                if (session != speechSession) return@error
                 Toast.makeText(context, L.components.chatInputBar.transcribeErr(err), Toast.LENGTH_SHORT).show()
                 cancelAudioRecording()
             }
@@ -522,26 +573,43 @@ fun ChatInputBar(
     }
     startAutoTranscribeAction = { startAutoTranscribe() }
 
+    val attachmentsBusy = isUploadingAttachment || attachmentProgress.isNotEmpty()
+    val blocked = when {
+        !isAuth -> L.components.chatInputBar.pleaseSignInFirstToSend
+        attachmentsBusy -> L.components.chatInputBar.waitUntilTheAttachmentsAreReady
+        attachments.any { it.reference && it.path.isBlank() } -> L.common.failed + " · " + L.common.retry
+        isTranscribingAudio -> L.components.chatInputBar.transcribingAudioViaAgyHub
+        !isOnline -> offlineMessage
+        else -> null
+    }
+    val currentBlock by rememberUpdatedState(blocked)
+    val submit by rememberUpdatedState(onSendMessage)
+    fun sendDraft() {
+        val reason = currentBlock
+        if (reason != null) {
+            Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isLiveDictating) stopLiveDictation()
+        submit(textFieldState.text.toString().trim())
+    }
+
     fun stopAudioRecording(andSend: Boolean) {
         val currentMode = recordMode
         val dur = recordingDurationSeconds
         recordingJob?.cancel()
 
         if (currentMode == AudioRecordMode.TRANSCRIBE) {
-            speechManager?.stopTranscriptionSession { finalText ->
-                if (finalText.isNotBlank()) {
-                    val cur = baseTextBeforeDictation
-                    val sep = if (cur.isNotBlank() && !cur.endsWith(" ")) " " else ""
-                    val combined = cur + sep + finalText
-                    textFieldState.setTextAndPlaceCursorAtEnd(combined)
-                    if (andSend) {
-                        if (!isAuth) {
-                            Toast.makeText(context, L.components.chatInputBar.pleaseSignInFirstToSend, Toast.LENGTH_SHORT).show()
-                        } else {
-                            onSendMessage(combined.trim())
-                            textFieldState.clearText()
-                        }
-                    }
+            val session = speechSession
+            speechManager?.stopTranscriptionSession { tail ->
+                if (session != speechSession) return@stopTranscriptionSession
+                speechSession++
+                val spoken = "$finalizedSpeech $tail".trim()
+                if (spoken.isNotEmpty()) {
+                    val draft = textFieldState.text.toString()
+                    val sep = if (draft.isNotBlank() && !draft.endsWith(" ")) " " else ""
+                    textFieldState.setTextAndPlaceCursorAtEnd(draft + sep + spoken)
+                    if (andSend && draft == baseTextBeforeDictation) sendDraft()
                 } else {
                     Toast.makeText(context, L.components.chatInputBar.noSpeechRecognized, Toast.LENGTH_SHORT).show()
                 }
@@ -555,12 +623,14 @@ fun ChatInputBar(
         }
 
         val file = currentRecordingFile
-        try {
+        val stopped = try {
             mediaRecorder?.stop()
-            mediaRecorder?.release()
+            true
         } catch (e: Exception) {
             Log.w("ChatInputBar", "Error stopping recorder: ${e.message}")
+            false
         } finally {
+            runCatching { mediaRecorder?.release() }
             mediaRecorder = null
             isRecordingAudio = false
             isRecordingPaused = false
@@ -570,7 +640,7 @@ fun ChatInputBar(
             recordMode = AudioRecordMode.VOICE_NOTE
         }
 
-        if (file != null && file.exists() && file.length() > 0) {
+        if (stopped && file != null && file.exists() && file.length() > 0) {
             val att = ChatAttachment(
                 id = UUID.randomUUID().toString(),
                 name = "Voice Note (${formatAudioDuration(dur)})",
@@ -581,863 +651,229 @@ fun ChatInputBar(
                 mimeType = "audio/mp4"
             )
 
-            if (andSend) {
-                if (!isAuth) {
-                    Toast.makeText(context, L.components.chatInputBar.pleaseSignInFirstToSend, Toast.LENGTH_SHORT).show()
-                    onAddAttachment(att)
-                } else {
-                    onAddAttachment(att)
-                    val trimmed = textFieldState.text.toString().trim()
-                    onSendMessage(trimmed)
-                    textFieldState.clearText()
-                }
-            } else {
-                onAddAttachment(att)
-            }
+            onAddAttachment(att)
+            if (andSend) sendDraft()
+        } else {
+            file?.delete()
+            Toast.makeText(context, L.components.chatInputBar.recordVoiceNote + " · " + L.common.failed, Toast.LENGTH_SHORT).show()
         }
     }
 
     // derived, so the bar redraws only when the box turns empty / non-empty, not on every key press
     val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotBlank() } }
     val canSend = hasText || attachments.isNotEmpty()
-    // attachments still being prepared or copied must be ready first (they go with the message)
-    val attachmentsBusy = isUploadingAttachment || attachmentProgress.isNotEmpty()
+    val appQueue = messageQueue?.view?.collectAsState()?.value
+    val queueEnabled = messageQueue?.settings?.collectAsState()?.value?.enabled == true
+    val steerableDraft by remember(textFieldState) { derivedStateOf { canSteerMessage(textFieldState.text) } }
+    val steering = messageQueue?.canSteerFromComposer?.collectAsState()?.value == true && steerableDraft
+    val addingToQueue = queueEnabled && !steering && (isStreaming || isBackgroundActive || appQueue != null)
     val familyColor = if (selectedModel.family == ModelFamily.CLAUDE) ClaudeTerracotta else GeminiBlue
-    val fileLinkHandler = LocalFileLinkHandler.current
-    var previewImageUrl by remember { mutableStateOf<String?>(null) }
-
-    if (previewImageUrl != null) {
-        FullScreenImageDialog(
-            imageUrl = previewImageUrl!!,
-            title = L.components.chatInputBar.attachmentPreview,
-            onDismiss = { previewImageUrl = null }
-        )
+    val voice = isRecordingAudio || isLiveDictating || isTranscribingAudio
+    val cancelPress = remember { MutableInteractionSource() }
+    val cancelling by cancelPress.collectIsPressedAsState()
+    val paste = remember(onPasteUris) { onPasteUris?.let { Modifier.pastedFilesReceiver(it) } ?: Modifier }
+    val action = when {
+        canSend && addingToQueue -> ComposerAction.Queue
+        canSend -> ComposerAction.Send
+        isStreaming -> ComposerAction.Stop
+        !voiceEnabled || !voiceNotesEnabled || voice -> ComposerAction.Inactive
+        voiceNotesAsText -> ComposerAction.Transcribe
+        else -> ComposerAction.Record
     }
+    LaunchedEffect(isRecordingAudio) { if (isRecordingAudio && expanded) onExpandedChange(false) }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            QueuedMessagesCard(
-                messages = queuedMessages,
-                onSendNow = onSendQueuedNow,
-                onDelete = onDeleteQueued,
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
-
-            // Claude-style unified rounded input card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = ai.picodev.theme.AppColors.card,
-                border = BorderStroke(
-                    1.dp,
-                    if (isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-                )
+    val overlays = LocalChatOverlays.current
+    DisposableEffect(overlays) {
+        onDispose { overlays?.inputHeightPx = 0 }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Share one bounded area for notices, pending decisions, files and both kinds
+        // of queue. The field and its action row never scroll away with this column.
+        val editorReserve = if (isLiveDictating) 192.dp else 144.dp
+        val accessoryLimit = minOf(maxHeight * .60f, (maxHeight - editorReserve).coerceAtLeast(0.dp))
+        val accessoryScroll = key(cascadeId) { rememberScrollState() }
+        Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
+            // Keep the footer measured so opening / never moves the feed or the
+            // editor. Covered controls (including the agent picker) cannot be tapped.
+            val accessoriesVisible = overlays?.dismissSlash == null
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = accessoryLimit)
+                    .hiddenWhileOffscreen(accessoriesVisible)
+                    .layout { measurable, constraints ->
+                        val child = measurable.measure(constraints)
+                        layout(child.width, child.height) {
+                            if (accessoriesVisible) child.place(0, 0)
+                        }
+                    }
+                    .verticalScroll(accessoryScroll)
             ) {
-                if (isRecordingAudio) {
-                    val infiniteTransition = rememberInfiniteTransition(label = "recPulse")
-                    val pulseAlpha by infiniteTransition.animateFloat(
-                        initialValue = 0.25f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(600, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "recAlpha"
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Pulsing red recording dot (steady amber if paused)
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isRecordingPaused) ai.picodev.theme.AppColors.warning
-                                    else ai.picodev.theme.AppColors.danger.copy(alpha = pulseAlpha)
-                                )
-                        )
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // Duration timer
-                        Text(
-                            text = formatAudioDuration(recordingDurationSeconds),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (isRecordingPaused) ai.picodev.theme.AppColors.warning else MaterialTheme.colorScheme.onSurface
-                        )
-
-                        if (recordMode == AudioRecordMode.TRANSCRIBE) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = ClaudeTerracotta.copy(alpha = 0.15f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(10.dp),
-                                        tint = ClaudeTerracotta
-                                    )
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Text(
-                                        text = L.components.chatInputBar.transcribe,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = ClaudeTerracotta
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // Real-time live audio waveform visualizer based on speaking volume
-                        LiveAudioWaveform(
-                            amplitudes = waveformAmplitudes,
-                            isPaused = isRecordingPaused,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(26.dp)
-                                .padding(horizontal = 4.dp),
-                            barColor = if (isRecordingPaused) ai.picodev.theme.AppColors.warning else ai.picodev.theme.AppColors.danger
-                        )
-
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        // 1. Pause / Resume button
-                        Surface(
-                            onClick = { togglePauseAudioRecording() },
-                            shape = CircleShape,
-                            color = if (isRecordingPaused) ai.picodev.theme.AppColors.warning.copy(alpha = 0.15f) else MaterialTheme.colorScheme.background,
-                            border = BorderStroke(1.dp, if (isRecordingPaused) ai.picodev.theme.AppColors.warning else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isRecordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                    contentDescription = if (isRecordingPaused) L.components.chatInputBar.resume else L.common.pause,
-                                    tint = if (isRecordingPaused) ai.picodev.theme.AppColors.warning else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        // 2. Cancel / Discard
-                        IconButton(
-                            onClick = { cancelAudioRecording() },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = L.components.chatInputBar.cancelRecording,
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        // 3. Stop & Attach
-                        Surface(
-                            onClick = { stopAudioRecording(andSend = false) },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.background,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Stop,
-                                    contentDescription = L.components.chatInputBar.stopAttach,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // 4. Send directly
-                        Surface(
-                            onClick = { stopAudioRecording(andSend = true) },
-                            shape = CircleShape,
-                            color = ClaudeTerracotta,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.ArrowUpward,
-                                    contentDescription = L.components.chatInputBar.sendVoiceNote,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                    ) {
-                        // Live Dictation Listening Banner with Pause / Resume and Stop
-                        if (isLiveDictating) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isDictationPaused) ai.picodev.theme.AppColors.warning.copy(alpha = 0.12f) else GeminiBlue.copy(alpha = 0.12f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isDictationPaused) ai.picodev.theme.AppColors.warning.copy(alpha = 0.4f) else GeminiBlue.copy(alpha = 0.4f)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isDictationPaused) ai.picodev.theme.AppColors.warning else ai.picodev.theme.AppColors.danger)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (isDictationPaused) L.components.chatInputBar.dictationPausedTapResumeToSpeak else L.components.chatInputBar.listeningSpeakNow,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-
-                                    // Pause / Resume button
-                                    Surface(
-                                        onClick = {
-                                            if (isDictationPaused) {
-                                                speechManager?.resumeTranscriptionSession()
-                                                isDictationPaused = false
-                                            } else {
-                                                speechManager?.pauseTranscriptionSession()
-                                                isDictationPaused = true
-                                            }
-                                        },
-                                        shape = CircleShape,
-                                        color = if (isDictationPaused) ai.picodev.theme.AppColors.warning.copy(alpha = 0.18f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                                        modifier = Modifier.size(26.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = if (isDictationPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                                contentDescription = if (isDictationPaused) L.components.chatInputBar.resume else L.common.pause,
-                                                tint = if (isDictationPaused) ai.picodev.theme.AppColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.width(6.dp))
-
-                                    // Stop button
-                                    Surface(
-                                        onClick = { stopLiveDictation() },
-                                        shape = CircleShape,
-                                        color = ai.picodev.theme.AppColors.danger.copy(alpha = 0.12f),
-                                        modifier = Modifier.size(26.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Default.Stop,
-                                                contentDescription = L.common.stop,
-                                                tint = ai.picodev.theme.AppColors.danger,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Audio Transcribing Banner
-                        if (isTranscribingAudio) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = ClaudeTerracotta.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, ClaudeTerracotta.copy(alpha = 0.4f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 2.dp,
-                                        color = ClaudeTerracotta
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = L.components.chatInputBar.transcribingAudioViaAgyHub,
-                                        fontSize = 12.sp,
-                                        color = ClaudeTerracotta,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-
-                        // 1. Text Field Area on Top
-                        TextField(
-                        state = textFieldState,
-                        placeholder = {
-                            Text(
-                                text = L.components.chatInputBar.replyToValue(selectedModel.displayName.split(" ").firstOrNull() ?: L.components.chatInputBar.gemini),
-                                fontSize = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            cursorColor = ClaudeTerracotta
-                        ),
-                        textStyle = TextStyle(
-                            fontSize = 15.sp,
-                            lineHeight = 21.sp
-                        ),
-                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default)
-                    )
-
-                    // 2. Attachments Preview (if any)
-                    if (attachments.isNotEmpty() || isUploadingAttachment) {
+                accessories()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                    if (isTranscribingAudio) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isUploadingAttachment) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.background,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                            color = ClaudeTerracotta
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = L.components.chatInputBar.preparingAttachment,
-                                            fontSize = 11.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            for (att in attachments) {
-                                val isImg = isImageAttachment(att)
-                                val copyProgress = attachmentProgress[att.id]
-
-                                val imgSource = remember(att) {
-                                    when {
-                                        !att.localUri.isNullOrBlank() -> att.localUri
-                                        !att.url.isNullOrBlank() -> att.url
-                                        att.path.isNotBlank() -> if (att.path.startsWith("file://") || att.path.startsWith("http")) att.path else "file://${att.path}"
-                                        else -> null
-                                    }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.background,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        // Clickable preview + name container
-                                        Row(
-                                            modifier = Modifier
-                                                .clickable {
-                                                    if (att.reference && !isImg) {
-                                                        // a file on the agent's machine: opened like any file link (encoded, the handler decodes);
-                                                        // still copying: nothing to open yet
-                                                        if (att.path.isNotBlank()) fileLinkHandler.onOpenFile(java.net.URLEncoder.encode(att.path, "UTF-8"))
-                                                        return@clickable
-                                                    }
-                                                    val ext = (att.name.ifBlank { att.path }).substringAfterLast('.', "").lowercase()
-                                                    val isText = att.mimeType?.startsWith("text/") == true ||
-                                                            att.mimeType?.contains("json") == true ||
-                                                            att.mimeType?.contains("javascript") == true ||
-                                                            att.mimeType?.contains("xml") == true ||
-                                                            att.mimeType?.contains("yaml") == true ||
-                                                            att.mimeType?.contains("toml") == true ||
-                                                            ext in listOf("txt", "md", "markdown", "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "html", "css", "json", "xml", "yaml", "yml", "toml", "sh", "bash", "c", "cpp", "h", "hpp", "rs", "go", "sql", "gradle", "properties", "conf", "ini", "log", "env")
-                                                    if (isImg && imgSource != null) {
-                                                        previewImageUrl = imgSource
-                                                    } else if (isText) {
-                                                        val targetPath = when {
-                                                            att.path.isNotBlank() -> att.path
-                                                            !att.localUri.isNullOrBlank() -> att.localUri
-                                                            else -> att.name
-                                                        }
-                                                        fileLinkHandler.onOpenFile(targetPath)
-                                                    } else {
-                                                        try {
-                                                            val uri = when {
-                                                                !att.url.isNullOrBlank() && (att.url.startsWith("content://") || att.url.startsWith("file://")) -> Uri.parse(att.url)
-                                                                att.path.isNotBlank() && File(att.path).exists() -> {
-                                                                    val file = File(att.path)
-                                                                    androidx.core.content.FileProvider.getUriForFile(
-                                                                        context,
-                                                                        "${context.packageName}.fileprovider",
-                                                                        file
-                                                                    )
-                                                                }
-                                                                !att.url.isNullOrBlank() -> Uri.parse(att.url)
-                                                                else -> null
-                                                            }
-                                                            if (uri != null) {
-                                                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                                    setDataAndType(uri, att.mimeType ?: "*/*")
-                                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                                }
-                                                                context.startActivity(Intent.createChooser(intent, L.components.chatInputBar.openName(att.name)))
-                                                            } else {
-                                                                Toast.makeText(context, att.name, Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        } catch (e: Exception) {
-                                                            Toast.makeText(context, L.components.chatInputBar.cannotOpenMessage(e.message), Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
-                                                }
-                                                .padding(start = 5.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (isImg && imgSource != null) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                ) {
-                                                    AsyncImage(
-                                                        model = imgSource,
-                                                        contentDescription = att.name,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                }
-                                            } else if (att.isAudio) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Mic,
-                                                    contentDescription = null,
-                                                    tint = ClaudeTerracotta,
-                                                    modifier = Modifier.size(20.dp).padding(start = 4.dp)
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Outlined.InsertDriveFile,
-                                                    contentDescription = null,
-                                                    tint = ClaudeTerracotta,
-                                                    modifier = Modifier.size(20.dp).padding(start = 4.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Column(modifier = Modifier.widthIn(max = 130.dp)) {
-                                                Text(
-                                                    text = att.name,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                // a file sent by path: its size, or how far its copy to the agent's machine is
-                                                if (copyProgress != null) {
-                                                    Text(
-                                                        text = "Copying ${(copyProgress * 100).toInt()}%",
-                                                        fontSize = 10.5.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1
-                                                    )
-                                                    LinearProgressIndicator(
-                                                        progress = { copyProgress },
-                                                        modifier = Modifier
-                                                            .width(110.dp)
-                                                            .padding(top = 2.dp)
-                                                            .height(3.dp)
-                                                            .clip(RoundedCornerShape(2.dp)),
-                                                        color = ClaudeTerracotta
-                                                    )
-                                                } else if (att.reference && att.size > 0) {
-                                                    Text(
-                                                        text = ai.picodev.data.files.FileKinds.formatSize(att.size),
-                                                        fontSize = 10.5.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.width(2.dp))
-                                        IconButton(
-                                            onClick = { onRemoveAttachment(att.id) },
-                                            modifier = Modifier.size(24.dp).padding(end = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Close,
-                                                contentDescription = L.common.remove,
-                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // a text-only model gets no image: OpenCode tells it the file could not be read. Sending stays allowed.
-                    if (selectedModel.supportsImages == false && attachments.any { isImageAttachment(it) }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onOpenModelSelector)
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ImageNotSupported,
-                                contentDescription = null,
-                                tint = ClaudeTerracotta,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = L.components.chatInputBar.displaynameCantReadImagesSoIt(selectedModel.displayName),
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(L.components.chatInputBar.transcribingAudioViaAgyHub, style = ChatType.subtitle,
+                                color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }
                     }
-
-                    // 3. Bottom Action Row: [+] [Model Chip] ... [Voice / Send / Stop Button]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 4.dp, end = 4.dp, bottom = 2.dp, top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = attachments.isNotEmpty() || isUploadingAttachment,
+                        enter = fadeIn(tween(180)) + expandVertically(
+                            spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow), Alignment.Bottom
+                        ),
+                        exit = fadeOut(tween(120)) + shrinkVertically(
+                            spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), Alignment.Bottom
+                        )
                     ) {
-                        // [+] Attachment Button
-                        Surface(
-                            onClick = onAttachClick,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.background,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Add,
-                                    contentDescription = L.components.chatInputBar.addAttachments,
-                                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            ComposerAttachments(attachments, isUploadingAttachment, attachmentProgress,
+                                onRemoveAttachment, onRetryAttachment, selectedModel, onOpenModelSelector)
                         }
-
-                        // Middle Area: Model Selector Pill (takes up to 100% of the available space between [+] and right actions)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Surface(
-                                onClick = {
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    onOpenModelSelector()
-                                },
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.background,
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = familyColor,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = selectedModel.displayName,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-
-                                    // 5h or 7d share left (picked in the model sheet; 7d when the model has no 5h limit)
-                                    val left = quota?.pillRemaining
-                                    val pctText = quota?.pillText
-                                    if (left != null && pctText != null) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        // same colour as the model picker's meter for this limit
-                                        val badgeColor = ai.picodev.ui.models.quotaLeftColor(left)
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(badgeColor.copy(alpha = 0.15f))
-                                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        ) {
-                                            Text(
-                                                text = if (quota?.pillIsWeekly == true) "7d $pctText" else pctText,
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = badgeColor
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = L.components.chatInputBar.switchModel,
-                                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = messageQueue != null && appQueue != null,
+                        enter = queueEnter(), exit = queueExit()
+                    ) {
+                        if (messageQueue != null && appQueue != null) AppQueueCard(messageQueue, appQueue, queueEnabled)
+                    }
+                    QueuedMessagesCard(queuedMessages, onSendQueuedNow, onDeleteQueued)
+                }
+            }
+            val gap = if (appQueue != null || queuedMessages.isNotEmpty() || attachments.isNotEmpty()) 8.dp else 14.dp
+            Column(
+                Modifier.fillMaxWidth().weight(1f, fill = expanded)
+                    .onSizeChanged { overlays?.inputHeightPx = it.height }
+                    .padding(start = 14.dp, end = 14.dp, top = gap, bottom = 10.dp)
+                    .composerPanel(voice, cancelling)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                if (isRecordingAudio) {
+                    RecordingControls(
+                        recordingDurationSeconds, waveformAmplitudes, isRecordingPaused,
+                        recordMode == AudioRecordMode.TRANSCRIBE, cancelPress,
+                        onPause = ::togglePauseAudioRecording, onCancel = ::cancelAudioRecording,
+                        onAttach = { stopAudioRecording(andSend = false) },
+                        onSend = { stopAudioRecording(andSend = true) },
+                        onStopAgent = if (isStreaming) onStopStreaming else null
+                    )
+                } else {
+                    if (isLiveDictating) {
+                        Row(Modifier.fillMaxWidth().heightIn(max = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (isDictationPaused) L.components.chatInputBar.dictationPausedTapResumeToSpeak
+                                else L.components.chatInputBar.listeningSpeakNow,
+                                style = ChatType.subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                color = if (isDictationPaused) AppColors.warning else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f).padding(start = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }
+                            )
+                            IconButton(onClick = {
+                                if (isDictationPaused) speechManager?.resumeTranscriptionSession()
+                                else speechManager?.pauseTranscriptionSession()
+                                isDictationPaused = !isDictationPaused
+                            }) {
+                                Icon(if (isDictationPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    if (isDictationPaused) L.components.chatInputBar.resume else L.common.pause)
                             }
-                        }
-
-                        // Live voice call with the agent (Antigravity voice mode); also while the agent works
-                        if (onStartVoiceCall != null && !isRecordingAudio && !isLiveDictating) {
-                            Surface(
-                                onClick = onStartVoiceCall,
-                                shape = CircleShape,
-                                color = if (voiceCallActive) GeminiBlue else MaterialTheme.colorScheme.background,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (voiceCallActive) GeminiBlue else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                                ),
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.HeadsetMic,
-                                        contentDescription = if (voiceCallActive) L.components.chatInputBar.openVoiceCall else L.components.chatInputBar.startVoiceCall,
-                                        tint = if (voiceCallActive) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                            IconButton(onClick = ::cancelAudioRecording, interactionSource = cancelPress) {
+                                Icon(Icons.Outlined.Close, L.components.chatInputBar.cancelRecording, tint = MaterialTheme.colorScheme.error)
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-
-                        // Dedicated Speech-to-Text Live Dictation Button (AGY Hub)
-                        if (voiceEnabled && !isStreaming && !isRecordingAudio) {
-                            Surface(
-                                onClick = {
-                                    if (isLiveDictating) {
-                                        stopLiveDictation()
-                                    } else {
-                                        startLiveDictation()
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (isLiveDictating) GeminiBlue.copy(alpha = 0.15f) else MaterialTheme.colorScheme.background,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isLiveDictating) GeminiBlue.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                                ),
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
-                                        contentDescription = if (isLiveDictating) L.components.chatInputBar.stopDictation else L.components.chatInputBar.liveDictation,
-                                        tint = if (isLiveDictating) GeminiBlue else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-
-                        // Action Button (Send / Stop / Voice Recorder). While the agent works, a typed message is
-                        // sent (it is queued, or injected by Claude); Stop shows when the box is empty.
-                        if (isStreaming && !canSend) {
-                            Surface(
-                                onClick = onStopStreaming,
-                                shape = CircleShape,
-                                color = ClaudeTerracotta,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Stop,
-                                        contentDescription = L.common.stop,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        } else if (canSend) {
-                            // can't send yet (signed out, offline, attachments loading): the same faint circle as the inactive
-                            // Send, so the arrow (textSecondary) stays visible; it used to be textSecondary on textSecondary
-                            val sendBlocked = !isAuth || !isOnline || attachmentsBusy
-                            val sendBtnColor = if (sendBlocked) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f) else if (isBackgroundActive) ai.picodev.theme.AppColors.warning else ClaudeTerracotta
-                            Surface(
-                                onClick = {
-                                    val trimmed = textFieldState.text.toString().trim()
-                                        if (!isAuth) {
-                                            Toast.makeText(context, L.components.chatInputBar.pleaseSignInFirstToSend, Toast.LENGTH_SHORT).show()
-                                            return@Surface
-                                        }
-                                        if (attachmentsBusy) {
-                                            Toast.makeText(context, L.components.chatInputBar.waitUntilTheAttachmentsAreReady, Toast.LENGTH_SHORT).show()
-                                            return@Surface
-                                        }
-                                        if (!isOnline) {
-                                            Toast.makeText(context, offlineMessage, Toast.LENGTH_SHORT).show()
-                                            return@Surface
-                                        }
-                                        if (isLiveDictating) {
-                                            stopLiveDictation()
-                                        }
-                                        onSendMessage(trimmed)
-                                        textFieldState.clearText()
-                                },
-                                shape = CircleShape,
-                                color = sendBtnColor,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowUpward,
-                                        contentDescription = L.common.send,
-                                        tint = if (sendBlocked) ai.picodev.theme.AppColors.textSecondary else if (isBackgroundActive) ai.picodev.theme.AppColors.onBackground else Color.White,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        } else if (!voiceEnabled) {
-                            // no voice input for this agent: an inactive Send until something is typed
-                            Surface(
-                                onClick = {},
-                                enabled = false,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowUpward,
-                                        contentDescription = L.common.send,
-                                        tint = ai.picodev.theme.AppColors.textSecondary,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        } else {
-                            // Claude-style Microphone Voice Recorder Button
-                            val voiceBgColor = ai.picodev.theme.AppColors.onBackground
-                            val voiceIconColor = ai.picodev.theme.AppColors.background
-
-                            Surface(
-                                onClick = {
-                                    if (voiceNotesAsText) {
-                                        startAutoTranscribe()
-                                    } else {
-                                        recordMode = AudioRecordMode.VOICE_NOTE
-                                        triggerMicClick()
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = voiceBgColor,
-                                shadowElevation = 1.dp,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Mic,
-                                        contentDescription = if (voiceNotesAsText) L.components.chatInputBar.recordAndTranscribe else L.components.chatInputBar.recordVoiceNote,
-                                        tint = voiceIconColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                            IconButton(onClick = ::stopLiveDictation) {
+                                Icon(Icons.Default.Stop, L.components.chatInputBar.stopDictation)
                             }
                         }
                     }
+                    ComposerEditor(
+                        state = textFieldState, hint = L.components.chatInputBar.replyToValue(agent.label()),
+                        requester = focusRequester, paste = paste, expanded = expanded, onExpandedChange = onExpandedChange,
+                        voice = voice, cancelling = cancelling, pickerVisible = pickerVisible, restoreEditor = restoreEditor,
+                        modifier = Modifier.weight(1f, fill = expanded)
+                    )
+                    val sending = action == ComposerAction.Send || action == ComposerAction.Queue
+                    ComposerActions(
+                        name = selectedModel.displayName, quota = quota, familyColor = familyColor,
+                        onModel = onOpenModelSelector, onAttach = onAttachClick,
+                        onCall = onStartVoiceCall.takeUnless { isLiveDictating }, callActive = voiceCallActive,
+                        onDictate = if (voiceEnabled && !isStreaming && !voice) ::startLiveDictation else null,
+                        action = action,
+                        blocked = if (!sending) null else blocked ?: L.chat.screen.chooseApiModel.takeIf { needsApiModel },
+                        warning = sending && (isBackgroundActive || (isStreaming && !addingToQueue && !steering)),
+                        separateStop = isStreaming && canSend, onStop = onStopStreaming,
+                        onPrimary = {
+                            when (action) {
+                                ComposerAction.Stop -> onStopStreaming()
+                                ComposerAction.Send, ComposerAction.Queue -> sendDraft()
+                                ComposerAction.Record -> {
+                                    recordMode = AudioRecordMode.VOICE_NOTE
+                                    triggerMicClick()
+                                }
+                                ComposerAction.Transcribe -> startAutoTranscribe()
+                                ComposerAction.Inactive -> Unit
+                            }
+                        }
+                    )
                 }
             }
         }
     }
 }
+
+@Composable
+private fun RecordingControls(
+    seconds: Int,
+    amplitudes: List<Float>,
+    paused: Boolean,
+    transcribe: Boolean,
+    cancelPress: MutableInteractionSource,
+    onPause: () -> Unit,
+    onCancel: () -> Unit,
+    onAttach: () -> Unit,
+    onSend: () -> Unit,
+    onStopAgent: (() -> Unit)?
+) {
+    val colors = MaterialTheme.colorScheme
+    val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
+    val pulse = if (!paused && (scale?.scaleFactor ?: 1f) > 0f) {
+        rememberInfiniteTransition(label = "Recording").animateFloat(
+            .25f, 1f, infiniteRepeatable(tween(600), RepeatMode.Reverse), label = "Recording dot"
+        ).value
+    } else 1f
+    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.size(9.dp).background(if (paused) AppColors.warning else colors.error.copy(alpha = pulse), CircleShape)
+            .semantics {
+                contentDescription = if (paused) L.components.a11y.recordingPaused else L.components.a11y.recording
+                liveRegion = LiveRegionMode.Polite
+            })
+        Text(formatAudioDuration(seconds), fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+        if (transcribe) Icon(Icons.Rounded.GraphicEq, L.components.chatInputBar.transcribe, tint = colors.primary)
+        LiveAudioWaveform(amplitudes, paused, Modifier.weight(1f).height(26.dp).clip(CircleShape).clearAndSetSemantics { },
+            barColor = if (paused) AppColors.warning else colors.primary)
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onCancel, Modifier.weight(1f), interactionSource = cancelPress) {
+            Icon(Icons.Outlined.Close, L.components.chatInputBar.cancelRecording, tint = colors.error)
+        }
+        IconButton(onPause, Modifier.weight(1f)) {
+            Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                if (paused) L.components.chatInputBar.resume else L.common.pause)
+        }
+        IconButton(onAttach, Modifier.weight(1f)) {
+            Icon(Icons.Default.Stop, L.components.chatInputBar.stopAttach)
+        }
+        if (onStopAgent != null) {
+            ComposerButton(ComposerAction.Stop, null, false, Modifier.weight(1f).height(48.dp), onStopAgent)
+        }
+        IconButton(onSend, Modifier.weight(1f)) {
+            Box(Modifier.size(32.dp).background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.ArrowUpward, L.components.chatInputBar.sendVoiceNote, Modifier.size(18.dp), tint = colors.onPrimary)
+            }
+        }
+    }
 }
 
 enum class AudioRecordMode { VOICE_NOTE, TRANSCRIBE, LIVE_DICTATION }
-
-/** An attachment shown and sent as a picture; an image sent only by path (too big to shrink, TIFF, …) counts as a file. */
-private fun isImageAttachment(att: ChatAttachment): Boolean =
-    !(att.reference && att.base64.isNullOrBlank()) && (
-        att.isImage || att.name.endsWith(".jpg", true) || att.name.endsWith(".png", true) ||
-            att.name.endsWith(".jpeg", true) || att.name.endsWith(".webp", true) ||
-            att.name.endsWith(".gif", true) || att.mimeType?.startsWith("image/") == true
-        )

@@ -30,6 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +43,8 @@ import ai.picodev.domain.model.AgentKind
 import ai.picodev.ui.components.accent
 import ai.picodev.ui.components.label
 import ai.picodev.i18n.L
+import ai.picodev.ui.components.LocalTalkBackOn
+import ai.picodev.ui.components.a11yMinTouchTarget
 
 /** Sheet header shared by both agents' pickers: agent mark, title, "Agent · detail" line, refresh. */
 @Composable
@@ -53,14 +59,14 @@ fun AgentSheetHeader(
     actions: (@Composable () -> Unit)? = null
 ) {
     Row(modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        AgentMark(agent, size = 36.dp)
-        Spacer(Modifier.width(12.dp))
+        ai.picodev.ui.components.AgentLogo(agent, Modifier.size(24.dp))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.semantics { heading() })
             Text(
                 listOfNotNull(agent.label(), detail).joinToString(" · "),
                 fontSize = 12.sp,
-                color = agent.accent(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -71,7 +77,7 @@ fun AgentSheetHeader(
                 rememberInfiniteTransition(label = "sheet_refresh")
                     .animateFloat(0f, 360f, infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart), label = "sheet_refresh_angle").value
             } else 0f
-            IconButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.size(38.dp)) {
+            IconButton(onClick = onRefresh, enabled = !refreshing, modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(38.dp)) {
                 Icon(Icons.Outlined.Refresh, L.common.refresh, tint = agent.accent(), modifier = Modifier.size(20.dp).rotate(angle))
             }
         }
@@ -87,7 +93,7 @@ fun SheetSectionLabel(text: String, modifier: Modifier = Modifier, trailing: Str
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).semantics { heading() }
         )
         trailing?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)) }
     }
@@ -107,7 +113,8 @@ fun <T> SegmentedSelector(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-            .padding(3.dp),
+            .padding(3.dp)
+            .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         options.forEach { (value, text) ->
@@ -115,15 +122,16 @@ fun <T> SegmentedSelector(
             Surface(
                 onClick = { onSelect(value) },
                 shape = RoundedCornerShape(9.dp),
-                color = if (isOn) accent else Color.Transparent,
-                modifier = Modifier.weight(1f)
+                color = if (isOn) accent.copy(alpha = .16f) else Color.Transparent,
+                // TalkBack: "Selected" / "Not selected"
+                modifier = Modifier.weight(1f).semantics { this.selected = isOn }
             ) {
                 Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text,
                         fontSize = 12.sp,
                         fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isOn) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                        color = if (isOn) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

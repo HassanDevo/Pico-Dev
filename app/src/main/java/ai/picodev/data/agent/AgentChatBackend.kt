@@ -1,6 +1,8 @@
 package ai.picodev.data.agent
 
 import ai.picodev.domain.model.AgentKind
+import ai.picodev.data.agent.queue.PendingMessage
+import ai.picodev.data.agent.queue.QueueTurn
 import ai.picodev.domain.model.ChatMessage
 import ai.picodev.domain.model.Conversation
 import kotlinx.coroutines.flow.StateFlow
@@ -11,13 +13,21 @@ interface AgentChatBackend {
     val conversations: StateFlow<List<Conversation>>
     val currentConversation: StateFlow<Conversation?>
     val messages: StateFlow<List<ChatMessage>>
+    /** Live commands for the selected chat, independent of history and the feed window. */
+    val runningCommands: StateFlow<List<RunningCommand>> get() = noCommands
+    /** True means the request was accepted. Only an agent event or snapshot confirms exit. */
+    suspend fun killRunningCommand(command: RunningCommand): Boolean = false
     val isStreaming: StateFlow<Boolean>
+    /** Only a live, interruptible reply has a token. The queue waits for idle before sending again. */
+    val queueTurn: StateFlow<QueueTurn?>
+    suspend fun interruptForQueue(turn: QueueTurn, message: PendingMessage): Boolean
     val isLoadingConversation: StateFlow<Boolean>
     val conversationError: StateFlow<String?>
 
-    fun startNewChat()
+    /** A suspended, unsent chat must attach its original local id without fetching a transcript. */
+    fun startNewChat(draft: Conversation? = null)
     fun selectConversation(id: String)
-    fun sendMessage(content: String)
+    fun sendMessage(content: String, delivery: ai.picodev.data.agent.queue.QueueDelivery? = null)
     fun stopStreaming()
     fun deleteConversation(id: String)
     fun forkConversation(id: String)
@@ -29,4 +39,26 @@ interface AgentChatBackend {
      * when the message has none.
      */
     fun checkpointKey(message: ChatMessage): String? = message.checkpointKey
+
+    /**
+     * Chat [id] (the open one) has older messages that are not loaded: a long chat opens on its newest part, and the
+     * chat screen asks for more with [loadOlder] when its list comes near the top of what is loaded.
+     */
+    fun hasOlderHistory(id: String): Boolean = false
+
+    /** Loads older messages of the open chat (they come before the loaded ones in [messages]); does nothing when there are none or a load runs. */
+    fun loadOlder() {}
+
+    /**
+     * The open chat holds much more than its newest part (it was scrolled far up, or it ran for hours): back to that
+     * part, so its memory does not keep growing. The chat screen calls it while it shows the end of the chat and no
+     * reply runs; does nothing when the chat is small, busy or loading.
+     */
+    fun trimToNewest() {}
+
+    /**
+     * A card of the open chat whose output came cut ([ToolCall.detailPending]: a preview, or Antigravity's step without
+     * its detail) was opened: read that one result in full and show it. Does nothing for an agent without previews.
+     */
+    fun requestToolDetail(toolCall: ai.picodev.domain.model.ToolCall) {}
 }

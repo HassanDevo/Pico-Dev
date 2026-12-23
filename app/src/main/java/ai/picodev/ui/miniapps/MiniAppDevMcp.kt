@@ -81,7 +81,7 @@ object MiniAppDevMcp {
                 "shared_id group, open pages, broken manifests and id conflicts. Also says whether developer mode is on and if the developer key is backed up.",
             emptyList(), true))
         put(tool("miniapp_create",
-            "Create a development app from a small working template (manifest.json, index.html, app.js, style.css using the UI kit and picodev.storage) " +
+            "Create a development app from a small working template (manifest.json, index.html, app.js, style.css using the UI kit and PicoDev.storage) " +
                 "in ~/mini-apps/<folder>. Then edit it with miniapp_write_files.",
             listOf("id", "name"), false,
             "id" to prop("string", "Unique reverse-domain id, e.g. com.alex.budget. Letters, digits, '.', '_' or '-'. Data is stored under it: don't change it later."),
@@ -150,7 +150,7 @@ object MiniAppDevMcp {
             listOf("developer"), false,
             "developer" to prop("string", "Developer or team name shown to people who install the apps.")))
         put(tool("miniapp_key_backup",
-            "Open the key backup on the phone: the user types a password there and the key is saved to Download/Pico Dev (kept even if Pico Dev is uninstalled) " +
+            "Open the key backup on the phone: the user types a password there and the key is saved to Download/PicoDev (kept even if Pico Dev is uninstalled) " +
                 "and can be shared to Drive or email. You never see the key or the password.",
             emptyList(), false))
         put(tool("miniapp_sign",
@@ -347,23 +347,23 @@ object MiniAppDevMcp {
             </html>
         """.trimIndent() + "\n")
         File(dir, "app.js").writeText("""
-            // picodev.storage is native and synchronous: it survives restarts and app updates.
+            // PicoDev.storage is native and synchronous: it survives restarts and app updates.
             const countEl = document.getElementById('count');
-            let count = picodev.storage.get('count', 0);
+            let count = PicoDev.storage.get('count', 0);
             const show = () => { countEl.textContent = count; };
 
             document.getElementById('add').addEventListener('click', () => {
               count++;
-              picodev.storage.set('count', count);
+              PicoDev.storage.set('count', count);
               show();
             });
 
             document.getElementById('reset').addEventListener('click', async () => {
-              if (await picodev.ui.confirm('Reset the counter?')) {
+              if (await PicoDev.ui.confirm('Reset the counter?')) {
                 count = 0;
-                picodev.storage.set('count', 0);
+                PicoDev.storage.set('count', 0);
                 show();
-                picodev.ui.toast('Reset');
+                PicoDev.ui.toast('Reset');
               }
             });
 
@@ -669,7 +669,7 @@ object MiniAppDevMcp {
         if (!MiniAppSigning.hasKey(context)) throw ToolError("There is no developer key yet: miniapp_key_create")
         withContext(Dispatchers.Main) { context.startActivity(MiniAppsActivity.keyIntent(context, "backup")) }
         return JSONObject().put("opened", "key backup")
-            .put("note", "The backup screen is open on the phone. The user types a password there; the key is saved to Download/Pico Dev and can be shared to Drive or email. " +
+            .put("note", "The backup screen is open on the phone. The user types a password there; the key is saved to Download/PicoDev and can be shared to Drive or email. " +
                 "Ask them to do it, then check miniapp_key_status. Never ask for the password.")
     }
 

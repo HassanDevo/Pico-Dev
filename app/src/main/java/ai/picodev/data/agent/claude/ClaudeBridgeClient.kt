@@ -1,17 +1,23 @@
 package ai.picodev.data.agent.claude
 
+import ai.picodev.data.memory.memoryPage
+import ai.picodev.data.memory.readChatPage
 import ai.picodev.data.preferences.AuthPreferences
 import ai.picodev.data.remote.AgyBridgeService
+import ai.picodev.data.remote.McpDeviceId
+import ai.picodev.i18n.L
+import ai.picodev.ui.chat.ChatPerf
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.TimeUnit
@@ -32,6 +38,10 @@ class ClaudeBridgeClient(
     private val bridge: AgyBridgeService = AgyBridgeService.instance
 ) {
     private val jsonType = "application/json".toMediaType()
+
+    internal fun commands(chat: String) = ai.picodev.data.agent.watchBridgeCommands(
+        slowClient, url("/commands"), ai.picodev.domain.model.AgentKind.CLAUDE, chat
+    )
 
     private fun url(path: String) = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/claude" + path
 
@@ -78,32 +88,69 @@ class ClaudeBridgeClient(
 
     /**
      * A chat's transcript. [full]: everything written so far, also while its process is live (for reading a chat
-     * without attaching to it); otherwise a live process' part is left to the session's event stream.
+     * without attaching to it). [liveTurn] requests a page plus the current turn at state.next_seq.
+     * Older bridges ignore it and leave the live process to WebSocket replay.
      */
-    suspend fun history(sessionId: String, full: Boolean = false): Result<ClaudeHistoryResponse> {
+    suspend fun history(sessionId: String, full: Boolean = false, tailBytes: Long = 0, previews: Boolean = false, beforeOff: Long = -1, liveTurn: Boolean = false): Result<ClaudeHistoryResponse> {
+        if (full && tailBytes > 0 && previews) {
+            val path = subagentParents[sessionId]?.let { parent ->
+                "/sessions/$parent/subagents/${sessionId.removePrefix("agent-")}/history"
+            } ?: "/sessions/$sessionId/history"
+            val query = "?full=1&media=refs&preview=1&tail_bytes=$tailBytes&before_off=$beforeOff"
+            return runCatching { bridge.client.memoryPage(Request.Builder().url(url(path + query)).build(), ClaudeJson) }
+        }
         // a subagent listed by the VS Code bridge: its transcript lives under the chat that ran it
         subagentParents[sessionId]?.let { parent ->
             val agentId = sessionId.removePrefix("agent-")
+            if (tailBytes > 0) return streamed("/sessions/$parent/subagents/$agentId/history?tail_bytes=$tailBytes" +
+                (if (beforeOff >= 0) "&before_off=$beforeOff" else "") + (if (previews) "&preview=1" else ""), bounded = true)
             return get<ClaudeSubagentHistoryResponse>("/sessions/$parent/subagents/$agentId/history")
                 .map { ClaudeHistoryResponse(success = it.success, entries = it.entries, error = it.error) }
         }
         // media=refs: pictures come as files of the chat, not base64 (a bridge without it sends them as before)
-        return streamed("/sessions/$sessionId/history?media=refs" + if (full) "&full=1" else "")
+        // tailBytes: only the newest whole turns whose lines take about that much (a long chat opens on its newest part)
+        return streamed("/sessions/$sessionId/history?media=refs" + (if (full) "&full=1" else "") + (if (tailBytes > 0) "&tail_bytes=$tailBytes" else "") +
+            (if (beforeOff >= 0) "&before_off=$beforeOff" else "") +
+            (if (liveTurn) "&live_turn=1" else "") +
+            // previews: big tool results cut (read whole with toolResult when a card is opened)
+            (if (previews) "&preview=1" else ""), bounded = tailBytes > 0)
     }
+
+    /** The transcript line holding tool call [toolUseId]'s result, in full (its page carried a preview). */
+    suspend fun toolResult(sessionId: String, toolUseId: String): Result<JsonObject> =
+        streamed<ClaudeToolResultResponse>("/sessions/$sessionId/tool-result?media=refs&tool_use_id=" + java.net.URLEncoder.encode(toolUseId, "UTF-8"), bounded = true)
+            .mapCatching { r -> r.entry?.takeIf { r.success } ?: error(r.error ?: "no tool result") }
 
     /**
      * Like [get], but a successful answer is decoded straight from the network stream: a long chat's history is never
      * read into one big string first. Errors are handled exactly as in [call].
      */
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-    private suspend inline fun <reified T> streamed(path: String): Result<T> = withContext(Dispatchers.IO) {
+    private suspend inline fun <reified T> streamed(path: String, bounded: Boolean): Result<T> = withContext(Dispatchers.IO) {
         runCatching {
+            val perfStart = if (ChatPerf.on) System.nanoTime() else 0L
             bridge.client.newCall(Request.Builder().url(url(path)).get().build()).execute().use { resp ->
                 val body = resp.body
+                if (bounded && resp.isSuccessful && body != null) {
+                    val headersAt = if (ChatPerf.on) System.nanoTime() else 0L
+                    return@use body.readChatPage<T>(ClaudeJson) { bytes ->
+                        if (ChatPerf.on) ChatPerf.net("claude GET ${path.substringBefore('?')}", bytes,
+                            (headersAt - perfStart) / 1_000_000, (System.nanoTime() - headersAt) / 1_000_000)
+                    }
+                }
                 if (resp.isSuccessful && body != null && body.contentType()?.subtype == "json") {
+                    if (ChatPerf.on) {
+                        // debug timing: headers in = fetch; reading and decoding the body together = decode
+                        val headersAt = System.nanoTime()
+                        val counted = ChatPerf.Counting(body.byteStream())
+                        val decoded = counted.buffered(64 * 1024).use { ClaudeJson.decodeFromStream<T>(it) }
+                        ChatPerf.net("claude GET ${path.substringBefore('?')}", counted.bytes,
+                            (headersAt - perfStart) / 1_000_000, (System.nanoTime() - headersAt) / 1_000_000)
+                        return@use decoded
+                    }
                     return@use body.byteStream().buffered(64 * 1024).use { ClaudeJson.decodeFromStream<T>(it) }
                 }
-                val text = body?.string().orEmpty()
+                val text = if (bounded) resp.peekBody(4096).string() else body?.string().orEmpty()
                 val isJson = text.trimStart().startsWith("{")
                 if (resp.code == 404 && !isJson) throw ClaudeBridgeOutdatedException()
                 if (resp.code == 503 && text.contains("\"disabled\":true")) {
@@ -187,6 +234,11 @@ class ClaudeBridgeClient(
     suspend fun saveSettings(settings: kotlinx.serialization.json.JsonObject): Result<BridgeSimpleResponse> =
         call(Request.Builder().url(url("/settings")).put(ClaudeJson.encodeToString(ClaudeSettingsPut(settings)).toRequestBody(jsonType)).build())
 
+    suspend fun saveApiTimeoutSec(seconds: Int): Result<ClaudeSettingsResponse> {
+        val body = buildJsonObject { put("api_timeout_sec", seconds.coerceAtLeast(0)) }
+        return call(Request.Builder().url(url("/settings")).patch(body.toString().toRequestBody(jsonType)).build())
+    }
+
     // ---- custom providers
     suspend fun providers(): Result<ClaudeProvidersResponse> = get("/providers")
 
@@ -256,6 +308,24 @@ class ClaudeBridgeClient(
 
     suspend fun addMcpServer(req: ClaudeMcpAddRequest): Result<ClaudeCommandOutput> = post("/mcp", ClaudeJson.encodeToString(req))
 
+    internal suspend fun updateMcpDeviceId(req: ClaudeMcpAddRequest, deviceId: String): Result<Unit> = runCatching {
+        check(McpDeviceId.isAppEndpoint(req.url)) { L.settings.mcpDeviceId.serverChanged }
+        val body = buildJsonObject {
+            put("name", req.name)
+            put("scope", req.scope)
+            put("cwd", req.cwd)
+            put("url", req.url)
+            put("deviceId", deviceId)
+        }
+        val response = post<ClaudeCommandOutput>("/mcp/device-id", body.toString()).getOrThrow()
+        check(response.success) {
+            when (response.error) {
+                "unknown claude endpoint" -> L.settings.mcpDeviceId.updateBridge
+                else -> response.error ?: L.settings.mcpDeviceId.serverChanged
+            }
+        }
+    }
+
     suspend fun removeMcpServer(name: String, scope: String?, cwd: String?): Result<ClaudeCommandOutput> {
         val q = buildString {
             append("/mcp?name=").append(java.net.URLEncoder.encode(name, "UTF-8"))
@@ -263,6 +333,15 @@ class ClaudeBridgeClient(
             cwd?.let { append("&cwd=").append(java.net.URLEncoder.encode(it, "UTF-8")) }
         }
         return call(Request.Builder().url(url(q)).delete().build())
+    }
+
+    /**
+     * Turns a server off (or on) for every chat (Claude's `deniedMcpServers` setting). [cwd]: the folder where Claude
+     * itself may have turned it off (/mcp disable), so turning it on there works too.
+     */
+    suspend fun setMcpServerEnabled(name: String, enabled: Boolean, cwd: String?): Result<ClaudeCommandOutput> {
+        val body = buildJsonObject { put("name", name); put("enabled", enabled); cwd?.let { put("cwd", it) } }.toString()
+        return call(Request.Builder().url(url("/mcp")).patch(body.toRequestBody(jsonType)).build(), slowClient)
     }
 
     suspend fun plugins(): Result<ClaudePluginsResponse> = get("/plugins")
@@ -279,8 +358,20 @@ class ClaudeBridgeClient(
 
     suspend fun sandbox(): Result<ClaudeSandboxInfo> = call(Request.Builder().url(url("/sandbox")).get().build(), slowClient)
 
-    /** action: install | update */
-    suspend fun startCliJob(action: String): Result<ClaudeCliJobResponse> = post("/cli/$action")
+    /** Inspects what uninstalling Claude Code will remove (binary size/paths and optional ~/.claude data). */
+    suspend fun uninstallInfo(): Result<ai.picodev.ui.agents.AgentUninstallInfo> =
+        get<ai.picodev.ui.agents.AgentUninstallInfo>("/cli/uninstall-info").mapCatching { info ->
+            if (info.success && !info.installed && info.reason.isBlank() && info.method.isBlank()) {
+                error("The bridge is older than the app (no Claude Code uninstall). Update the bridge.")
+            }
+            info
+        }
+
+    /** action: install | update | uninstall */
+    suspend fun startCliJob(action: String, deleteData: Boolean = false): Result<ClaudeCliJobResponse> {
+        val body = if (action == "uninstall") buildJsonObject { put("delete_data", deleteData) }.toString() else "{}"
+        return post("/cli/$action", body)
+    }
 
     /** Dictation relay: send 16 kHz mono s16le PCM as binary frames; transcript frames come back as text. */
     fun openVoice(language: String, listener: WebSocketListener): WebSocket {
@@ -293,11 +384,12 @@ class ClaudeBridgeClient(
      * Attaches to a session's WebSocket. Frames with `seq >= since` still in the bridge buffer are replayed first
      * (`since = -1`: no replay). Spawn options apply when the bridge starts the process for the first message.
      */
-    fun connect(sessionId: String, since: Long, spawn: BridgeConfigFrame): Flow<ClaudeSocketEvent> = callbackFlow {
+    fun connect(sessionId: String, since: Long, spawn: BridgeConfigFrame, previews: Boolean = false): Flow<ClaudeSocketEvent> = callbackFlow {
         val httpUrl = url("/session").toHttpUrl().newBuilder()
             .addQueryParameter("id", sessionId)
             .addQueryParameter("since", since.toString())
             .apply {
+                if (previews) addQueryParameter("preview", "1")
                 spawn.cwd?.let { addQueryParameter("cwd", it) }
                 spawn.model?.let { addQueryParameter("model", it) }
                 spawn.permission_mode?.let { addQueryParameter("permission_mode", it) }
@@ -310,35 +402,36 @@ class ClaudeBridgeClient(
         val request = Request.Builder().url(httpUrl.toString().replaceFirst("http", "ws")).build()
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                trySend(ClaudeSocketEvent.Opened(ClaudeSocket(webSocket)))
+                trySendBlocking(ClaudeSocketEvent.Opened(ClaudeSocket(webSocket)))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching { ClaudeJson.decodeFromString<BridgeFrame>(text) }
-                    .onSuccess { trySend(ClaudeSocketEvent.Frame(it)) }
+                    .onSuccess { trySendBlocking(ClaudeSocketEvent.Frame(it)) }
+                    .onFailure { webSocket.cancel(); close() }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                // Reply to the peer's close so onClosed can finish the flow and trigger reconnect.
+                webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                trySend(ClaudeSocketEvent.Closed(null))
+                trySendBlocking(ClaudeSocketEvent.Closed(null))
                 close()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                trySend(ClaudeSocketEvent.Closed(t.message ?: "connection failed"))
+                trySendBlocking(ClaudeSocketEvent.Closed(t.message ?: "connection failed"))
                 close()
             }
         }
         val ws = bridge.wsClient.newWebSocket(request, listener)
         awaitClose { ws.close(1000, null) }
-        // never drop a frame: a lost `result` would leave the turn running forever
-    }.buffer(Channel.UNLIMITED)
+        // Backpressure the OkHttp reader. At most one decoded update waits for
+        // the worker, including during replay. Cancellation releases the sender.
+    }.buffer(0)
 }
-
-/** Nothing answered at the bridge address (not running yet, stopped, or unreachable). */
-fun Throwable.isBridgeUnreachable(): Boolean =
-    this is java.net.ConnectException || this is java.net.NoRouteToHostException || this is java.net.UnknownHostException ||
-        // OkHttp reports a connect timeout as SocketTimeoutException("failed to connect …")
-        (this is java.net.SocketTimeoutException && message.orEmpty().contains("connect", ignoreCase = true))
 
 /**
  * The app has just started (or the local server is starting): an unreachable bridge is expected for a few seconds,

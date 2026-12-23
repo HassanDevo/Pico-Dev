@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Prints a field of the release that version.json builds.
 
-version.json has the stable release at the top level and maybe a beta in "beta". A build makes the newer of the two,
-the one with the higher version_code: the same rule as app/build.gradle.kts (which also checks the file).
+The highest version_code among stable (top level), beta and alpha wins, as in Gradle's ReleaseConfig.
 
 Usage: release_version.py <field> [path/to/version.json]
-  name       the version name: 1.0.0 or 1.0.0-beta.1
+  name       the version name: 3.0.0, 3.0.0-beta.1 or 3.0.0-alpha.1
   code       the version code
-  channel    stable or beta
-  changelog  its changelog, one line per entry
+  channel    stable, beta or alpha
+  changelog  its changelog as a numbered Markdown list (1. …), one item per entry: the GitHub release notes
 """
 import json
 import os
@@ -16,11 +15,18 @@ import sys
 
 
 def release(data):
-    beta = data.get("beta")
-    if isinstance(beta, dict) and isinstance(beta.get("version_code"), int) \
-            and beta["version_code"] > data.get("version_code", 0):
-        return beta, "beta"
-    return data, "stable"
+    releases = {}
+    for channel in ("stable", "beta", "alpha"):
+        block = data if channel == "stable" else data.get(channel)
+        if not isinstance(block, dict) or type(block.get("version_code")) is not int:
+            continue
+        code = block["version_code"]
+        if code in releases:
+            raise ValueError(f"version.json: {channel} and {releases[code][1]} both use version_code {code}")
+        releases[code] = (block, channel)
+    if not releases:
+        raise ValueError("version.json: missing integer version_code")
+    return releases[max(releases)]
 
 
 def main():
@@ -38,7 +44,8 @@ def main():
         print(channel)
     else:
         changelog = r.get("changelog", [])
-        print("\n".join(changelog) if isinstance(changelog, list) else changelog)
+        # numbered list items: plain lines would run together into one paragraph in the release notes
+        print("\n".join(f"{i}. {entry}" for i, entry in enumerate(changelog, 1)) if isinstance(changelog, list) else changelog)
 
 
 if __name__ == "__main__":

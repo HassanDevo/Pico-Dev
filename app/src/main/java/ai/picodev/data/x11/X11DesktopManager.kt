@@ -39,10 +39,10 @@ import ai.picodev.i18n.L
  * Settings → X11 Desktop: sets up Termux:X11 (the app that shows the desktop, its companion
  * termux package with the `termux-x11` command, and a desktop such as XFCE) and starts/stops it.
  *
- * It uses Pico Dev's own Termux:X11 build, package ai.picodev.x11, signed with Pico Dev's key. That app joins
- * Pico Dev's UID (sharedUserId ai.picodev) and process, so Android keeps the desktop at full speed while it is on
- * screen. Its companion package is picodev-termux-x11 from the same resource release; the official
- * termux-x11-nightly's loader only starts the official Termux:X11, so it is replaced when
+ * It uses Pico Dev's own Termux:X11 build (hosted in github.com/HassanDevo/Pico-Dev-RSS), package ai.picodev.x11, signed
+ * with Pico Dev's key. That app joins Pico Dev's UID (sharedUserId ai.picodev) and process, so Android keeps the
+ * desktop at full speed while it is on screen. Its companion package is picodev-termux-x11 from the same
+ * release; the official termux-x11-nightly's loader only starts the official Termux:X11, so it is replaced when
  * found. The fork keeps its Java names (com.termux.x11.*): its intent actions below are those.
  *
  * In Pico Dev's Ubuntu chroot (when it is the phone's runtime) the desktop and its programs come from Ubuntu (apt) and
@@ -134,6 +134,7 @@ object X11DesktopManager {
         /** The desktop runs in the Ubuntu chroot (the phone's runtime): no companion package, packages from Ubuntu. */
         val chroot: Boolean = false,
         val task: Task? = null,
+        val runId: Long = 0,
         val progress: String? = null,
         val log: List<String> = emptyList(),
         val logTask: Task? = null,
@@ -143,7 +144,7 @@ object X11DesktopManager {
         /** The companion package whose loader starts Pico Dev's Termux:X11. */
         val neededCompanion: String get() = COMPANION_PICO_DEV
 
-        /** Only Pico Dev's Termux:X11, sharing Pico Dev's UID, runs inside Pico Dev. */
+        /** Only Pico Dev's Termux:X11, sharing Pico Dev's UID, runs inside PicoDev. */
         val appOk: Boolean get() = app?.sameProcess == true
         /** The chroot needs no companion: the app starts the X server itself. */
         val companionOk: Boolean get() = chroot || companion == neededCompanion
@@ -353,7 +354,8 @@ object X11DesktopManager {
         val url = FORK_APK_URL
         appendLog(L.x11.desktopManager.downloadingPicoDevsTermuxX11Build)
         appendLog(url)
-        val dir = File(appContext.externalCacheDir ?: appContext.cacheDir, "x11").apply { mkdirs() }
+        // private cache: on Android 10 and older other apps could swap a file in externalCacheDir before it installs
+        val dir = File(appContext.cacheDir, "x11").apply { mkdirs() }
         val apk = File(dir, "termux-x11.apk")
         download(url, apk) { pct -> _state.update { it.copy(progress = L.x11.desktopManager.downloadingTermuxX11Pct(pct)) } }
         appendLog(L.x11.desktopManager.downloadedValueKb(apk.length() / 1024))
@@ -391,13 +393,13 @@ object X11DesktopManager {
         // A path (not a name) makes apt install the file and pull its dependency (xkeyboard-config) from x11-repo;
         // it also removes termux-x11-nightly, which it conflicts with
         val command = "$enableRepo && apt-get install -y $KEEP_CONFIGS '${deb.absolutePath}'; s=\$?; rm -f '${deb.absolutePath}'; exit \$s"
-        shellTask("Installing $COMPANION_PICO_DEV…", command, 1800)
+        shellTask(L.settings.terminal.installing(COMPANION_PICO_DEV), command, 1800)
     }
 
     // ---------------- step 3: a desktop ----------------
 
     /** Ubuntu's packages of each desktop (without recommends: they would pull a whole Xorg the chroot does not need). */
-    private fun ubuntuPackages(desktop: Desktop): String = when (desktop) {
+    internal fun ubuntuPackages(desktop: Desktop): String = when (desktop) {
         Desktop.XFCE -> "xfce4 xfce4-terminal xfce4-notifyd"
         Desktop.LXQT -> "lxqt-core openbox qterminal"
     } + " dbus-x11 xkb-data x11-utils adwaita-icon-theme fonts-dejavu-core"
@@ -430,7 +432,7 @@ object X11DesktopManager {
             val command = "export DEBIAN_FRONTEND=noninteractive; set -e; " +
                 ". /etc/os-release; command -v curl >/dev/null || { apt-get update && apt-get install -y --no-install-recommends ca-certificates curl; }; " +
                 "mkdir -p /etc/apt/keyrings; " +
-                "curl -fsSL --retry 3 '$RSS_RAW/Installers/xtradeb-signing-key.asc' -o /etc/apt/keyrings/xtradeb.asc.part; " +
+                "curl -fsSL --retry 3 'https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$XTRADEB_KEY_FINGERPRINT' -o /etc/apt/keyrings/xtradeb.asc.part; " +
                 "mv -f /etc/apt/keyrings/xtradeb.asc.part /etc/apt/keyrings/xtradeb.asc; chmod 644 /etc/apt/keyrings/xtradeb.asc; " +
                 "echo \"deb [signed-by=/etc/apt/keyrings/xtradeb.asc] $ppa \$VERSION_CODENAME main\" > /etc/apt/sources.list.d/xtradeb-apps.list; " +
                 "printf 'Package: chromium* firefox*\\nPin: release o=LP-PPA-xtradeb-apps\\nPin-Priority: 1001\\n' > /etc/apt/preferences.d/picodev-xtradeb; " +
@@ -712,8 +714,13 @@ object X11DesktopManager {
 
     private fun runTask(task: Task, block: suspend () -> Unit) {
         if (job?.isActive == true) return
+        if (task in setOf(Task.COMPANION, Task.DESKTOP, Task.BROWSER) && !_state.value.chroot &&
+            ai.picodev.data.local.TermuxSystemUpdate.state.value.running) {
+            report(L.settings.terminal.updateBusy, isError = true)
+            return
+        }
         job = scope.launch {
-            _state.update { it.copy(task = task, logTask = task, log = emptyList(), progress = null, message = null, isError = false) }
+            _state.update { it.copy(task = task, runId = it.runId + 1, logTask = task, log = emptyList(), progress = null, message = null, isError = false) }
             try {
                 block()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -738,20 +745,20 @@ object X11DesktopManager {
             report(if (ranOutOfSpace()) StorageSpace.outOfSpaceMessage()
                 else L.x11.desktopManager.failedExitExitcodeCheckTheLog(result.exitCode), isError = true)
         } else {
-            appendLog("✓ Done")
+            appendLog(L.common.done)
         }
     }
 
     /** [shellTask] in the Ubuntu chroot: [command] as root (apt) or as the chroot's user. */
     private suspend fun chrootTask(install: ChrootInstall, progress: String, command: String, asRoot: Boolean, timeoutSeconds: Long) {
         _state.update { it.copy(progress = progress) }
-        appendLog("$ $command   (in the Ubuntu chroot${if (asRoot) ", as root" else ""})")
+        appendLog(if (asRoot) L.settings.terminal.rootCommand(command) else L.settings.terminal.userCommand(command))
         val onLine: (String) -> Unit = { line -> if (line.isNotBlank()) appendLog(line) }
         val wrapped = "( $command ) < /dev/null 2>&1"
         val r = if (asRoot) ChrootSetup.asRoot(appContext, install, wrapped, timeoutMs = timeoutSeconds * 1000, onLine = onLine)
         else ChrootSetup.asUser(appContext, install, wrapped, timeoutMs = timeoutSeconds * 1000, onLine = onLine)
         if (!r.ok) report(if (ranOutOfSpace()) StorageSpace.outOfSpaceMessage() else L.x11.desktopManager.failedExitExitcodeCheckTheLog2(r.exitCode), isError = true)
-        else appendLog("✓ Done")
+        else appendLog(L.common.done)
     }
 
     /** The step's output says the storage is full (apt checks free space itself before it downloads). */
@@ -807,7 +814,7 @@ object X11DesktopManager {
                         val pct = if (total > 0) (done * 100 / total).toInt() else -1
                         if (pct != lastPct) {
                             lastPct = pct
-                            onProgress(if (pct >= 0) "$pct%" else "${done / 1024} KB")
+                            onProgress(if (pct >= 0) L.settings.terminal.percent(pct) else L.settings.terminal.kb(done / 1024))
                         }
                     }
                 }

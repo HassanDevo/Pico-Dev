@@ -1,5 +1,5 @@
 /*
- * Pico Dev Mini Apps SDK: network. fetch, XMLHttpRequest, WebSocket, EventSource and sendBeacon go through the
+ * PicoDev Mini Apps SDK: network. fetch, XMLHttpRequest, WebSocket, EventSource and sendBeacon go through the
  * native network layer (OkHttp): no CORS, any header, checked against the app's network/localhost permissions.
  * The page itself may only connect to its own origin (CSP), so this is the only way out.
  */

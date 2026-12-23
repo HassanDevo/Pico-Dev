@@ -90,4 +90,4 @@ if [ $STATUS -ne 0 ]; then
 fi
 
 echo "✅ Cloned into $TARGET_DIR"
-echo "PICO_DEV_CLONED_PATH=$TARGET_DIR"
+echo "PICODEV_CLONED_PATH=$TARGET_DIR"

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * agapp: package and sign Pico Dev mini apps (Node 18+, no dependencies).
+ * agapp: package and sign PicoDev mini apps (Node 18+, no dependencies).
  *
  *   node agapp.mjs keygen --developer "Name" --out dev.agkey [--force]
  *   node agapp.mjs sign <app-folder> --key dev.agkey [--out file.agapp]
@@ -9,7 +9,7 @@
  *   node agapp.mjs publish --key dev.agkey [--repo .] [--apps apps] [--name "Catalog name"] [--force]
  *
  * publish: for a GitHub repository of mini apps. Signs every app folder in <repo>/<apps> that changed into
- * <repo>/dist/<id>-<version>.agapp and writes <repo>/picodev-mini-apps.json, the catalog Pico Dev's "Get apps" screen
+ * <repo>/dist/<id>-<version>.agapp and writes <repo>/picodev-mini-apps.json, the catalog PicoDev's "Get apps" screen
  * reads (package URL, sha256, size, developer and key fingerprint per app). Commit and push both.
  *
  * Password: env AGAPP_PASSWORD, else asked on the terminal (keygen asks twice).

@@ -1,19 +1,19 @@
 package ai.picodev.ui.miniapps
 
+import ai.picodev.redirectToAlphaPreview
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import ai.picodev.SafeComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import androidx.lifecycle.lifecycleScope
 import ai.picodev.data.miniapps.MiniApp
 import ai.picodev.data.miniapps.MiniAppIntents
 import ai.picodev.data.miniapps.MiniAppRuntime
 import ai.picodev.data.miniapps.MiniApps
-import ai.picodev.theme.ThemeManager
+import ai.picodev.theme.GeminiTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,9 +25,10 @@ import ai.picodev.i18n.L
  * "Mini app" in Android's share sheet: pick which mini app gets what was shared. Files are copied into that app's
  * own folder (data/inbox/…), text and links go along as they are; the app gets it as an `intent` event.
  */
-class MiniAppShareActivity : ComponentActivity() {
+class MiniAppShareActivity : SafeComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (redirectToAlphaPreview()) return
         val type = intent.type ?: "*/*"
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
@@ -86,9 +87,8 @@ class MiniAppShareActivity : ComponentActivity() {
         if (targets.isEmpty()) {
             Toast.makeText(this, L.miniapps.miniAppShareActivity.noMiniAppAcceptsType(type), Toast.LENGTH_LONG).show(); finish(); return
         }
-        val dark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         setContent {
-            MaterialTheme(colorScheme = ThemeManager.schemeOf(ThemeManager.themeFor(dark))) {
+            GeminiTheme {
                 ActionSheet(
                     title = L.miniapps.miniAppShareActivity.sendToAMiniApp,
                     items = targets.map { NativeDialog.SheetItem(it.id, it.name, if (it.signed) "▣" else "◇", false) },

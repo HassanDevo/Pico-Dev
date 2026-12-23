@@ -3,6 +3,8 @@ package ai.picodev.data.daemon
 import android.content.Context
 import android.util.Log
 import ai.picodev.data.preferences.AuthPreferences
+import ai.picodev.data.remote.AgyBridgeService
+import ai.picodev.data.remote.SystemConnectionState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +12,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,6 +72,9 @@ object IdeDaemonManager {
 
     private val _projects = MutableStateFlow<List<ProjectItem>>(emptyList())
     val projects: StateFlow<List<ProjectItem>> = _projects.asStateFlow()
+    private val projectRefreshMutex = Mutex()
+    private var chatWorkspaceUris = emptyList<String>()
+    private var cachedBridgeProjects: Pair<String, List<ProjectItem>>? = null
 
     private val _activeProject = MutableStateFlow<ProjectItem?>(null)
     val activeProject: StateFlow<ProjectItem?> = _activeProject.asStateFlow()
@@ -74,21 +85,34 @@ object IdeDaemonManager {
     private val _openTabs = MutableStateFlow<List<OpenTab>>(emptyList())
     val openTabs: StateFlow<List<OpenTab>> = _openTabs.asStateFlow()
 
-    suspend fun loadProjects(conversations: List<ai.picodev.domain.model.Conversation> = emptyList()): List<ProjectItem> = withContext(Dispatchers.IO) {
-        var daemonList = IdeApiClient.getProjects()
-        if (daemonList.isEmpty()) {
-            val httpUrl = AuthPreferences.currentBridgeHttpUrl
-            val res = ai.picodev.data.remote.AgyBridgeService().fetchProjects(httpUrl)
-            if (res.isSuccess) {
-                daemonList = res.getOrThrow().map { ProjectItem(it.name, it.path) }
+    suspend fun loadProjects(): List<ProjectItem> = withContext(Dispatchers.IO) {
+        projectRefreshMutex.withLock {
+            val bridgeUrl = AuthPreferences.currentBridgeHttpUrl.trimEnd('/')
+            val listing = IdeApiClient.getProjects(bridgeUrl)
+            synchronized(this@IdeDaemonManager) {
+                // Keep the last successful listing through temporary bridge failures.
+                if (listing != null && bridgeUrl == AuthPreferences.currentBridgeHttpUrl.trimEnd('/')) {
+                    cachedBridgeProjects = bridgeUrl to listing
+                }
+                publishProjects()
             }
         }
-        val merged = mergeProjects(conversations, daemonList, _activeProject.value)
+    }
+
+    @Synchronized
+    fun updateChatProjects(workspaceUris: List<String>) {
+        chatWorkspaceUris = workspaceUris
+        publishProjects(selectDefault = _projects.value.isEmpty())
+    }
+
+    // Called with this manager's monitor held by the history and bridge updates.
+    private fun publishProjects(selectDefault: Boolean = true): List<ProjectItem> {
+        val bridgeUrl = AuthPreferences.currentBridgeHttpUrl.trimEnd('/')
+        val bridgeProjects = cachedBridgeProjects?.takeIf { it.first == bridgeUrl }?.second.orEmpty()
+        val merged = mergeProjects(chatWorkspaceUris, bridgeProjects, _activeProject.value)
         _projects.value = merged
-        if (_activeProject.value == null && merged.isNotEmpty()) {
-            _activeProject.value = merged.first()
-        }
-        merged
+        if (selectDefault && _activeProject.value == null) _activeProject.value = merged.firstOrNull()
+        return merged
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -99,25 +123,29 @@ object IdeDaemonManager {
 
     private var prefs: android.content.SharedPreferences? = null
 
+    @Synchronized
     fun init(context: Context) {
+        if (prefs != null) return
         prefs = context.applicationContext.getSharedPreferences("termux_ide_prefs", Context.MODE_PRIVATE)
         val savedName = prefs?.getString("active_proj_name", null)
         val savedPath = prefs?.getString("active_proj_path", null)
         if (!savedName.isNullOrBlank() && !savedPath.isNullOrBlank()) {
             _activeProject.value = ProjectItem(savedName, savedPath)
         }
+        publishProjects(selectDefault = false)
 
         // Reactively observe unified bridge system connection state (zero polling)
+        val connection = AgyBridgeService.instance.systemConnectionState
         scope.launch {
-            ai.picodev.data.remote.AgyBridgeService.instance.systemConnectionState.collect { state ->
+            connection.collect { state ->
                 when (state) {
-                    is ai.picodev.data.remote.SystemConnectionState.Connected -> {
+                    is SystemConnectionState.Connected -> {
                         _status.value = DaemonStatus.RUNNING
                         val ep = AuthPreferences.currentBridgeHttpUrl.removePrefix("http://").removePrefix("https://")
                         _statusMessage.value = L.daemon.ideDaemonManager.runningOnEp(ep)
                     }
-                    is ai.picodev.data.remote.SystemConnectionState.Offline,
-                    is ai.picodev.data.remote.SystemConnectionState.Error -> {
+                    is SystemConnectionState.Offline,
+                    is SystemConnectionState.Error -> {
                         _status.value = DaemonStatus.ERROR
                         val ep = AuthPreferences.currentBridgeHttpUrl.removePrefix("http://").removePrefix("https://")
                         _statusMessage.value = "Server Offline ($ep)"
@@ -125,10 +153,18 @@ object IdeDaemonManager {
                 }
             }
         }
+        scope.launch {
+            connection.map { (it as? SystemConnectionState.Connected)?.bridgeUrl }.distinctUntilChanged()
+                .collectLatest { bridgeUrl ->
+                    if (bridgeUrl != null) loadProjects()
+                }
+        }
     }
 
+    @Synchronized
     fun setActiveProject(project: ProjectItem?) {
         _activeProject.value = project
+        publishProjects(selectDefault = false)
         if (project != null) {
             prefs?.edit()
                 ?.putString("active_proj_name", project.name)
@@ -311,7 +347,7 @@ object IdeDaemonManager {
     private fun log(message: String) {
         val timestamped = "[${timeFormat.format(Date())}] $message"
         Log.d(TAG, message)
-        _logs.value = _logs.value + timestamped
+        _logs.update { it.takeLast(499) + timestamped }
     }
 
     fun clearLogs() {

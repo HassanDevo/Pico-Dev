@@ -4,16 +4,21 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"gemini-server/pkg/procgroup"
 )
 
 var sessionIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -31,6 +36,7 @@ var upgrader = websocket.Upgrader{
 //	POST   /api/claude/auth/logout              `claude auth logout`
 //	GET    /api/claude/sessions                 session list for the sidebar
 //	GET    /api/claude/sessions/{id}/history    main-chain transcript entries + live state (?full=1: also the live part;
+//	                                            ?live_turn=1: saved page plus a turn at state.next_seq;
 //	                                            ?media=refs: pictures as files, not base64, see history_media.go)
 //	POST   /api/claude/sessions/{id}/title      {"title": "..."}
 //	POST   /api/claude/sessions/{id}/archive    {"archived": true|false} (kept by the bridge, see archive.go)
@@ -44,16 +50,25 @@ var upgrader = websocket.Upgrader{
 //	GET    /api/claude/auth/login/{id}          login state; POST …/code {"code"}; DELETE cancels
 //	GET    /api/claude/usage[?refresh=1]        plan limits & cost (`get_usage`)
 //	GET|PUT /api/claude/settings                ~/.claude/settings.json
+//	PATCH   /api/claude/settings                {"api_timeout_sec": seconds}, 0 clears the override
 //	/api/claude/providers[/{id}[/fetch-models]] custom Anthropic-compatible providers (see providers.go)
 //	GET|PUT /api/claude/memory?scope=user|project&cwd=  CLAUDE.md
 //	GET|DELETE /api/claude/memory/auto?cwd=[&name=]     notes Claude saved by itself for the project
 //	GET|POST|DELETE /api/claude/mcp             MCP servers (status / add / remove)
+//	POST   /api/claude/mcp/device-id            update the phone tools key of a configured MCP server
 //	GET    /api/claude/plugins                  installed + available plugins, marketplaces
 //	POST   /api/claude/plugins/{install|uninstall|enable|disable|update|marketplace-add|marketplace-remove|marketplace-update}
 //	GET    /api/claude/cli/job; POST /api/claude/cli/{install|update}
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/claude"), "/")
 	switch {
+	case path == "/commands" && r.Method == http.MethodGet:
+		id := r.URL.Query().Get("session_id")
+		if !sessionIDRe.MatchString(id) {
+			http.Error(w, "invalid session id", http.StatusBadRequest)
+			return
+		}
+		m.Session(id).commands.ServeHTTP(w, r)
 	case path == "/session":
 		m.serveSessionWS(w, r)
 	case path == "/voice":
@@ -72,6 +87,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleAutoMemory(w, r)
 	case path == "/mcp":
 		m.handleMcp(w, r)
+	case path == "/mcp/device-id" && r.Method == http.MethodPost:
+		m.handleMcpDeviceID(w, r)
 	case path == "/plugins" || strings.HasPrefix(path, "/plugins/"):
 		m.handlePlugins(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "/plugins"), "/"))
 	case path == "/cli/job" || strings.HasPrefix(path, "/cli/"):
@@ -87,6 +104,11 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/auth/logout" && r.Method == http.MethodPost:
 		m.handleLogout(w, r)
 	case path == "/sessions" && r.Method == http.MethodGet:
+		if r.URL.Query().Get("subagents") == "1" {
+			// the VS Code extension's form: chats only, each with its subagent runs (subagents_by_session.go)
+			writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": m.ListSessionsWithSubagents()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": m.ListSessions()})
 	case strings.HasPrefix(path, "/sessions/"):
 		m.handleSessionREST(w, r, strings.TrimPrefix(path, "/sessions/"))
@@ -104,7 +126,7 @@ func (m *Manager) handleSessionREST(w http.ResponseWriter, r *http.Request, rest
 	}
 	if subagentIDRe.MatchString(id) {
 		// a subagent's transcript ("agent-<id>") can be read, renamed and deleted (it cannot be resumed)
-		readIt := action == "history" && r.Method == http.MethodGet
+		readIt := (action == "history" || action == "tool-result") && r.Method == http.MethodGet
 		renameIt := action == "title" && r.Method == http.MethodPost
 		deleteIt := action == "" && r.Method == http.MethodDelete
 		if !readIt && !renameIt && !deleteIt {
@@ -128,15 +150,72 @@ func (m *Manager) handleSessionREST(w http.ResponseWriter, r *http.Request, rest
 			s.Restart()
 			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "restarted": true})
 		}
+	case action == "subagents" && r.Method == http.MethodGet && len(parts) == 2:
+		// the session's subagent runs with their Agent tool calls (the VS Code extension; subagents_by_session.go),
+		// + the transcript's own size / time: a client showing a chat another process writes polls this cheaply
+		resp := map[string]interface{}{"success": true, "subagents": m.Subagents(id)}
+		if t := m.FindTranscript(id); t != "" {
+			if fi, err := os.Stat(t); err == nil {
+				resp["updated_at"] = fi.ModTime().UnixMilli()
+				resp["size_bytes"] = fi.Size()
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
+	case action == "subagents" && r.Method == http.MethodGet && len(parts) == 4 && parts[3] == "history":
+		if budget, err := strconv.ParseInt(r.URL.Query().Get("tail_bytes"), 10, 64); err == nil && budget > 0 {
+			before, err := strconv.ParseInt(r.URL.Query().Get("before_off"), 10, 64)
+			if err != nil {
+				before = -1
+			}
+			plan, err := m.subagentPage(id, parts[2], budget, before)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]interface{}{"success": false, "error": err.Error()})
+				return
+			}
+			m.writeHistory(w, id, plan, SessionState{}, true, true, r.URL.Query().Get("preview") == "1")
+			return
+		}
+		// The VS Code incremental API uses a byte offset instead of pages.
+		from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+		entries, next, err := m.SubagentHistory(id, parts[2], from)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"success": false, "error": "subagent not found"})
+			return
+		}
+		var sub *SubagentSummary
+		for _, s := range m.Subagents(id) {
+			if s.AgentID == parts[2] {
+				s := s
+				sub = &s
+				break
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "entries": entries, "next": next, "subagent": sub})
+	case action == "tool-result" && r.Method == http.MethodGet:
+		// one tool call's result line in full (a card opened whose page carried a preview, see history_preview.go)
+		raw, err := m.toolResultLine(id, r.URL.Query().Get("tool_use_id"))
+		if err != nil || raw == nil {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"success": false, "error": "tool result not found"})
+			return
+		}
+		if r.URL.Query().Get("media") == "refs" {
+			raw = m.historyWithMediaRefs(id, raw)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"success":true,"entry":%s}`, raw)
 	case action == "history" && r.Method == http.MethodGet:
 		// full=1: everything the transcript holds so far, also while the chat's process is live (a read without
-		// attaching: export, Jarvis reading a task's reply). Without it a live process' part is left out, because an
-		// attaching client gets it from the session's event stream.
+		// attaching: export, Jarvis reading a task's reply). Legacy attaches
+		// without live_turn leave the entire live process to WS replay.
 		full := r.URL.Query().Get("full") == "1"
 		st := SessionState{}
 		var maxBytes int64
 		var cut *string
-		if s := m.Existing(id); s != nil {
+		if !full && r.URL.Query().Get("live_turn") == "1" && !IsSubagentID(id) {
+			// Pin the file extent, turn and first unseen sequence before the
+			// potentially slow scan. No process lock is held while paging.
+			st, maxBytes, cut = m.Session(id).historySnapshot()
+		} else if s := m.Existing(id); s != nil {
 			st = s.State()
 			if st.Live && !full {
 				maxBytes = st.HistoryOffset
@@ -146,13 +225,15 @@ func (m *Manager) handleSessionREST(w http.ResponseWriter, r *http.Request, rest
 				cut = s.HistoryCut()
 			}
 		}
-		if cut == nil {
+		if cut == nil && (full || r.URL.Query().Get("live_turn") != "1") {
 			if at, ok := m.rewindPoint(id); ok {
 				cut = &at
 			}
 		}
 		// media=refs: pictures leave the entries (prompt images become files of the chat), see history_media.go
 		mediaRefs := r.URL.Query().Get("media") == "refs"
+		// preview=1: big tool results as previews (history_preview.go)
+		previews := r.URL.Query().Get("preview") == "1"
 		plan := &historyPlan{}
 		if maxBytes >= 0 {
 			var err error
@@ -161,7 +242,26 @@ func (m *Manager) handleSessionREST(w http.ResponseWriter, r *http.Request, rest
 				return
 			}
 		}
-		m.writeHistory(w, id, plan, st, mediaRefs)
+		// Once the latest prompt is on the chain, its predecessor belongs
+		// to normal pagination. Never sneak it back onto a smaller page.
+		if st.Turn != nil && st.Turn.Previous != nil {
+			var prompt liveHeader
+			if json.Unmarshal(st.Turn.Prompt, &prompt) == nil && prompt.UUID == plan.latestPrompt {
+				st.Turn.Previous = nil
+			}
+		}
+		// tail_bytes=B[&before_off=O]: a page of the newest whole turns (up to B bytes of lines, at least one turn)
+		// before the line at file offset O; the answer says has_more and first_off (the cursor for the next page)
+		paged := false
+		if tb, err := strconv.ParseInt(r.URL.Query().Get("tail_bytes"), 10, 64); err == nil && tb > 0 {
+			before := int64(-1)
+			if bo, err := strconv.ParseInt(r.URL.Query().Get("before_off"), 10, 64); err == nil && bo >= 0 {
+				before = bo
+			}
+			plan.tail(tb, before)
+			paged = true
+		}
+		m.writeHistory(w, id, plan, st, mediaRefs, paged, previews)
 	case action == "title" && r.Method == http.MethodPost:
 		var body struct {
 			Title string `json:"title"`
@@ -237,40 +337,60 @@ func (m *Manager) handleSessionREST(w http.ResponseWriter, r *http.Request, rest
 
 // --- WebSocket ---------------------------------------------------------------------------------
 
+// A disconnected or slow reader must not pin arbitrarily many evicted
+// frames. Charge pending writes across all subscribers, including replay.
+const maxQueuedFrameBytes = 16 << 20
+
 type subscriber struct {
-	conn *websocket.Conn
-	ch   chan []byte
-	done chan struct{}
-	once sync.Once
+	conn     *websocket.Conn
+	ch       chan []byte
+	budget   *atomic.Int64
+	previews bool
+	mu       sync.Mutex
+	closed   bool
 }
 
 func (s *subscriber) send(b []byte) {
-	select {
-	case <-s.done:
-	case s.ch <- b:
-	default:
-		// client too slow: drop it, it reconnects with ?since=
-		s.close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if s.budget.Add(int64(len(b))) <= maxQueuedFrameBytes {
+		select {
+		case s.ch <- b:
+			return
+		default:
+		}
+	}
+	s.budget.Add(-int64(len(b)))
+	s.closeLocked()
+}
+
+func (s *subscriber) closeLocked() {
+	if !s.closed {
+		s.closed = true
+		close(s.ch)
+		_ = s.conn.Close()
 	}
 }
 
 func (s *subscriber) close() {
-	s.once.Do(func() {
-		close(s.done)
-		_ = s.conn.Close()
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeLocked()
 }
 
 func (s *subscriber) writeLoop() {
-	for {
-		select {
-		case <-s.done:
-			return
-		case b := <-s.ch:
-			if err := s.conn.WriteMessage(websocket.TextMessage, b); err != nil {
-				s.close()
-				return
+	for b := range s.ch {
+		err := s.conn.WriteMessage(websocket.TextMessage, b)
+		s.budget.Add(-int64(len(b)))
+		if err != nil {
+			s.close()
+			for remaining := range s.ch {
+				s.budget.Add(-int64(len(remaining)))
 			}
+			return
 		}
 	}
 }
@@ -305,16 +425,19 @@ func (m *Manager) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 		Thinking:        q.Get("thinking"),
 	})
 
-	sub := &subscriber{conn: conn, ch: make(chan []byte, maxBufferedLines+1024), done: make(chan struct{})}
+	sub := &subscriber{conn: conn, ch: make(chan []byte, maxReplayLines+128),
+		budget: &m.cache.queued, previews: q.Get("preview") == "1"}
 	sess.mu.Lock()
-	sub.send(stateMessage(sess.stateLocked(), "attached", nil, ""))
-	if since >= 0 {
-		for i, line := range sess.lines {
-			seq := sess.baseSeq + int64(i)
-			if seq >= since {
-				sub.send(lineMessage(seq, line))
-			}
-		}
+	m.cache.mu.Lock()
+	st := sess.stateWithCacheLocked()
+	var replay [][]byte
+	if w := m.cache.replay[sess.processID]; w != nil && since >= 0 && since < st.NextSeq {
+		replay = append(replay, w.frames[max(0, since-st.BufferStart):]...)
+	}
+	m.cache.mu.Unlock()
+	sub.send(stateMessage(st, "attached", nil, ""))
+	for _, frame := range replay {
+		sub.send(frame)
 	}
 	sess.subs[sub] = struct{}{}
 	sess.lastActivity = time.Now()
@@ -346,6 +469,8 @@ func (m *Manager) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 			var o SpawnOptions
 			_ = json.Unmarshal(msg, &o)
 			sess.Configure(o)
+			// a Teams member whose setup changed: its next prompt starts a process on the new one
+			sess.RestartForCrew()
 		case "bridge_restart":
 			// options of the new process (another provider), applied by the next prompt
 			var o SpawnOptions
@@ -355,6 +480,10 @@ func (m *Manager) serveSessionWS(w http.ResponseWriter, r *http.Request) {
 		case "bridge_kill":
 			sess.Kill()
 		default:
+			if head.Type == "user" {
+				// the setup changed while a turn ran: restart now that it is over
+				sess.RestartForCrew()
+			}
 			if err := sess.Write(msg); err != nil {
 				sub.send(errorMessage(err.Error()))
 			}
@@ -373,6 +502,7 @@ func (m *Manager) runCLI(timeout time.Duration, args ...string) ([]byte, error) 
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = m.HomeDir
+	procgroup.HideConsole(cmd)
 	return cmd.Output()
 }
 
@@ -432,7 +562,7 @@ func (m *Manager) handleInfo(w http.ResponseWriter, r *http.Request) {
 // writeHistory streams a /history answer: the same JSON object as before ({entries, state, model_ref, success}), but
 // written one entry at a time, so a long chat is never built in memory as a whole. A read error midway ends the
 // entries and reports success false with the error.
-func (m *Manager) writeHistory(w http.ResponseWriter, id string, plan *historyPlan, st SessionState, mediaRefs bool) {
+func (m *Manager) writeHistory(w http.ResponseWriter, id string, plan *historyPlan, st SessionState, mediaRefs, paged, previews bool) {
 	state, err := json.Marshal(st)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"success": false, "error": err.Error()})
@@ -453,6 +583,9 @@ func (m *Manager) writeHistory(w http.ResponseWriter, id string, plan *historyPl
 		if mediaRefs {
 			raw = m.historyWithMediaRefs(id, raw)
 		}
+		if previews {
+			raw = previewToolResults(raw)
+		}
 		if !json.Valid(raw) {
 			return nil // a damaged line is left out, as the old full read did (it could not be returned as JSON)
 		}
@@ -470,7 +603,18 @@ func (m *Manager) writeHistory(w http.ResponseWriter, id string, plan *historyPl
 		bw.WriteString("}")
 		return
 	}
-	bw.WriteString(`],"success":true}`)
+	bw.WriteString(`],"success":true`)
+	if paged {
+		// page_bytes + prev_turn_bytes: what a request for one more page asks for (a turn bigger than a page budget
+		// never fitted a budget grown by a fixed step: a 12 MB reply kept the turn before it out for good)
+		fmt.Fprintf(bw, `,"has_more":%t,"first_off":%d,"page_bytes":%d,"prev_turn_bytes":%d`, plan.hasMore, plan.firstOff(), plan.pageBytes, plan.prevTurnBytes)
+	}
+	if t := m.FindTranscript(id); t != "" {
+		if fi, err := os.Stat(t); err == nil {
+			fmt.Fprintf(bw, `,"updated_at":%d,"size_bytes":%d`, fi.ModTime().UnixMilli(), fi.Size())
+		}
+	}
+	bw.WriteString("}")
 }
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {

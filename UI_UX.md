@@ -1,7 +1,7 @@
 # Pico Dev — UI / UX map
 
 The app is a single `ComponentActivity` (`MainActivity`) with a custom floating page switcher. It does not use
-`MainScreen.kt`; that file is an unused template from the upstream starter.
+`MainScreen.kt`; that file is an unused template.
 
 ## Seven primary pages (`AppViewMode`)
 
@@ -34,10 +34,11 @@ update, switcher overview and manage-space.
 
 ## Branding / visuals
 
-- Launcher icons replaced with the user's `Pico Dev` icon pack (22 mipmap files, adaptive + round + legacy).
-- App label is `Pico Dev` in main, beta and debug variants.
-- User-facing strings from "Pico Dev" to "Pico Dev"; machine-facing identifiers (HTTP headers, updater asset URL,
-  internal intent actions, Kotlin package names) intentionally stay upstream-compatible.
+- Launcher icons are Pico Dev's own (adaptive, round and legacy, in every density).
+- App label is `Pico Dev` in the stable and debug builds; beta and alpha add `Beta` / `Alpha`.
+- User-facing text says "Pico Dev"; machine-facing identifiers (HTTP headers, the updater asset URL,
+  internal intent actions, Kotlin package names) keep their existing names for compatibility with saved data
+  and the PC bridge.
 
 ## Generated inventory
 

@@ -86,7 +86,7 @@ object UserConfirm {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val n = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_picodev)
             .setContentTitle(L.security.userConfirm.picodevNeedsYourOk)
             .setContentText(L.security.userConfirm.openPicoDevToAnswerTitle(title))
             .setPriority(NotificationCompat.PRIORITY_HIGH)

@@ -15,7 +15,7 @@ In the app, **Settings → Custom Pico Dev Plugins → Repositories → Plugin S
 
 Open the unzipped SDK and your plugin folder in your editor or agent (Claude Code, Antigravity, etc.) and tell it, for example:
 
-> Read README.md, lifecycle.md, skills.md and the API references in this SDK folder. Create an Pico Dev plugin in ./my-plugin that [describe what it should do]. Use only documented APIs, validate every tool argument, add skills/*.md guides for its tools, an icon and a version. Then zip the contents of ./my-plugin.
+> Read README.md, lifecycle.md, skills.md and the API references in this SDK folder. Create a Pico Dev plugin in ./my-plugin that [describe what it should do]. Use only documented APIs, validate every tool argument, add skills/*.md guides for its tools, an icon and a version. Then zip the contents of ./my-plugin.
 
 The PC can't run the plugin; the phone's app is the runtime. Test on the phone.
 

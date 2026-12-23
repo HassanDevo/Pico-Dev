@@ -1,7 +1,6 @@
 package ai.picodev.ui.voice
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import ai.picodev.ui.components.AppModalBottomSheet
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +23,6 @@ import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -85,7 +83,7 @@ fun AgyVoiceTranscriptSheet(record: VoiceChatRecord, onDismiss: () -> Unit) {
         record.durationMs?.let { voiceCallLength(it) }
     ).joinToString(" · ")
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.HeadsetMic, null, tint = GeminiBlue, modifier = Modifier.size(18.dp))
@@ -103,9 +101,8 @@ fun AgyVoiceTranscriptSheet(record: VoiceChatRecord, onDismiss: () -> Unit) {
                             else -> L.voice.agyVoiceTranscript.tVoiceText(t, l.text)
                         }
                     }
-                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                        .setPrimaryClip(ClipData.newPlainText("Voice transcript", text))
-                    ai.picodev.ui.components.AppToastHelper.showToast(L.voice.agyVoiceTranscript.transcriptCopied, ai.picodev.ui.components.ChatToastType.SUCCESS)
+                    if (ai.picodev.data.clipboard.SafeClipboard.copy(context, "Voice transcript", text))
+                        ai.picodev.ui.components.AppToastHelper.showToast(L.voice.agyVoiceTranscript.transcriptCopied, ai.picodev.ui.components.ChatToastType.SUCCESS)
                 }) { Text(L.common.copy) }
             }
             Spacer(Modifier.height(12.dp))

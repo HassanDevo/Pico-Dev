@@ -33,6 +33,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,66 +44,6 @@ import ai.picodev.data.memory.MemoryBridgeClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ai.picodev.i18n.L
-
-/** Agent memory: the ```picodev-memory blocks agents write in their replies (the bridge saves them, the chat shows a chip). */
-object MemoryBlocks {
-    const val LANG = "picodev-memory"
-
-    private val block = Regex("(?m)^[ \\t]*```$LANG[^\\n]*\\n[\\s\\S]*?^[ \\t]*```[ \\t]*$\\n?")
-
-    /** A reply without its memory blocks (what "Copy" puts on the clipboard). */
-    fun strip(text: String): String = if (!text.contains(LANG)) text else block.replace(text, "").replace(Regex("\\n{3,}"), "\n\n")
-
-    data class Info(
-        val file: String,
-        val description: String,
-        val delete: Boolean,
-        /** always | passive | "" (not given) */
-        val mode: String = "",
-        /** global | project | "" (not given) */
-        val scope: String = "",
-        /** The memory's text (after "---"). */
-        val text: String = ""
-    )
-
-    private val knownKeys = setOf("file", "name", "mode", "scope", "description", "delete")
-
-    /** What the block asks for, read the way the bridge reads it ("key: value" lines, then "---", then the text). */
-    fun parse(body: String): Info {
-        var file = ""
-        var description = ""
-        var delete = false
-        var mode = ""
-        var scope = ""
-        val lines = body.replace("\r", "").trim().lines()
-        var textFrom = lines.size
-        for ((i, raw) in lines.withIndex()) {
-            val line = raw.trim()
-            if (line == "---") { textFrom = i + 1; break }
-            if (line.isEmpty()) continue
-            val k = line.substringBefore(':', "").trim().lowercase()
-            if (k !in knownKeys) { textFrom = i; break }
-            val v = line.substringAfter(':', "").trim()
-            when (k) {
-                "file", "name" -> file = v
-                "description" -> description = v
-                "delete" -> delete = v.equals("true", true) || v.equals("yes", true)
-                "mode" -> mode = when (v.lowercase()) {
-                    "always", "pinned", "default", "always-on" -> "always"
-                    "passive", "on-demand", "on demand", "relevant" -> "passive"
-                    else -> ""
-                }
-                "scope" -> scope = when (v.lowercase()) {
-                    "global", "all", "all projects", "user", "everywhere" -> "global"
-                    "project", "this project", "local" -> "project"
-                    else -> ""
-                }
-            }
-        }
-        val text = if (textFrom < lines.size) lines.drop(textFrom).joinToString("\n").trim() else ""
-        return Info(file.removeSuffix(".md"), description, delete, mode, scope, text)
-    }
-}
 
 /**
  * An ```picodev-memory block in a reply: a full-width chip instead of the raw block, telling what the bridge did
@@ -157,7 +99,9 @@ fun MemoryChipView(body: String, complete: Boolean, modifier: Modifier = Modifie
         onClick = { expanded = !expanded },
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)
+        // TalkBack: "Expanded" / "Collapsed"
+        modifier = modifier.fillMaxWidth().blockMargin(4.dp)
+            .semantics { stateDescription = if (expanded) L.components.a11y.expanded else L.components.a11y.collapsed }
     ) {
         Column {
             Row(

@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- sharedUserId: Pico Dev's own Termux:API and Termux:X11 apps (same signing key) share its files. Adding or removing it
-     later would force users to reinstall, so it stays. Debug builds use the same ai.picodev package name and are signed
-     with the same debug key, so they can update one another. -->
+     later would force users to reinstall, so it stays. Each application ID gets its own shared user. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:sharedUserId="${applicationId}">
+
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -13,12 +14,14 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
@@ -43,6 +46,8 @@
     <uses-permission android:name="${applicationId}.permission.API" />
     <!-- Home-screen shortcuts on Android 7 launchers (Android 8+ asks the launcher directly) -->
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
+    <!-- Private Space: fingerprint unlock (BiometricPrompt, Android 9+) -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
@@ -60,11 +65,19 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Gemini">
-        <!-- The SDK's auto-start provider has no namespace setting. The app starts TelemetryDeck itself. -->
+        <!-- WorkManager sets itself up on first use from PicoDevApplication.workManagerConfiguration, not from the
+             startup provider: Android may create the app without running providers first (it crashed then). Only
+             WorkManager's entry is removed; the provider's other startup entries stay. -->
         <provider
-            android:name="com.telemetrydeck.sdk.TelemetryDeckInitProvider"
-            android:authorities="${applicationId}.TelemetryDeckInitProvider"
-            tools:node="remove" />
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
         <!-- Crash screen: its own process, so it has fresh memory (works after an out-of-memory crash too) -->
         <activity
             android:name=".crash.CrashActivity"
@@ -158,7 +171,7 @@
         <activity
             android:name=".TerminalActivity"
             android:exported="true"
-            android:label="@string/anti_term_name"
+            android:label="@string/pico_term_name"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
             android:launchMode="singleTask"
@@ -169,11 +182,11 @@
 
         <!-- Pico Dev Terminal Style Launcher Alias (off by default: turn it on in Settings > Appearance) -->
         <activity-alias
-            android:name=".AntiTermAlias"
+            android:name=".PicoTermAlias"
             android:targetActivity=".TerminalActivity"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
-            android:label="@string/anti_term_name"
+            android:label="@string/pico_term_name"
             android:theme="@style/Theme.Gemini"
             android:enabled="false"
             android:exported="true">
@@ -190,6 +203,76 @@
             android:icon="@mipmap/ic_termux_launcher"
             android:roundIcon="@mipmap/ic_termux_launcher_round"
             android:label="@string/termux_name"
+            android:theme="@style/Theme.Gemini"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- "Interceptor": the Network Interceptor's page in its own window (own task), also the source of its
+             picture-in-picture window when Pico Dev may not draw over other apps -->
+        <!-- The virtual screen's live preview (docs/vscreen/04-preview-ui.md) -->
+        <activity
+            android:name="ai.picodev.ui.vscreen.VScreenActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.vscreen"
+            android:theme="@style/Theme.Gemini"
+            android:resizeableActivity="true"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
+        <receiver
+            android:name="ai.picodev.data.vscreen.VScreenStopReceiver"
+            android:exported="false" />
+
+        <activity
+            android:name=".InterceptorActivity"
+            android:exported="false"
+            android:label="@string/interceptor_name"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.interceptor"
+            android:theme="@style/Theme.Gemini"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
+
+        <!-- Network Interceptor Quick Settings tile: start / stop a capture (enabled only while the feature is on) -->
+        <service
+            android:name=".data.netcap.NetcapTileService"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_capture"
+            android:label="@string/interceptor_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- The breakpoint notification's Continue / Drop -->
+        <receiver
+            android:name=".data.netcap.NetcapPausedReceiver"
+            android:exported="false" />
+
+        <!-- Approve / Deny / Reply on the "a chat needs you" and "chat finished" notifications -->
+        <receiver
+            android:name=".data.attention.AttentionActionReceiver"
+            android:exported="false" />
+
+        <!-- Its home-screen icon (off by default: Settings > Network Interceptor) -->
+        <activity-alias
+            android:name=".InterceptorAlias"
+            android:targetActivity=".InterceptorActivity"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/interceptor_name"
             android:theme="@style/Theme.Gemini"
             android:enabled="false"
             android:exported="true">
@@ -218,8 +301,8 @@
             android:permission="${applicationId}.permission.RUN_COMMAND"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
-                <action android:name="ai.picodev.app.TermuxUrlOpenActivity" />
-                <action android:name="ai.picodev.app.TermuxOpenActivity" />
+                <action android:name="${applicationId}.app.TermuxUrlOpenActivity" />
+                <action android:name="${applicationId}.app.TermuxOpenActivity" />
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -232,8 +315,8 @@
             android:exported="true"
             android:permission="${applicationId}.permission.RUN_COMMAND">
             <intent-filter>
-                <action android:name="ai.picodev.app.request_storage_permissions" />
-                <action android:name="ai.picodev.app.reload_style" />
+                <action android:name="${applicationId}.app.request_storage_permissions" />
+                <action android:name="${applicationId}.app.reload_style" />
             </intent-filter>
         </receiver>
 
@@ -243,7 +326,7 @@
             android:exported="true"
             android:permission="${applicationId}.permission.RUN_COMMAND">
             <intent-filter>
-                <action android:name="ai.picodev.app.TermuxOpenReceiver" />
+                <action android:name="${applicationId}.app.TermuxOpenReceiver" />
                 <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -272,9 +355,9 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Background terminal and AI language server execution" />
             <intent-filter>
-                <action android:name="ai.picodev.service_wake_lock" />
-                <action android:name="ai.picodev.service_wake_unlock" />
-                <action android:name="ai.picodev.service_stop" />
+                <action android:name="${applicationId}.service_wake_lock" />
+                <action android:name="${applicationId}.service_wake_unlock" />
+                <action android:name="${applicationId}.service_stop" />
             </intent-filter>
         </service>
 
@@ -303,6 +386,34 @@
             android:name="ai.picodev.data.voice.AgyVoiceCallService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Browser & chat background media playback: keeps audio alive when minimized or screen-off -->
+        <service
+            android:name="ai.picodev.data.media.MediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Network Interceptor: a VPN only for the apps the user picks; their traffic goes to the netcap engine -->
+        <service
+            android:name="ai.picodev.data.netcap.NetcapVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Network Interceptor: captures the traffic of apps the user picked, for debugging" />
+        </service>
+
+        <!-- Network Interceptor: shows Android's VPN permission dialog -->
+        <activity
+            android:name="ai.picodev.data.netcap.NetcapConsentActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Jarvis Quick Settings tile: tap to talk from anywhere -->
         <service
@@ -372,6 +483,35 @@
             </intent-filter>
         </activity>
 
+        <!-- "Pico Dev script" in the launcher's widgets/shortcuts list (like Termux:Widget's): pick a script of
+             ~/.shortcuts, the launcher gets its signed shortcut back. Exported: launchers start it. -->
+        <activity
+            android:name="ai.picodev.ui.homescreen.ScriptShortcutActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/shortcut_script_label"
+            android:taskAffinity="${applicationId}.scriptshortcut"
+            android:theme="@style/Theme.Gemini"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Scripts of ~/.shortcuts as Device controls buttons (Android 11+: power menu / Quick Settings tile).
+             Only the system UI can bind it (BIND_CONTROLS). -->
+        <service
+            android:name="ai.picodev.data.homescreen.ScriptControlsService"
+            android:exported="true"
+            android:label="@string/controls_scripts_label"
+            android:permission="android.permission.BIND_CONTROLS"
+            tools:targetApi="r">
+            <intent-filter>
+                <action android:name="android.service.controls.ControlsProviderService" />
+            </intent-filter>
+        </service>
+
         <!-- Home-screen widgets: Chats, Quick actions, One chat, Scripts -->
         <receiver
             android:name="ai.picodev.ui.homescreen.ChatsWidgetReceiver"
@@ -396,17 +536,6 @@
                 android:resource="@xml/widget_actions_info" />
         </receiver>
         <receiver
-            android:name="ai.picodev.ui.homescreen.ChatWidgetReceiver"
-            android:exported="true"
-            android:label="@string/widget_chat_label">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/widget_chat_info" />
-        </receiver>
-        <receiver
             android:name="ai.picodev.ui.homescreen.ScriptsWidgetReceiver"
             android:exported="true"
             android:label="@string/widget_scripts_label">
@@ -417,10 +546,6 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_scripts_info" />
         </receiver>
-        <!-- A One chat widget placed from the app: the launcher tells which widget it became -->
-        <receiver
-            android:name="ai.picodev.ui.homescreen.HomeWidgetPinReceiver"
-            android:exported="false" />
 
         <!-- Holds the ADB pairing notification (code entry) while the user is in Developer options -->
         <service
@@ -438,6 +563,15 @@
             android:authorities="${applicationId}.shizuku"
             android:multiprocess="false"
             android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- Virtual screen (docs/vscreen): its helper, started through ADB or su, hands its binder in here. Shell and
+             root only (they hold INTERACT_ACROSS_USERS_FULL); the provider also checks the uid and a one-time token. -->
+        <provider
+            android:name="ai.picodev.data.vscreen.VScreenBinderProvider"
+            android:authorities="${applicationId}.vscreen"
+            android:multiprocess="false"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
@@ -583,10 +717,21 @@
         <receiver
             android:name="ai.picodev.data.miniapps.MiniAppNotificationReceiver"
             android:exported="false" />
+        <!-- Teams routines: wakes the routine clock while Pico Dev runs in the background (never starts Teams) -->
+        <receiver
+            android:name="ai.picodev.data.teams.timers.RoutineAlarmReceiver"
+            android:exported="false" />
         <!-- Mini app reminders and exact-time background tasks -->
         <receiver
             android:name="ai.picodev.data.miniapps.MiniAppAlarmReceiver"
             android:exported="false" />
+        <receiver
+            android:name="ai.picodev.data.service.BackgroundRecoveryReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
         <!-- Android drops alarms on reboot (and shifts them on clock / time-zone changes): set them again -->
         <receiver
             android:name="ai.picodev.data.miniapps.MiniAppBootReceiver"

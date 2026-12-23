@@ -16,7 +16,7 @@ object CacheJanitor {
     private const val PART_MAX_AGE_MS = 60L * 60 * 1000
     private const val MIN_INTERVAL_MS = 60_000L
 
-    val FOLDERS = listOf("bridge-media", "claude-attachments", "explorer_open")
+    val FOLDERS = listOf("bridge-media", "claude-attachments", "explorer_open", ai.picodev.data.remote.HubMediaResolver.HUB_MEDIA_DIR)
 
     @Volatile private var lastRun = 0L
 
@@ -26,6 +26,10 @@ object CacheJanitor {
         if (!force && now - lastRun < MIN_INTERVAL_MS) return
         lastRun = now
         FOLDERS.forEach { trim(File(context.cacheDir, it)) }
+        // Import files are removed when their viewer closes. Clean up after a killed process.
+        File(context.cacheDir, "incoming-chats").listFiles()?.forEach {
+            if (it.lastModified() < now - MAX_AGE_MS) it.delete()
+        }
     }
 
     fun trim(dir: File, maxBytes: Long = MAX_BYTES) {

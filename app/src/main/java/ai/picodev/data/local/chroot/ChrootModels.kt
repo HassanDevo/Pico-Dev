@@ -106,7 +106,7 @@ data class ChrootInstall(
 
     /** .picodev/manifest */
     fun toManifest(): String = buildString {
-        appendLine("PICO_DEV_MANIFEST=1")
+        appendLine("PICODEV_MANIFEST=1")
         appendLine("NAME=$name")
         appendLine("OS=${os.replace('\n', ' ')}")
         appendLine("ARCH=$arch")
@@ -146,10 +146,10 @@ data class ChrootFound(
     /** Something is mounted in it (with nothing running: mounts an older launcher left behind). */
     val mounted: Boolean = running,
     val processes: Int = 0,
-    /** It carries its own settings (.picodev/chroot.conf): an Pico Dev install or a backup of one. */
+    /** It carries its own settings (.picodev/chroot.conf): a Pico Dev install or a backup of one. */
     val hasConf: Boolean = false
 ) {
-    val hasManifest: Boolean get() = manifest["PICO_DEV_MANIFEST"] == "1"
+    val hasManifest: Boolean get() = manifest["PICODEV_MANIFEST"] == "1"
 
     fun toInstall(): ChrootInstall = ChrootInstall(
         path = path,

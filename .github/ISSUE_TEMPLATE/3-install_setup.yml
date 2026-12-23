@@ -17,6 +17,8 @@ body:
     attributes:
       label: Before you start
       options:
+        - label: I read the [issue guide](https://github.com/HassanDevo/Pico-Dev/blob/main/ISSUE_GUIDE.md). I understand that an issue without the details it asks for, or with no reply to a question for 7 days, is closed.
+          required: true
         - label: I searched the [existing issues](https://github.com/HassanDevo/Pico-Dev/issues?q=is%3Aissue) for this error.
           required: true
         - label: I read the notes above (official Termux not installed, correct build, arm64 phone).
@@ -45,7 +47,7 @@ body:
     attributes:
       label: Which APK file did you install?
       description: The exact file name from the releases page.
-      placeholder: "Pico Dev-v1.2.0.apk"
+      placeholder: "PicoDev-v1.2.0.apk"
     validations:
       required: true
 
@@ -94,7 +96,7 @@ body:
       label: What did you do, step by step?
       placeholder: |
         1. Uninstalled the old version
-        2. Installed Pico Dev-v1.2.0.apk
+        2. Installed PicoDev-v1.2.0.apk
         3. Opened the app, chose Claude Code + OpenCode
         4. Setup stopped at "Verifying shell" with an error
     validations:

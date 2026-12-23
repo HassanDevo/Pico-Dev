@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"gemini-server/pkg/buildinfo"
+	"gemini-server/pkg/procgroup"
 	"io"
 	"net"
 	"net/http"
@@ -143,7 +144,7 @@ func (h *Handler) ForwardLoginCallbackHandler(w http.ResponseWriter, r *http.Req
 var cloneNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // GitCloneHandler clones a public https repository into the projects folder of THIS machine and streams git's output
-// line by line, ending with `PICO_DEV_CLONED_PATH=<dir>` (success) or `PICO_DEV_EXIT=<code>`. It is what the app's
+// line by line, ending with `PICODEV_CLONED_PATH=<dir>` (success) or `PICODEV_EXIT=<code>`. It is what the app's
 // "Clone repository" does when the bridge runs on a server and not on the phone.
 func (h *Handler) GitCloneHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -188,19 +189,19 @@ func (h *Handler) GitCloneHandler(w http.ResponseWriter, r *http.Request) {
 	say("Target     : " + target)
 	if _, err := exec.LookPath("git"); err != nil {
 		say("❌ Error: git is not installed on the server.")
-		say("PICO_DEV_EXIT=1")
+		say("PICODEV_EXIT=1")
 		return
 	}
 	if fi, err := os.Stat(target); err == nil {
 		if !fi.IsDir() {
 			say("❌ Error: '" + target + "' already exists and is not a folder.")
-			say("PICO_DEV_EXIT=1")
+			say("PICODEV_EXIT=1")
 			return
 		}
 		entries, _ := os.ReadDir(target)
 		if len(entries) > 0 {
 			say("❌ Error: Folder '" + target + "' already exists and is not empty. Choose another project name.")
-			say("PICO_DEV_EXIT=1")
+			say("PICODEV_EXIT=1")
 			return
 		}
 		_ = os.Remove(target)
@@ -210,18 +211,19 @@ func (h *Handler) GitCloneHandler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "clone", "--progress", repo, target)
+	procgroup.HideConsole(cmd)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0") // public repos only: fail instead of asking for a password
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		say("❌ Error: " + err.Error())
-		say("PICO_DEV_EXIT=1")
+		say("PICODEV_EXIT=1")
 		return
 	}
 	cmd.Stderr = cmd.Stdout
 	say("[git] git clone --progress " + repo + " " + target)
 	if err := cmd.Start(); err != nil {
 		say("❌ Error: " + err.Error())
-		say("PICO_DEV_EXIT=1")
+		say("PICODEV_EXIT=1")
 		return
 	}
 	// git draws progress with carriage returns: split them into lines
@@ -249,9 +251,9 @@ func (h *Handler) GitCloneHandler(w http.ResponseWriter, r *http.Request) {
 			code = ee.ExitCode()
 		}
 		say(fmt.Sprintf("❌ Error: git clone failed (exit %d).", code))
-		say(fmt.Sprintf("PICO_DEV_EXIT=%d", code))
+		say(fmt.Sprintf("PICODEV_EXIT=%d", code))
 		return
 	}
 	say("✅ Cloned into " + target)
-	say("PICO_DEV_CLONED_PATH=" + target)
+	say("PICODEV_CLONED_PATH=" + target)
 }

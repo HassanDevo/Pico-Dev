@@ -66,7 +66,7 @@ inputs and `.ag-selectable`, and honors `prefers-reduced-motion`.
 | Text fields | `ag-field` > `ag-input` / `ag-textarea` + `ag-label`, `ag-helper` | Floating label: give the input `placeholder=" "` and put the `label` after it |
 | Controls | `input.ag-switch`, `input.ag-checkbox` (`ag-round` for a round one), `ag-segmented` (children selected with `is-selected`, `aria-pressed` or `aria-selected`) | Use on `<input type="checkbox">` |
 | Bottom navigation | `ag-navbar` > `ag-navbar-item` (`is-active` or `aria-selected="true"`) > `ag-navbar-icon` + `ag-navbar-label` | Fixed at the bottom |
-| In-page sheet | `ag-scrim` + `ag-sheet`, toggle `is-open` on both | For custom sheets; `picodev.ui.sheet` is the native one |
+| In-page sheet | `ag-scrim` + `ag-sheet`, toggle `is-open` on both | For custom sheets; `PicoDev.ui.sheet` is the native one |
 | Feedback | `ag-empty` (`ag-empty-icon`, `ag-empty-title`, `p`), `ag-progress` > `ag-progress-bar` (`style="--value: 40%"`), `ag-progress ag-indeterminate`, `ag-spinner` | |
 | Motion | `ag-enter` (slide up and fade in), `ag-fade` | |
 | Press effect | `ag-clickable` | Adds the press overlay to any element |
@@ -101,12 +101,12 @@ between light and dark.
   `--ag-surface-container`, `--ag-surface-container-high`, `--ag-surface-container-highest`, `--ag-outline`, `--ag-outline-variant`, `--ag-error`, `--ag-on-error`, `--ag-error-container`,
   `--ag-on-error-container`, `--ag-inverse-surface`, `--ag-inverse-on-surface`, `--ag-inverse-primary`. Pico Dev's own
   tokens are there too, for example `--ag-success`, `--ag-warning`, `--ag-danger`, `--ag-info`,
-  `--ag-success-container`, `--ag-card`, `--ag-border`, `--ag-code-bg`. Read `picodev.theme.colors` for the full list.
+  `--ag-success-container`, `--ag-card`, `--ag-border`, `--ag-code-bg`. Read `PicoDev.theme.colors` for the full list.
 - `--ag-app-color`: the manifest's `theme_color`, or the theme's background when there is none.
 - `html[data-theme="dark"]` or `html[data-theme="light"]`, and `color-scheme` on `:root`.
 - `@media (prefers-color-scheme: dark)` matches Pico Dev's mode, not just the system's.
-- `picodev.theme`: `{dark, colors, appColor}`. Colors are `#rrggbb`, or `rgba(r, g, b, a)` when transparent.
-- `picodev.on('theme', t => …)` fires after the variables changed, for anything drawn in JavaScript (canvas charts).
+- `PicoDev.theme`: `{dark, colors, appColor}`. Colors are `#rrggbb`, or `rgba(r, g, b, a)` when transparent.
+- `PicoDev.on('theme', t => …)` fires after the variables changed, for anything drawn in JavaScript (canvas charts).
 
 ```css
 body { background: var(--ag-background); color: var(--ag-on-background); }
@@ -114,8 +114,8 @@ body { background: var(--ag-background); color: var(--ag-on-background); }
 ```
 
 ```js
-function drawChart() { chart.setColors(picodev.theme.colors.primary, picodev.theme.colors.on_surface); }
-picodev.on('theme', drawChart);
+function drawChart() { chart.setColors(PicoDev.theme.colors.primary, PicoDev.theme.colors.on_surface); }
+PicoDev.on('theme', drawChart);
 ```
 
 Never hard-code white or black backgrounds: use the variables so the app works in both modes.
@@ -126,18 +126,18 @@ Never hard-code white or black backgrounds: use the variables so the app works i
   they use the theme's background. See [manifest](manifest.md).
 - The status bar and navigation bar are opaque (the page is not drawn behind them), so the keyboard resizes the page
   natively. The navigation bar always uses the theme's background.
-- `picodev.ui.statusBar({color})` changes the status bar of the current page's screen. `color` is a CSS color value
+- `PicoDev.ui.statusBar({color})` changes the status bar of the current page's screen. `color` is a CSS color value
   (`#hex`, `rgb()`, `hsl()`, a color name, or `var(--name)` / `var(--name, fallback)`, read from the page's CSS
   variables); transparency is dropped. A value that isn't a color resets the bar to the default color. The icons
   switch between light and dark automatically. Call it without a color to go back to the default. A pushed page
   starts with the default color.
 
 ```js
-picodev.ui.statusBar({ color: '#C62828' });
+PicoDev.ui.statusBar({ color: '#C62828' });
 
-picodev.ui.statusBar({ color: 'var(--ag-primary)' });
+PicoDev.ui.statusBar({ color: 'var(--ag-primary)' });
 
-picodev.ui.statusBar();   // back to theme_color / theme background
+PicoDev.ui.statusBar();   // back to theme_color / theme background
 ```
 
 - **Splash:** when the app starts, a native splash (the `theme_color` background, the icon, the app name, and a "DEV"
@@ -151,52 +151,52 @@ the background page.
 
 | Call | Options | Resolves |
 |---|---|---|
-| `picodev.ui.toast(text, {long?})` | `long`: show longer | nothing (no Promise) |
-| `picodev.ui.alert(x)` | `title`, `message`, `ok` (default `'OK'`) | `undefined` when closed |
-| `picodev.ui.confirm(x)` | `title`, `message`, `ok` (`'OK'`), `cancel` (`'Cancel'`), `destructive` (OK in the error color) | `true` / `false` (dismissing is `false`) |
-| `picodev.ui.prompt(x)` | `title`, `message`, `value` (initial text), `placeholder`, `ok`, `cancel` | the text, or `null` when cancelled. One line; the keyboard's Done key confirms |
-| `picodev.ui.sheet({title, items})` | `items: [{id, label, icon?, destructive?}]`; `icon` is short text, usually one emoji | the chosen `id`, or `null` |
-| `picodev.ui.pickDate({value?, title?})` | `value: 'YYYY-MM-DD'` (default today) | `'YYYY-MM-DD'` or `null` |
-| `picodev.ui.pickTime({value?})` | `value: 'HH:MM'` (default now) | `'HH:MM'` (24-hour) or `null`. The clock face follows the phone's 12/24-hour setting |
+| `PicoDev.ui.toast(text, {long?})` | `long`: show longer | nothing (no Promise) |
+| `PicoDev.ui.alert(x)` | `title`, `message`, `ok` (default `'OK'`) | `undefined` when closed |
+| `PicoDev.ui.confirm(x)` | `title`, `message`, `ok` (`'OK'`), `cancel` (`'Cancel'`), `destructive` (OK in the error color) | `true` / `false` (dismissing is `false`) |
+| `PicoDev.ui.prompt(x)` | `title`, `message`, `value` (initial text), `placeholder`, `ok`, `cancel` | the text, or `null` when cancelled. One line; the keyboard's Done key confirms |
+| `PicoDev.ui.sheet({title, items})` | `items: [{id, label, icon?, destructive?}]`; `icon` is short text, usually one emoji | the chosen `id`, or `null` |
+| `PicoDev.ui.pickDate({value?, title?})` | `value: 'YYYY-MM-DD'` (default today) | `'YYYY-MM-DD'` or `null` |
+| `PicoDev.ui.pickTime({value?})` | `value: 'HH:MM'` (default now) | `'HH:MM'` (24-hour) or `null`. The clock face follows the phone's 12/24-hour setting |
 
 ```js
-if (await picodev.ui.confirm({ title: 'Delete note?', message: note.title, ok: 'Delete', destructive: true })) remove(note);
+if (await PicoDev.ui.confirm({ title: 'Delete note?', message: note.title, ok: 'Delete', destructive: true })) remove(note);
 
-const name = await picodev.ui.prompt({ title: 'Rename', value: note.title, placeholder: 'Title' });
+const name = await PicoDev.ui.prompt({ title: 'Rename', value: note.title, placeholder: 'Title' });
 if (name !== null) rename(note, name);
 
-const choice = await picodev.ui.sheet({
+const choice = await PicoDev.ui.sheet({
   title: 'Photo',
   items: [{ id: 'share', label: 'Share' }, { id: 'edit', label: 'Edit' }, { id: 'delete', label: 'Delete', destructive: true }],
 });
 
-const day = await picodev.ui.pickDate({ value: '2026-12-24', title: 'Due date' });
-picodev.ui.toast('Saved');
+const day = await PicoDev.ui.pickDate({ value: '2026-12-24', title: 'Due date' });
+PicoDev.ui.toast('Saved');
 ```
 
 The standard `alert()`, `confirm()` and `prompt()` also show native dialogs (titled with the app name) and block the
-page's script like in a browser. Prefer `picodev.ui.*` in new code. If a second dialog opens while one is showing, the
+page's script like in a browser. Prefer `PicoDev.ui.*` in new code. If a second dialog opens while one is showing, the
 newest is shown and the older one comes back when it closes. In a background task nobody can answer them: `alert()`
 returns at once, `confirm()` returns `false` and `prompt()` returns `null`, with a warning in the console.
 
 ## Media viewer
 
-`picodev.ui.viewMedia()` opens a native full-screen viewer like a phone gallery: swipe between items, pinch or
+`PicoDev.ui.viewMedia()` opens a native full-screen viewer like a phone gallery: swipe between items, pinch or
 double-tap to zoom photos (HEIC too), videos in the system player with its controls, a share button, and close.
 
 ```js
 const items = photos.map((p) => ({ src: p.path, title: p.name, type: p.isVideo ? 'video' : 'image' }));
-const { index } = await picodev.ui.viewMedia({ items, index: 3 });   // resolves when the viewer closes
+const { index } = await PicoDev.ui.viewMedia({ items, index: 3 });   // resolves when the viewer closes
 scrollToPhoto(index);
 
-await picodev.ui.viewMedia(['data/a.jpg', 'https://example.com/b.jpg']);   // an array works too
+await PicoDev.ui.viewMedia(['data/a.jpg', 'https://example.com/b.jpg']);   // an array works too
 ```
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `items` | array, required | | Each item: a path or URL string, or `{src, type?, title?}`. Up to 5000 |
 | `index` | number | `0` | The item shown first |
-| item `src` | string | | `data/…`, `app:<id>/…`, `~/…` or `/…` (checked like [picodev.fs](files.md)), an `http(s)` URL (checked like the [network](network.md); a hostname that points to this phone needs the `localhost` permission), or any other string = a file of the app itself, relative to its folder (for an installed app, only if it matches the signature) |
+| item `src` | string | | `data/…`, `app:<id>/…`, `~/…` or `/…` (checked like [PicoDev.fs](files.md)), an `http(s)` URL (checked like the [network](network.md); a hostname that points to this phone needs the `localhost` permission), or any other string = a file of the app itself, relative to its folder (for an installed app, only if it matches the signature) |
 | item `type` | `'image'` \| `'video'` | from the extension | Video extensions: `mp4`, `m4v`, `webm`, `mov`, `3gp`, `mkv` |
 | item `title` | string | the file name | Shown at the top |
 
@@ -211,24 +211,24 @@ Every page is its own native screen (an Android activity) with its own WebView, 
 
 ```js
 // open item.html as a new screen that slides in
-picodev.nav.push('item.html', { id: 7, tags: ['a', 'b'] });
+PicoDev.nav.push('item.html', { id: 7, tags: ['a', 'b'] });
 
 // in item.html
-const id = Number(picodev.page.params.id);            // params are strings
-const tags = JSON.parse(picodev.page.params.tags);    // objects were JSON-encoded
-document.querySelector('#close').onclick = () => picodev.nav.back();
+const id = Number(PicoDev.page.params.id);            // params are strings
+const tags = JSON.parse(PicoDev.page.params.tags);    // objects were JSON-encoded
+document.querySelector('#close').onclick = () => PicoDev.nav.back();
 ```
 
 | Call | Meaning |
 |---|---|
-| `picodev.nav.push(path, params?)` | Opens `path` (relative to the app folder; a leading `/` or `./` is removed; empty = the entry page) as a new screen. `params` are added to the query string: strings and numbers as text, objects as JSON |
-| `picodev.nav.back()` | Closes this page. On the first page it sends the app to the background (like Home; it stays in Recents) |
-| `picodev.nav.close()` | Closes the whole app, all its pages, and removes it from Recents |
+| `PicoDev.nav.push(path, params?)` | Opens `path` (relative to the app folder; a leading `/` or `./` is removed; empty = the entry page) as a new screen. `params` are added to the query string: strings and numbers as text, objects as JSON |
+| `PicoDev.nav.back()` | Closes this page. On the first page it sends the app to the background (like Home; it stays in Recents) |
+| `PicoDev.nav.close()` | Closes the whole app, all its pages, and removes it from Recents |
 
-`picodev.page` describes the current page: `{id, path, params, root, background}`. `path` has no query string;
+`PicoDev.page` describes the current page: `{id, path, params, root, background}`. `path` has no query string;
 `params` holds the query string values as strings; `root` is `true` only on the first page.
 
-- Pages share `localStorage`, `picodev.storage`, IndexedDB and files. A page that comes back on screen after a
+- Pages share `localStorage`, `PicoDev.storage`, IndexedDB and files. A page that comes back on screen after a
   `pause` (back from a pushed page, another app, Home, the lock screen) gets a `resume` event: refresh what another
   page may have changed there. The first open sends no `resume`: that is the page's own load.
 - Inside one page, normal navigation also works (`<a href="other.html">`, `location.href`): it loads in the same
@@ -242,12 +242,12 @@ document.querySelector('#close').onclick = () => picodev.nav.back();
 The system back gesture or button is handled in this order:
 
 1. a full-screen video exits full screen;
-2. the page's `picodev.onBack` handlers, newest first, until one returns `true`;
+2. the page's `PicoDev.onBack` handlers, newest first, until one returns `true`;
 3. the page's own history (if it navigated inside the same screen);
 4. a pushed page closes; the first page sends the app to the background.
 
 ```js
-const remove = picodev.onBack(() => {
+const remove = PicoDev.onBack(() => {
   if (panel.classList.contains('is-open')) { closePanel(); return true; }   // handled
   if (currentTab !== 'home') { showTab('home'); return true; }
   return false;                                                             // let the app go back
@@ -261,21 +261,21 @@ The handler must return `true` synchronously. An `async` function returns a Prom
 
 | Call | Permission | Meaning |
 |---|---|---|
-| `picodev.device.haptic(kind?)` | none | A short vibration: `'light'` (default), `'medium'`, `'heavy'`, `'selection'`, `'success'`, `'warning'`, `'error'`. On Android 11+ `success` and `warning`/`error` use the system's confirm and reject patterns |
-| `picodev.device.copy(text)` | none | Puts text on the clipboard |
-| `picodev.device.paste()` | `clipboard` | Reads the clipboard as text (`''` when empty) |
-| `picodev.device.share({title?, text?, url?})` | none | Android's share sheet with text (`text` and `url` joined by a new line; `title` as subject) |
-| `picodev.device.openUrl(url)` | none | Opens an `http`, `https`, `mailto` or `tel` link in another app. Apps without a granted `network` permission ask the user first |
-| `picodev.device.info()` | none | `{manufacturer, model, android, sdk, dark, locale}`: `android` is the version name (`'14'`), `sdk` the API level (`34`), `dark` Pico Dev's mode, `locale` a tag like `'en-US'` |
-| `picodev.device.status()` | none | Network and battery now. See [intents](intents.md#device-status) |
+| `PicoDev.device.haptic(kind?)` | none | A short vibration: `'light'` (default), `'medium'`, `'heavy'`, `'selection'`, `'success'`, `'warning'`, `'error'`. On Android 11+ `success` and `warning`/`error` use the system's confirm and reject patterns |
+| `PicoDev.device.copy(text)` | none | Puts text on the clipboard |
+| `PicoDev.device.paste()` | `clipboard` | Reads the clipboard as text (`''` when empty) |
+| `PicoDev.device.share({title?, text?, url?})` | none | Android's share sheet with text (`text` and `url` joined by a new line; `title` as subject) |
+| `PicoDev.device.openUrl(url)` | none | Opens an `http`, `https`, `mailto` or `tel` link in another app. Apps without a granted `network` permission ask the user first |
+| `PicoDev.device.info()` | none | `{manufacturer, model, android, sdk, dark, locale}`: `android` is the version name (`'14'`), `sdk` the API level (`34`), `dark` Pico Dev's mode, `locale` a tag like `'en-US'` |
+| `PicoDev.device.status()` | none | Network and battery now. See [intents](intents.md#device-status) |
 
 ```js
-saveButton.onclick = async () => { await save(); picodev.device.haptic('success'); picodev.ui.toast('Saved'); };
-await picodev.device.copy(link);
-await picodev.device.share({ title: 'My list', text: list.join('\n') });
+saveButton.onclick = async () => { await save(); PicoDev.device.haptic('success'); PicoDev.ui.toast('Saved'); };
+await PicoDev.device.copy(link);
+await PicoDev.device.share({ title: 'My list', text: list.join('\n') });
 ```
 
-To share a file rather than text, use `picodev.intent.send({action: 'share', path})`: the user can pick another mini
+To share a file rather than text, use `PicoDev.intent.send({action: 'share', path})`: the user can pick another mini
 app or "Other apps…" (Android apps). See [intents](intents.md).
 
 ### Camera and microphone

@@ -35,7 +35,8 @@ class AndroidLocalBridgeServer private constructor() {
         JARVIS("jarvis_mcp"),
         THEME("theme_mcp"),
         LANGUAGE("language_mcp"),
-        MINI_APP_DEVELOPER("mini_app_developer_mcp")
+        MINI_APP_DEVELOPER("mini_app_developer_mcp"),
+        PET("pet_mcp")
     }
 
     companion object {
@@ -47,7 +48,10 @@ class AndroidLocalBridgeServer private constructor() {
         const val JARVIS_MCP_NAME = "jarvis_mcp"
         const val THEME_MCP_NAME = "theme_mcp"
         const val LANGUAGE_MCP_NAME = "language_mcp"
+        const val PET_MCP_NAME = "pet_mcp"
         const val MINI_APP_DEVELOPER_MCP_NAME = "mini_app_developer_mcp"
+        /** network_mcp lives in the Network Interceptor engine (Go); /network forwards to it (NetcapManager). */
+        const val NETWORK_MCP_NAME = "network_mcp"
         fun isDeveloperMcpName(name: String) = name == DEVELOPER_MCP_NAME || name == LEGACY_DEVELOPER_MCP_NAME
         private const val TAG = "AndroidBridgeServer"
         private const val MAX_HEADER_BYTES = 64 * 1024
@@ -55,6 +59,7 @@ class AndroidLocalBridgeServer private constructor() {
         private const val MAX_BODY_BYTES = 512L * 1024 * 1024
         /** Differs from the old com.termux build's port so both apps can run together. */
         val DEFAULT_PORT = ai.picodev.BuildConfig.BROWSER_MCP_PORT
+        val EXTENSION_HOST_PORT = DEFAULT_PORT + 100
         val instance: AndroidLocalBridgeServer by lazy { AndroidLocalBridgeServer() }
     }
 
@@ -63,10 +68,10 @@ class AndroidLocalBridgeServer private constructor() {
     private val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // one thread per open request: Flow calls wait up to ~50 s each, so a fixed pool would make parallel calls queue
     private val clientThreadPool = Executors.newCachedThreadPool()
-    private var appContext: Context? = null
     /** Times of the wrong-key requests in the last minute (see the key check in handleClient). */
     private val authFailures = ArrayDeque<Long>()
     private val AUTH_FAILURES_PER_MINUTE = 20
+    private var appContext: Context? = null
     var boundPort: Int = DEFAULT_PORT
         private set
 
@@ -96,9 +101,9 @@ class AndroidLocalBridgeServer private constructor() {
                     }
                 }
                 serverSocket = socket ?: ServerSocket(0, 50, bindAddr).also { boundPort = it.localPort }
+                ai.picodev.data.security.LocalPorts.add(boundPort)
                 isRunning = true
                 Log.i(TAG, "Bridge MCP / REST Server running on http://127.0.0.1:$boundPort")
-                ai.picodev.data.security.LocalPorts.add(boundPort)
                 // a server (Remote mode) reaches this MCP server through an SSH reverse tunnel: point it at the bound port
                 ai.picodev.data.remote.RemoteServerManager.resyncTunnels()
                 // rish reads the port from a file: rewrite it when it isn't the default one
@@ -245,6 +250,7 @@ class AndroidLocalBridgeServer private constructor() {
             // Every non-OPTIONS request needs the local server key (LocalServerAuth) in X-Device-Id
             val ctx = appContext
             if (ctx == null || !LocalServerAuth.matches(ctx, headers["x-device-id"])) {
+                Log.w(TAG, "Blocked unauthorized request to $path (missing or invalid X-Device-Id header)")
                 // every caller is 127.0.0.1, so the limit is for all of them together: after many wrong keys in a
                 // minute each further one waits, which makes guessing the key slow (right keys are never delayed)
                 val now = System.currentTimeMillis()
@@ -254,7 +260,6 @@ class AndroidLocalBridgeServer private constructor() {
                     authFailures.size
                 }
                 if (recent > AUTH_FAILURES_PER_MINUTE) runCatching { Thread.sleep(1_000) }
-                Log.w(TAG, "Blocked unauthorized request to $path (missing or invalid X-Device-Id header)")
                 sendResponse(out, 401, "application/json", "{\"error\": \"Unauthorized: Invalid or missing X-Device-Id header\"}")
                 return
             }
@@ -271,7 +276,18 @@ class AndroidLocalBridgeServer private constructor() {
                     path == "/jarvis" -> handleMcpHttp(McpEndpoint.JARVIS, method, body, out, headers["mcp-session-id"])
                     path == "/theme" -> handleMcpHttp(McpEndpoint.THEME, method, body, out)
                     path == "/language" -> handleMcpHttp(McpEndpoint.LANGUAGE, method, body, out)
+                    path == "/pet" -> handleMcpHttp(McpEndpoint.PET, method, body, out)
                     path == "/mini_app_developer" -> handleMcpHttp(McpEndpoint.MINI_APP_DEVELOPER, method, body, out)
+                    // Teams' member tools: /team (shared entry), /team/s/<token> (a member's own), /team/admin (debug builds)
+                    path == "/team" || path.startsWith("/team/") -> {
+                        val (code, text) = ai.picodev.data.teams.mcp.TeamMcp.handleHttp(path, method, body)
+                        sendResponse(out, code, "application/json", text)
+                    }
+                    path == "/network" -> {
+                        val (code, type, text) = ai.picodev.data.netcap.NetcapManager.proxyMcp(ctx, method, body)
+                        if (code == 202 && text.isEmpty()) sendResponse(out, 202, "application/json", "")
+                        else sendResponse(out, code, type, text)
+                    }
                     path == "/api/health" -> {
                         val res = JSONObject().apply {
                             put("status", "ok")
@@ -303,7 +319,7 @@ class AndroidLocalBridgeServer private constructor() {
             if (out != null && req != null && !out.used) {
                 runCatching {
                     val path = req.rawPath.substringBefore("?")
-                    if (path == "/browser" || path == "/terminal" || path == "/google_flow" || path == "/extension_developer" || path == "/android" || path == "/notes" || path == "/jarvis" || path == "/theme" || path == "/mini_app_developer") {
+                    if (path == "/browser" || path == "/terminal" || path == "/google_flow" || path == "/extension_developer" || path == "/android" || path == "/notes" || path == "/jarvis" || path == "/theme" || path == "/mini_app_developer" || path == "/network" || path == "/team" || path.startsWith("/team/")) {
                         val id = runCatching { JSONObject(req.body).opt("id") }.getOrNull()
                         sendResponse(out, 200, "application/json", jsonRpcError(id, -32603, "Internal error: ${t.message ?: t.javaClass.simpleName}").toString())
                     } else {
@@ -467,11 +483,12 @@ class AndroidLocalBridgeServer private constructor() {
             "initialize" -> {
                 val result = JSONObject().apply {
                     put("protocolVersion", "2024-11-05")
-                    if (endpoint == McpEndpoint.ANDROID) put("instructions", ai.picodev.data.automation.AndroidAutomation.INSTRUCTIONS)
+                    if (endpoint == McpEndpoint.ANDROID) put("instructions", ai.picodev.data.automation.AndroidAutomation.instructions(appContext!!))
                     if (endpoint == McpEndpoint.NOTES) put("instructions", ai.picodev.data.notes.NotesMcp.INSTRUCTIONS)
                     if (endpoint == McpEndpoint.JARVIS) put("instructions", ai.picodev.data.jarvis.JarvisMcp.INSTRUCTIONS)
                     if (endpoint == McpEndpoint.THEME) put("instructions", ai.picodev.theme.ThemeMcp.INSTRUCTIONS)
                     if (endpoint == McpEndpoint.LANGUAGE) put("instructions", ai.picodev.i18n.LanguageMcp.INSTRUCTIONS)
+                    if (endpoint == McpEndpoint.PET) put("instructions", ai.picodev.ui.components.pet.pack.PetMcp.INSTRUCTIONS)
                     if (endpoint == McpEndpoint.MINI_APP_DEVELOPER) put("instructions", ai.picodev.ui.miniapps.MiniAppDevMcp.INSTRUCTIONS)
                     if (endpoint == McpEndpoint.BROWSER) put("instructions", ai.picodev.ui.browser.mcp.BrowserMcp.INSTRUCTIONS + (appContext?.let { ai.picodev.data.rea.ReaManager.browserMcpNote(it) } ?: ""))
                     if (endpoint == McpEndpoint.EXTENSION_DEVELOPER) put("instructions", "Start with webview_extension_docs. Read developer-mcp.md and the required API references, create a draft, write files, install or update, discover tools with webview_extension_test, and inspect logs to fix failures. No app source or manual ZIP handling is needed.")
@@ -522,11 +539,12 @@ class AndroidLocalBridgeServer private constructor() {
 
     private suspend fun getMcpToolsList(endpoint: McpEndpoint): JSONArray {
         if (endpoint == McpEndpoint.EXTENSION_DEVELOPER) return ai.picodev.ui.browser.WebViewExtensionDeveloper.tools(appContext!!)
-        if (endpoint == McpEndpoint.ANDROID) return ai.picodev.data.automation.AndroidAutomation.tools()
+        if (endpoint == McpEndpoint.ANDROID) return ai.picodev.data.automation.AndroidAutomation.tools(appContext!!)
         if (endpoint == McpEndpoint.NOTES) return ai.picodev.data.notes.NotesMcp.tools()
         if (endpoint == McpEndpoint.JARVIS) return ai.picodev.data.jarvis.JarvisMcp.tools()
         if (endpoint == McpEndpoint.THEME) return ai.picodev.theme.ThemeMcp.tools()
         if (endpoint == McpEndpoint.LANGUAGE) return ai.picodev.i18n.LanguageMcp.tools()
+        if (endpoint == McpEndpoint.PET) return ai.picodev.ui.components.pet.pack.PetMcp.tools()
         if (endpoint == McpEndpoint.MINI_APP_DEVELOPER) return ai.picodev.ui.miniapps.MiniAppDevMcp.tools()
         if (endpoint == McpEndpoint.BROWSER) return ai.picodev.ui.browser.mcp.BrowserMcp.tools()
         val tools = JSONArray()
@@ -639,6 +657,7 @@ class AndroidLocalBridgeServer private constructor() {
         if (toolName.startsWith("jarvis_")) return ai.picodev.data.jarvis.JarvisMcp.call(appContext!!, toolName, args)
         if (toolName.startsWith("theme_")) return ai.picodev.theme.ThemeMcp.call(toolName, args)
         if (toolName.startsWith("language_")) return ai.picodev.i18n.LanguageMcp.call(appContext!!, toolName, args)
+        if (toolName.startsWith("pet_")) return ai.picodev.ui.components.pet.pack.PetMcp.call(appContext!!, toolName, args)
         if (toolName.startsWith("miniapp_")) return ai.picodev.ui.miniapps.MiniAppDevMcp.call(appContext!!, toolName, args)
         if (toolName.startsWith("browser_")) return ai.picodev.ui.browser.mcp.BrowserMcp.call(appContext!!, toolName, args)
 
@@ -794,7 +813,8 @@ class AndroidLocalBridgeServer private constructor() {
             "devtools" -> {
                 val tab = withContext(Dispatchers.Main) {
                     val found = bManager.tabs.firstOrNull { it.id == bodyJson.optString("tab_id") } ?: throw IllegalArgumentException("Tab not found")
-                    android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+                    // the plugin host asks for a tab's DevTools socket: plugins hold debugging on (WebDebug)
+                    ai.picodev.ui.browser.WebDebug.hold("plugins")
                     if (found.webView == null) bManager.ensureWebViewAttached(appContext!!, found, false)
                     found
                 }

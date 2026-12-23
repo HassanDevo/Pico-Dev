@@ -3,6 +3,7 @@ package ai.picodev.data.local
 import android.content.Context
 import android.system.Os
 import android.util.Log
+import ai.picodev.BuildConfig
 import ai.picodev.data.preferences.AuthPreferences
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.Session
@@ -19,8 +20,19 @@ import java.io.OutputStream
 import ai.picodev.i18n.L
 
 /** PATH for SSH sessions; also finds the tools of Pico Dev or Termux when the host is an Android phone. */
-const val UNIVERSAL_SSH_PATH =
-    "export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/data/data/ai.picodev/files/usr/bin:/data/data/com.termux/files/usr/bin:\$PATH\"; "
+val UNIVERSAL_SSH_PATH =
+    "export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" +
+        linkedSetOf(BuildConfig.APPLICATION_ID, "ai.picodev", "com.termux").joinToString(":") { "/data/data/$it/files/usr/bin" } +
+        ":\$PATH\"; "
+
+/**
+ * `ls`'s colors in the terminal: its own defaults, except that folders writable by everyone (777, e.g. made over adb)
+ * or sticky, and setuid / setgid files, are a colored name like any other instead of a name on a colored box. Those
+ * boxes put one theme color on another (blue on green, white on light blue) and were unreadable in almost every theme.
+ * Tools that read LS_COLORS (tree, fd, zsh completion) get the same full list. A shell setup of its own (dircolors) still wins.
+ */
+private const val TERMINAL_LS_COLORS =
+    "di=01;34:ln=01;36:pi=33:so=01;35:do=01;35:bd=01;33:cd=01;33:ex=01;32:su=01;31:sg=01;33:tw=01;34:ow=01;34:st=01;34"
 
 data class TmuxWindowInfo(
     val index: Int,
@@ -87,7 +99,11 @@ class LocalPtySession(
     /** False for one-off runs (the Run panel): they show their own status, so no "Press Enter to close tab" line. */
     val showExitNotice: Boolean = true,
     /** Arguments for /system/bin/sh as they are (the Ubuntu chroot's bridge-log view); null: the normal shell. */
-    val rawShellArgs: Array<String>? = null
+    val rawShellArgs: Array<String>? = null,
+    /** The runtime already prepared off the main thread for this session, if any. */
+    preparedForChroot: Boolean? = null,
+    /** A new Termux installation must never run pkg in the previously selected Ubuntu runtime. */
+    private val forceTermux: Boolean = false
 ) : TerminalSessionClient {
     private val TAG = "PicoDevTerminal"
 
@@ -136,13 +152,27 @@ class LocalPtySession(
     private var lastInfoRequestTime = 0L
     private var debouncedInfoJob: Job? = null
 
+    companion object {
+        internal fun prepareRuntime(context: Context, termux: Boolean) {
+            LocalEnvironmentManager.ensureZshDefaults(context)
+            if (!termux) return
+            LocalEnvironmentManager.ensureTermuxLoginPaths(context)
+            LocalEnvironmentManager.ensureGlibcEnvironment(context)
+            LocalEnvironmentManager.ensureClaudeWrapper(context)
+            LocalEnvironmentManager.ensureOpenCodeWrapper(context)
+            ai.picodev.data.adb.DeviceAccess.ensureTerminalCommands(context)
+            LocalEnvironmentManager.ensureTermuxApiDispatcher(context)
+            TermuxRelocation.ensurePackageHooks(context)
+        }
+    }
+
     init {
         Log.d(
             TAG,
             "[$id] Initializing session: name=$name, isSsh=$isSsh, winIdx=$tmuxWindowIndex, paneId=$initialPaneId, dir=$workingDirectory"
         )
-        // the local environment's zsh: Bangla/Hindi marks drawn joined, not as <09cd> (both the direct shell and tmux)
-        LocalEnvironmentManager.ensureZshDefaults(context)
+        val isChroot = !forceTermux && !isSsh && (rawShellArgs != null || ai.picodev.data.local.chroot.ChrootManager.isActive(context))
+        if (isSsh || preparedForChroot != isChroot) prepareRuntime(context, termux = !isSsh && !isChroot)
         if (isSsh) {
             val safeCwd = context.filesDir.absolutePath
             val dummyBinary = when {
@@ -166,8 +196,6 @@ class LocalPtySession(
         } else {
             val safeCols = if (ptyCols > 0) ptyCols else if (LocalTerminalManager.lastKnownCols > 0) LocalTerminalManager.lastKnownCols else 80
             val safeRows = if (ptyRows > 0) ptyRows else if (LocalTerminalManager.lastKnownRows > 0) LocalTerminalManager.lastKnownRows else 24
-
-            val isChroot = rawShellArgs != null || ai.picodev.data.local.chroot.ChrootManager.isActive(context)
 
             if (isChroot) {
                 // the Ubuntu chroot: su runs chrootctl, which enters the chroot as its user (see ChrootManager)
@@ -202,26 +230,17 @@ class LocalPtySession(
                     terminalSession.updateSize(safeCols, safeRows)
                 } catch (_: Exception) {}
             } else {
-                val prefix = LocalEnvironmentManager.getPrefixDir(context)
-                val bin = LocalEnvironmentManager.getBinDir(context)
-                val lib = LocalEnvironmentManager.getLibDir(context)
-                val home = LocalEnvironmentManager.getHomeDir(context)
-                val tmp = LocalEnvironmentManager.getTmpDir(context)
-
-                // repair an environment installed before the prefix/permission fix, before choosing a shell
-                LocalEnvironmentManager.ensureBootstrapRuntime(context)
-                LocalEnvironmentManager.ensureGlibcEnvironment(context)
-                LocalEnvironmentManager.ensureClaudeWrapper(context)
-                ai.picodev.data.adb.DeviceAccess.ensureTerminalCommands(context)
-                LocalEnvironmentManager.ensureTermuxApiDispatcher(context)
-                TermuxRelocation.ensurePackageHooks(context)
+                val paths = LocalEnvironmentManager.termuxShellPaths(context)
+                val bin = File(paths.getValue("PREFIX"), "bin")
+                val home = paths.getValue("HOME")
 
                 val loginShellBinaries = arrayOf("login", "bash", "zsh", "fish", "sh")
 
                 val shellBinary = when {
                     forceShell != null && File(bin, forceShell).exists() && File(bin, forceShell).canExecute() -> File(bin, forceShell).absolutePath
                     forceShell != null && File(bin, forceShell).exists() -> File(bin, forceShell).absolutePath
-                    forceShell != null && File(forceShell).exists() -> File(forceShell).absolutePath
+                    forceShell != null && File(forceShell).exists() ->
+                        LocalEnvironmentManager.normalizeTermuxPath(context, File(forceShell).absolutePath)
                     else -> {
                         var found: String? = null
                         for (name in loginShellBinaries) {
@@ -251,9 +270,10 @@ class LocalPtySession(
                     }
                 } catch (_: Exception) {}
 
-                envMap.putAll(LocalEnvironmentManager.localEnvironmentEnv(context))
+                envMap.putAll(paths)
                 envMap["TERM"] = "xterm-256color"
                 envMap["COLORTERM"] = "truecolor"
+                if (envMap["LS_COLORS"].isNullOrEmpty()) envMap["LS_COLORS"] = TERMINAL_LS_COLORS
                 envMap["TERMUX_VERSION"] = "0.118.0"
                 envMap["TERMUX_MAIN_PACKAGE_NAME"] = context.packageName
                 envMap["TERMUX_APK_RELEASE"] = "GITHUB"
@@ -272,9 +292,13 @@ class LocalPtySession(
 
                 val isLoginShell = shellBinary != "/system/bin/sh"
                 val processName = (if (isLoginShell) "-" else "") + File(shellBinary).name
-                val cwd = if (File(workingDirectory).exists()) workingDirectory else home.absolutePath
+                val requestedCwd = LocalEnvironmentManager.normalizeTermuxPath(context, workingDirectory)
+                val cwd = if (File(requestedCwd).exists()) requestedCwd else home
                 val shellArgs = if (!initialCommand.isNullOrBlank()) {
-                    if (execShellAfterCommand) {
+                    if (forceTermux && forceShell == "bash") {
+                        // Setup owns its PATH and traps, even when a previous home contains a login script.
+                        arrayOf("bash", "--noprofile", "--norc", "-c", initialCommand)
+                    } else if (execShellAfterCommand) {
                         arrayOf(processName, "-c", "$initialCommand; exec $shellBinary")
                     } else {
                         arrayOf(processName, "-c", initialCommand)
@@ -546,15 +570,15 @@ class LocalPtySession(
                 }
             } else if (data.isNotEmpty()) {
                 val str = String(data, Charsets.UTF_8)
-                if (str.contains("PICO_DEV_INFO:")) {
+                if (str.contains("PICODEV_INFO:")) {
                     val line =
-                        str.lines().find { it.contains("PICO_DEV_INFO:") }?.substringAfter("PICO_DEV_INFO:")?.trim()
+                        str.lines().find { it.contains("PICODEV_INFO:") }?.substringAfter("PICODEV_INFO:")?.trim()
                     if (!line.isNullOrEmpty()) {
                         handlePicoDevInfo(line)
                     }
-                } else if (str.contains("PICO_DEV_PANE_ID:")) {
+                } else if (str.contains("PICODEV_PANE_ID:")) {
                     val extracted =
-                        str.lines().find { it.contains("PICO_DEV_PANE_ID:") }?.substringAfter("PICO_DEV_PANE_ID:")?.trim()
+                        str.lines().find { it.contains("PICODEV_PANE_ID:") }?.substringAfter("PICODEV_PANE_ID:")?.trim()
                     if (!extracted.isNullOrEmpty()) {
                         assignedPaneId = extracted
                         Log.d(TAG, "[$id] Bound session to pane $assignedPaneId from command response")
@@ -588,13 +612,13 @@ class LocalPtySession(
             }
         },
         onUnhandledEvent = { event ->
-            if (event.contains("PICO_DEV_INFO:")) {
-                val line = event.substringAfter("PICO_DEV_INFO:").trim()
+            if (event.contains("PICODEV_INFO:")) {
+                val line = event.substringAfter("PICODEV_INFO:").trim()
                 if (line.isNotEmpty()) {
                     handlePicoDevInfo(line)
                 }
-            } else if (event.contains("PICO_DEV_PANE_ID:")) {
-                val extracted = event.substringAfter("PICO_DEV_PANE_ID:").trim()
+            } else if (event.contains("PICODEV_PANE_ID:")) {
+                val extracted = event.substringAfter("PICODEV_PANE_ID:").trim()
                 if (extracted.isNotEmpty()) {
                     assignedPaneId = extracted
                     Log.d(TAG, "[$id] Bound session to pane $assignedPaneId from unhandled event")
@@ -688,7 +712,7 @@ class LocalPtySession(
      * reconnect and tmux stops naming it after the running command; any other session only changes its title here.
      */
     fun rename(newName: String) {
-        // ' would end the quoted tmux argument, | splits the PICO_DEV_INFO line the title is read from
+        // ' would end the quoted tmux argument, | splits the PICODEV_INFO line the title is read from
         val clean = newName.replace(Regex("[\\r\\n'|]"), " ").trim()
         if (clean.isEmpty() || _isExited.value) return
         if (isSsh && tmuxParser.isControlModeActive) {
@@ -722,7 +746,7 @@ class LocalPtySession(
                     val target = assignedPaneId ?: (tmuxWindowIndex?.let { "$tmuxSessionName:$it" } ?: "")
                     val targetArg = if (target.isNotEmpty()) "-t $target " else ""
                     val cmd =
-                        "display-message ${targetArg}-p \"PICO_DEV_INFO:#{window_index}|#{window_name}|#{pane_current_path}|#{pane_id}|#{alternate_on}|#{mouse_any_flag}|#{mouse_sgr_flag}|#{window_id}\"\n"
+                        "display-message ${targetArg}-p \"PICODEV_INFO:#{window_index}|#{window_name}|#{pane_current_path}|#{pane_id}|#{alternate_on}|#{mouse_any_flag}|#{mouse_sgr_flag}|#{window_id}\"\n"
                     sshOut?.write(cmd.toByteArray(Charsets.UTF_8))
                     sshOut?.flush()
                 } catch (_: Exception) {
@@ -877,7 +901,7 @@ class LocalPtySession(
                     "tmux set-option -t $tmuxSessionName mouse on 2>/dev/null; " +
                     "fi; " +
                     "targetWin=\$(if [ -n \"$winIdx\" ] && tmux list-windows -t $tmuxSessionName -F \"#{window_index}\" 2>/dev/null | grep -qx \"$winIdx\"; then echo \"$winIdx\"; else tmux list-windows -t $tmuxSessionName -F \"#{window_index}\" 2>/dev/null | head -n 1; fi); " +
-                    "tmux -CC new-session -A -t $tmuxSessionName -s ${tmuxSessionName}_\${targetWin} \\; select-window -t $tmuxSessionName:\$targetWin \\; display-message -p -t $tmuxSessionName:\$targetWin \"PICO_DEV_INFO:#{window_index}|#{window_name}|#{pane_current_path}|#{pane_id}|#{alternate_on}|#{mouse_any_flag}|#{mouse_sgr_flag}|#{window_id}\"; " +
+                    "tmux -CC new-session -A -t $tmuxSessionName -s ${tmuxSessionName}_\${targetWin} \\; select-window -t $tmuxSessionName:\$targetWin \\; display-message -p -t $tmuxSessionName:\$targetWin \"PICODEV_INFO:#{window_index}|#{window_name}|#{pane_current_path}|#{pane_id}|#{alternate_on}|#{mouse_any_flag}|#{mouse_sgr_flag}|#{window_id}\"; " +
                     "else \${SHELL:-sh}; fi"
 
             Log.d(TAG, "[$id] Executing SSH command: $tmuxCmd")
@@ -995,9 +1019,8 @@ class LocalPtySession(
     override fun onCopyTextToClipboard(session: TerminalSession, text: String) {
         if (text.isEmpty()) return
         try {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-            val clip = android.content.ClipData.newPlainText("Terminal Text", text)
-            clipboard?.setPrimaryClip(clip)
+            // too big for the clipboard: SafeClipboard shows the error and nothing is copied
+            if (!ai.picodev.data.clipboard.SafeClipboard.copy(context, "Terminal Text", text)) return
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 android.widget.Toast.makeText(context, L.local.terminalManager.copiedText, android.widget.Toast.LENGTH_SHORT).show()
             }
@@ -1453,7 +1476,14 @@ object LocalTerminalManager {
         try {
             val session = ai.picodev.data.ssh.SshSessionFactory.open(user = user, host = host, port = port, pass = pass, connectTimeoutMs = 4000)
             try {
-                val dirArg = if (!workingDir.isNullOrBlank()) "-c \"$workingDir\" " else ""
+                // single-quoted: a folder name (from a cloned repo or an archive) like $(…) must never run on the server
+                val q = ai.picodev.data.remote.RemoteServerManager::q
+                val dirArg = when {
+                    workingDir.isNullOrBlank() -> ""
+                    workingDir == "~" -> "-c \"\$HOME\" "
+                    workingDir.startsWith("~/") -> "-c \"\$HOME\"${q(workingDir.substring(1))} "
+                    else -> "-c ${q(workingDir)} "
+                }
                 val cmd = UNIVERSAL_SSH_PATH +
                         "tmux set-option -g base-index 1 2>/dev/null; " +
                         "tmux set-option -g renumber-windows off 2>/dev/null; " +
@@ -1695,13 +1725,16 @@ object LocalTerminalManager {
     fun closeAll() {
         Log.d(TAG, "[Manager] closeAll requested")
         val current = _sessions.value
-        val firstSsh = current.firstOrNull { it.isSsh }
-        if (firstSsh != null) {
-            val host = firstSsh.sshHost
-            val port = firstSsh.sshPort
-            val user = firstSsh.sshUser
-            val pass = firstSsh.sshPass
-            val windowIndices = current.mapNotNull { it.tmuxWindowIndex }
+        // one kill command per SSH server, with only that server's tmux windows
+        val sshServers = current.filter { it.isSsh && it.tmuxWindowIndex != null }
+            .groupBy { Triple(it.sshHost, it.sshPort, it.sshUser) }
+        for (serverSessions in sshServers.values) {
+            val first = serverSessions.first()
+            val host = first.sshHost
+            val port = first.sshPort
+            val user = first.sshUser
+            val pass = first.sshPass
+            val windowIndices = serverSessions.mapNotNull { it.tmuxWindowIndex }
             managerScope.launch(Dispatchers.IO) {
                 try {
                     val session = ai.picodev.data.ssh.SshSessionFactory.open(user = user, host = host, port = port, pass = pass, connectTimeoutMs = 4000)

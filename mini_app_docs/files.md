@@ -1,14 +1,14 @@
 # Files
 
-`picodev.fs` reads and writes real files natively. Every app has a private `data/` folder it may always use. Folders
+`PicoDev.fs` reads and writes real files natively. Every app has a private `data/` folder it may always use. Folders
 outside it (shared storage like `/sdcard/Download`, the Pico Dev home `~/`) are reachable only when the manifest
 declares them and the user grants them, or when the user picks a folder at runtime. Every path is checked natively,
 after symlinks are resolved, before anything is read or written. Files are served to `<img>`, `<video>` and `fetch`
-through `picodev.fs.url()`, with byte ranges and native thumbnails.
+through `PicoDev.fs.url()`, with byte ranges and native thumbnails.
 
 ## Paths
 
-Every `picodev.fs` method takes one of these forms. Anything else (for example a bare `notes.txt`) rejects with
+Every `PicoDev.fs` method takes one of these forms. Anything else (for example a bare `notes.txt`) rejects with
 `TypeError`.
 
 | Form | Means | Access |
@@ -21,7 +21,7 @@ Every `picodev.fs` method takes one of these forms. Anything else (for example a
 Paths are made canonical before the check: `..` and every symlink are resolved to the real location. `/sdcard/…` is
 reported back as its real path, `/storage/emulated/0/…`.
 
-The same forms (`app:<id>/…` included) work for `picodev.ui.viewMedia` items and for notification images (`icon`,
+The same forms (`app:<id>/…` included) work for `PicoDev.ui.viewMedia` items and for notification images (`icon`,
 `smallIcon`, `image`), with the same checks.
 
 Never reachable, whatever is granted:
@@ -60,8 +60,8 @@ manifest:
 | `write` | `write`, `writeJSON`, `mkdir`, `delete`, `move`, `stat`, `exists` (no reading) |
 | `readwrite` | Everything |
 
-A granted folder also covers everything below it. `picodev.permissions.request('storage')` asks for every declared
-folder that isn't granted yet; `picodev.permissions.query('storage:/sdcard/DCIM')` checks one. `query('storage')` is
+A granted folder also covers everything below it. `PicoDev.permissions.request('storage')` asks for every declared
+folder that isn't granted yet; `PicoDev.permissions.query('storage:/sdcard/DCIM')` checks one. `query('storage')` is
 `granted` only when every declared folder is granted, `prompt` while any is undecided, and `denied` otherwise.
 
 ## Reading and writing
@@ -74,21 +74,21 @@ folder that isn't granted yet; `picodev.permissions.query('storage:/sdcard/DCIM'
 | `writeJSON(path, value)` | `Promise<void>` | `JSON.stringify(value, null, 2)` |
 
 ```js
-await picodev.fs.write('data/notes.txt', 'Hello');
-await picodev.fs.write('data/log.txt', `${new Date().toISOString()} started\n`, { append: true });
-const text = await picodev.fs.read('data/notes.txt');
+await PicoDev.fs.write('data/notes.txt', 'Hello');
+await PicoDev.fs.write('data/log.txt', `${new Date().toISOString()} started\n`, { append: true });
+const text = await PicoDev.fs.read('data/notes.txt');
 
-await picodev.fs.writeJSON('data/state.json', { count: 3 });
-const state = await picodev.fs.readJSON('data/state.json').catch(() => ({ count: 0 }));
+await PicoDev.fs.writeJSON('data/state.json', { count: 3 });
+const state = await PicoDev.fs.readJSON('data/state.json').catch(() => ({ count: 0 }));
 
 // binary
 const blob = await (await fetch('https://example.com/a.png')).blob();
-await picodev.fs.write('data/images/a.png', blob);
-const b64 = await picodev.fs.read('data/images/a.png', { encoding: 'base64' });
+await PicoDev.fs.write('data/images/a.png', blob);
+const b64 = await PicoDev.fs.read('data/images/a.png', { encoding: 'base64' });
 ```
 
 Whole-file reads and writes travel through the bridge as text or base64. For big files (videos, large photos) use
-`picodev.fs.url()` to stream them instead of reading them into JavaScript.
+`PicoDev.fs.url()` to stream them instead of reading them into JavaScript.
 
 ## Folders and file info
 
@@ -109,11 +109,11 @@ passed straight back to other methods.
 with `NotAllowedError` rather than returning `false`.
 
 ```js
-const entries = await picodev.fs.list('/sdcard/Download');
+const entries = await PicoDev.fs.list('/sdcard/Download');
 for (const e of entries) console.log(e.type, e.name, e.size);
-await picodev.fs.mkdir('data/exports');
-await picodev.fs.move('data/draft.txt', 'data/exports/final.txt');
-await picodev.fs.delete('data/cache', { recursive: true });
+await PicoDev.fs.mkdir('data/exports');
+await PicoDev.fs.move('data/draft.txt', 'data/exports/final.txt');
+await PicoDev.fs.delete('data/cache', { recursive: true });
 ```
 
 Root folders can't be deleted or moved as a whole: the app's own `data` folder, a shared-group app's `data` folder, a
@@ -129,17 +129,17 @@ granted folder itself, home and `/sdcard` (`NotAllowedError`).
 - `delete(path, {recursive: true})` removes links inside the folder, never what they point to.
 - `move` across storages skips symlinks when it copies.
 
-## Showing files: picodev.fs.url()
+## Showing files: PicoDev.fs.url()
 
-`picodev.fs.url(path, {thumb?})` returns a same-origin URL (synchronously) that streams the file natively. Use it in
+`PicoDev.fs.url(path, {thumb?})` returns a same-origin URL (synchronously) that streams the file natively. Use it in
 `<img>`, `<video>`, `<audio>`, CSS, or `fetch()`.
 
 ```js
-img.src = picodev.fs.url('data/photo.jpg');
-video.src = picodev.fs.url('/sdcard/DCIM/Camera/clip.mp4');   // seeking works (Range requests)
-grid.append(...photos.map((p) => Object.assign(new Image(), { src: picodev.fs.url(p.path, { thumb: 320 }), loading: 'lazy' })));
+img.src = PicoDev.fs.url('data/photo.jpg');
+video.src = PicoDev.fs.url('/sdcard/DCIM/Camera/clip.mp4');   // seeking works (Range requests)
+grid.append(...photos.map((p) => Object.assign(new Image(), { src: PicoDev.fs.url(p.path, { thumb: 320 }), loading: 'lazy' })));
 
-const blob = await (await fetch(picodev.fs.url('data/report.pdf'))).blob();
+const blob = await (await fetch(PicoDev.fs.url('data/report.pdf'))).blob();
 ```
 
 | Option | Type | Default | Meaning |
@@ -157,15 +157,15 @@ const blob = await (await fetch(picodev.fs.url('data/report.pdf'))).blob();
 
 ## Picking files
 
-### picodev.fs.pick()
+### PicoDev.fs.pick()
 
 Opens Android's file picker. The chosen files are **copied** into `data/imports/` (the app never gets the original);
 a name that already exists gets ` (1)`, ` (2)`… added.
 
 ```js
-const files = await picodev.fs.pick({ accept: 'image/*', multiple: true });
+const files = await PicoDev.fs.pick({ accept: 'image/*', multiple: true });
 // [{name: 'IMG_1.jpg', path: 'data/imports/IMG_1.jpg', size: 204800, type: 'image/jpeg'}]
-for (const f of files) addPhoto(picodev.fs.url(f.path));
+for (const f of files) addPhoto(PicoDev.fs.url(f.path));
 ```
 
 | Option | Type | Default | Meaning |
@@ -189,15 +189,15 @@ console logs a warning.
 <input type="file" accept="image/*" capture>
 ```
 
-### picodev.fs.pickFolder()
+### PicoDev.fs.pickFolder()
 
 The user picks any folder in Pico Dev's own file explorer (phone storage or the Pico Dev home), and the app gets the
 manifest's `pick` access to it, kept until the app gives it back. The manifest must allow it with
 `"storage": {"pick": "read" | "write" | "readwrite"}` (`true` means `read`).
 
 ```js
-const picked = await picodev.fs.pickFolder();   // {path: '/storage/emulated/0/Music', access: 'read'} or null
-if (picked) render(await picodev.fs.list(picked.path));
+const picked = await PicoDev.fs.pickFolder();   // {path: '/storage/emulated/0/Music', access: 'read'} or null
+if (picked) render(await PicoDev.fs.list(picked.path));
 ```
 
 - Resolves `null` when the user cancels.
@@ -210,7 +210,7 @@ if (picked) render(await picodev.fs.list(picked.path));
   have nothing in common (`read` and `write`), the folder no longer counts. Removing `pick` from the manifest disables
   all picked folders.
 
-### picodev.fs.folders() and forgetFolder()
+### PicoDev.fs.folders() and forgetFolder()
 
 `folders()` lists every folder the app may use right now:
 
@@ -228,22 +228,22 @@ Manifest folders appear only when granted, with their real path (`/storage/emula
 all picked folders when called without a path. The user can also remove them in App info.
 
 ```js
-for (const f of await picodev.fs.folders()) {
-  if (f.source === 'picked') await picodev.fs.forgetFolder(f.path);
+for (const f of await PicoDev.fs.folders()) {
+  if (f.source === 'picked') await PicoDev.fs.forgetFolder(f.path);
 }
 ```
 
 ## Files sent by other apps
 
-When another mini app sends a file with `picodev.intent.send({path})`, the receiving app gets a **one-day read grant
+When another mini app sends a file with `PicoDev.intent.send({path})`, the receiving app gets a **one-day read grant
 for that one file**: `read`, `stat`, `exists` and `url` work on the exact `path` from the `intent` event, nothing else
 in its folder, and no writes. Copy it into `data/` if you want to keep it:
 
 ```js
-picodev.on('intent', async (it) => {
+PicoDev.on('intent', async (it) => {
   if (!it.path) return;
-  const blob = await (await fetch(picodev.fs.url(it.path))).blob();
-  await picodev.fs.write(`data/inbox/${it.path.split('/').pop()}`, blob);
+  const blob = await (await fetch(PicoDev.fs.url(it.path))).blob();
+  await PicoDev.fs.write(`data/inbox/${it.path.split('/').pop()}`, blob);
 });
 ```
 

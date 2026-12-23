@@ -131,25 +131,24 @@ class BrowserExtensionManager private constructor() {
     private var packaged = false
     var lastError by androidx.compose.runtime.mutableStateOf<String?>(null)
         private set
-    private val http = OkHttpClient.Builder().readTimeout(210, TimeUnit.SECONDS).connectTimeout(3, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().proxySelector(ai.picodev.data.remote.core.LocalDirectProxySelector).readTimeout(210, TimeUnit.SECONDS).connectTimeout(3, TimeUnit.SECONDS).build()
 
     fun runtimeFile(context: Context) = File(context.filesDir, "browser-runtime/extension-host.mjs")
-    fun hostPort() = ai.picodev.data.remote.AndroidLocalBridgeServer.DEFAULT_PORT + 100
+    fun hostPort() = ai.picodev.data.remote.AndroidLocalBridgeServer.EXTENSION_HOST_PORT
 
     private fun deviceId() = appContext?.let { ai.picodev.data.remote.LocalServerAuth.key(it) }.orEmpty()
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        // after the app's screen is up (a toast with nobody showing toasts yet is lost)
+        scope.launch { delay(8000); noteSharedStoragePlugins(context.applicationContext) }
         scope.launch {
-            // after the app's screen is up (a toast with nobody showing toasts yet is lost)
-            delay(8000); noteSharedStoragePlugins(context.applicationContext)
-        }
-        scope.launch {
+            runCatching { ensureHost() }.onFailure { lastError = it.message; Log.e(TAG, "Extension host failed", it) }
+            loadExtensions()
             // the plugins of the home folders load only through the IDE bridge's list (it knows which ones the user
             // approved): once it answers, load the approved, switched-on ones
             repeat(90) {
                 if (runCatching { PluginBridge.list() }.isSuccess) {
-                    runCatching { ensureHost() }.onFailure { lastError = it.message; Log.e(TAG, "Extension host failed", it) }
                     runCatching { refreshExtensions() }.onFailure { lastError = it.message; Log.w(TAG, "Loading plugins failed", it) }
                     return@launch
                 }
@@ -225,13 +224,13 @@ class BrowserExtensionManager private constructor() {
         } else if (hostProcess?.isAliveCompat != true) {
             val node = File(LocalEnvironmentManager.getBinDir(context), "node")
             if (!node.canExecute()) throw IllegalStateException("Node.js is required in the local terminal to run browser extensions")
+            // the local server key goes in the environment (AGY_DEVICE_ID), never on the command line
             val command = mutableListOf(node.absolutePath, "--experimental-vm-modules", runtimeFile(context).absolutePath,
                 "--serve", "--port", hostPort().toString(), "--root", File(context.filesDir, "browser-extensions").absolutePath,
                 "--bridge-url", "http://127.0.0.1:${ai.picodev.data.remote.AndroidLocalBridgeServer.instance.boundPort}")
             // only the built-in plugins (--root) load as a whole at start; ~/extensions' plugins load one by one after
             // approval ([init] → refreshExtensions)
             val builder = ProcessBuilder(command).directory(LocalEnvironmentManager.getHomeDir(context)).redirectErrorStream(true)
-            // the local server key goes in the environment (AGY_DEVICE_ID), never on the command line
             builder.environment().putAll(mapOf("AGY_DEVICE_ID" to deviceId(), "HOME" to LocalEnvironmentManager.getHomeDir(context).absolutePath,
                 "PREFIX" to LocalEnvironmentManager.getPrefixDir(context).absolutePath,
                 "PATH" to "${LocalEnvironmentManager.getBinDir(context).absolutePath}:/system/bin",
@@ -275,6 +274,25 @@ class BrowserExtensionManager private constructor() {
         throw IllegalStateException("Extension host did not start in time")
     } }
 
+    /**
+     * Starts the plugin host again when it runs, so it gets the current local server key (it is given the key at start).
+     * Remote mode: the server's host no longer answers the new key, so [ensureHost] starts it again there.
+     */
+    fun restartHost() {
+        if (!isHostRunning()) return
+        scope.launch {
+            hostMutex.withLock {
+                hostProcess?.let { process ->
+                    process.destroy()
+                    repeat(30) { if (process.isAliveCompat) delay(100) } // the new host needs the port
+                }
+                hostProcess = null
+            }
+            runCatching { ensureHost() }.onFailure { lastError = it.message; Log.e(TAG, "Extension host failed", it) }
+            runCatching { loadExtensions() }
+        }
+    }
+
     suspend fun request(path: String, body: JSONObject = JSONObject()) = withContext(Dispatchers.IO) {
         ensureHost()
         hostRequest(path, body)
@@ -294,25 +312,6 @@ class BrowserExtensionManager private constructor() {
 
     suspend fun prepareTab(tab: BrowserTabSession) {
         request("/tab/prepare", JSONObject().put("nativeId", tab.id))
-    }
-
-    /**
-     * Starts the plugin host again when it runs, so it gets the current local server key (it is given the key at start).
-     * Remote mode: the server's host no longer answers the new key, so [ensureHost] starts it again there.
-     */
-    fun restartHost() {
-        if (!isHostRunning()) return
-        scope.launch {
-            hostMutex.withLock {
-                hostProcess?.let { process ->
-                    process.destroy()
-                    repeat(30) { if (process.isAliveCompat) delay(100) } // the new host needs the port
-                }
-                hostProcess = null
-            }
-            runCatching { ensureHost() }.onFailure { lastError = it.message; Log.e(TAG, "Extension host failed", it) }
-            runCatching { loadExtensions() }
-        }
     }
 
     fun isHostRunning() = if (AuthPreferences.currentRemoteMode) ai.picodev.data.remote.RemoteServerManager.extensionHostReady else hostProcess?.isAliveCompat == true
@@ -348,7 +347,9 @@ class BrowserExtensionManager private constructor() {
      */
     fun getExtensionsDirectories(context: Context): List<File> {
         val list = mutableListOf<File>()
-        runCatching { list.add(File(LocalEnvironmentManager.getHomeDir(context), "extensions")) }
+        try {
+            list.add(File(LocalEnvironmentManager.getHomeDir(context), "extensions"))
+        } catch (_: Exception) {}
         list.add(File(context.filesDir, "browser-extensions"))
         return list.distinctBy { it.absolutePath }
     }
@@ -435,7 +436,7 @@ class BrowserExtensionManager private constructor() {
      * they agree, approves its current files through the IDE bridge. False when they didn't (it stays off).
      */
     private suspend fun approveIfNeeded(id: String): Boolean {
-        val extension = publish().firstOrNull { it.id == id } ?: error("Extension not found")
+        val extension = loadExtensions().firstOrNull { it.id == id } ?: error("Extension not found")
         if (!extension.needsApproval) return true
         val context = appContext ?: error("Extension manager is not initialized")
         val ok = ai.picodev.data.security.UserConfirm.ask(context, L.browser.extensionManager.turnOnName(extension.name),
@@ -477,8 +478,8 @@ class BrowserExtensionManager private constructor() {
 
     suspend fun reload(id: String) = withContext(Dispatchers.IO) {
         // changed files of a home-folder plugin need the user's OK again before they run
-        if (publish().firstOrNull { it.id == id }?.needsApproval == true) {
-            extensionMutex.withLock { runCatching { ensureHost(); unloadIfLoaded(id) } }
+        if (loadExtensions().firstOrNull { it.id == id }?.needsApproval == true) {
+            extensionMutex.withLock { runCatching { unloadIfLoaded(id) } }
             if (!approveIfNeeded(id)) return@withContext publish()
         }
         reloadLocked(id)
@@ -507,11 +508,15 @@ class BrowserExtensionManager private constructor() {
         activate(PluginBridge.install(context, uri, folderName.trim(), updateId, asNew).plugin, previous)
     } }
 
-    /** Installs or updates folder [path] of a GitHub repository ([repo] as owner/repo[@ref]); the bridge downloads only that folder. */
-    suspend fun installFromRepo(repo: String, path: String, folderName: String, updateId: String?, asNew: Boolean = false): BrowserExtension = withContext(Dispatchers.IO) { extensionMutex.withLock {
+    /**
+     * Installs or updates folder [path] of a GitHub repository ([repo] as owner/repo[@ref]); the bridge downloads only that folder.
+     * [shown] is what the user already approved in the plugin's details dialog: the confirmation after the download is
+     * then skipped, unless the downloaded plugin asks for more than that.
+     */
+    suspend fun installFromRepo(repo: String, path: String, folderName: String, updateId: String?, asNew: Boolean = false, shown: RepoPluginDetails? = null): BrowserExtension = withContext(Dispatchers.IO) { extensionMutex.withLock {
         ensureHost()
         val previous = updateId?.let { id -> extensions.firstOrNull { it.id == id } ?: error("Extension not found") }
-        activate(PluginBridge.repoInstall(repo, path, folderName.trim(), updateId, asNew).plugin, previous)
+        activate(PluginBridge.repoInstall(repo, path, folderName.trim(), updateId, asNew).plugin, previous, shown)
     } }
 
     /** Installs a developer-MCP draft ([projectId]) or a local ZIP ([zipPath]) through the bridge, then loads it. */
@@ -531,15 +536,30 @@ class BrowserExtensionManager private constructor() {
         }.filter { it.isNotBlank() }.distinct().take(12)
     }.getOrDefault(emptyList())
 
+    /** The manifest's host_permissions (its manifest, when its folder is on this phone). */
+    private fun hostPermissions(p: BrowserExtension): List<String> = runCatching {
+        val hosts = JSONObject(File(p.dirPath, "manifest.json").readText()).optJSONArray("host_permissions") ?: return@runCatching emptyList<String>()
+        (0 until hosts.length()).map { hosts.optString(it) }.filter { it.isNotBlank() }
+    }.getOrDefault(emptyList())
+
+    /** The placed plugin is the one the user approved in its details dialog and asks for nothing more than it showed. */
+    private fun approvedInDialog(installed: BrowserExtension, shown: RepoPluginDetails?): Boolean {
+        if (shown == null || shown.id != installed.id || shown.version != installed.version) return false
+        return shown.permissions.containsAll(installed.permissions) && shown.hostPermissions.containsAll(hostPermissions(installed)) &&
+            shown.sites.containsAll(contentScriptSites(installed))
+    }
+
     /** Loads a plugin the bridge just placed; if it fails to start, the bridge puts the previous files back. */
-    private suspend fun activate(installed: BrowserExtension, previous: BrowserExtension?): BrowserExtension {
-        // every install and update says what the plugin gets and needs the user's OK before it loads: a plugin runs
-        // with Pico Dev's full access. No: files put back.
+    private suspend fun activate(installed: BrowserExtension, previous: BrowserExtension?, shown: RepoPluginDetails? = null): BrowserExtension {
+        // every install and update (Settings, a repository, an agent through the developer MCP) says what the plugin
+        // gets and needs the user's OK before it loads: a plugin runs with Pico Dev's full access. No: files put back.
+        // A repository install the user already approved in the details dialog (same plugin, nothing more) isn't asked twice.
         val ctx = appContext
-        if (ctx != null) {
+        if (ctx != null && !approvedInDialog(installed, shown)) {
             val perms = installed.permissions.joinToString(", ").ifBlank { L.browser.extensionManager.nothingExtra }
             val message = buildString {
                 append(L.browser.extensionManager.nameVersionRunsCodeWithPicoDevs(installed.name, installed.version, perms))
+                // what an update changes: permissions it didn't have before
                 if (previous != null) {
                     val added = installed.permissions.filter { it !in previous.permissions }
                     if (added.isNotEmpty()) append("\n\n").append(L.browser.extensionManager.newPermissionsPermissions(added.joinToString(", ")))
@@ -562,7 +582,12 @@ class BrowserExtensionManager private constructor() {
             if (!ok) {
                 runCatching { PluginBridge.restore(installed.folderName) }
                 publish()
-                error(L.browser.extensionManager.nameWasNotInstalled(installed.name))
+                val reason = if (previous == null) {
+                    L.browser.extensionManager.installCanceledWithoutApproval(installed.name)
+                } else {
+                    L.browser.extensionManager.updateCanceledWithoutApproval(installed.name)
+                }
+                error(reason)
             }
         }
         if (previous?.isEnabled == true) unloadIfLoaded(previous.id)

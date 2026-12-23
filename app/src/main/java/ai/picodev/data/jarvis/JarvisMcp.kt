@@ -1,8 +1,10 @@
 package ai.picodev.data.jarvis
 
+import ai.picodev.data.audio.speech.VoiceProvider
+
 import android.content.Context
-import ai.picodev.data.agent.ChatCompletionMonitor
 import ai.picodev.i18n.L
+import ai.picodev.data.agent.ChatCompletionMonitor
 import ai.picodev.data.daemon.IdeApiClient
 import ai.picodev.data.daemon.ProjectItem
 import ai.picodev.data.daemon.IdeDaemonManager
@@ -114,6 +116,27 @@ object JarvisMcp {
         put(tool("jarvis_help",
             "Repeat the Jarvis guide and the full tool list (when your first message was compacted away or you are unsure how to do something).",
             emptyList()))
+        // ---- Teams: the user's AI members and teams (docs/teams), only when the user asks for it
+        put(tool("jarvis_teams",
+            "The user's Teams (AI members working as colleagues): members with role, agent and what they do now, teams, open tasks, and what " +
+                "waits on the user (Needs you, with ids). Read it before handing something to a member or team, or to read Needs you aloud.",
+            emptyList()))
+        put(tool("jarvis_teams_send",
+            "Hand the user's request to a Teams member or team (when the user names one, e.g. \"ask Backend to…\"). as=task (default): a task " +
+                "with a report in the team's chat; as=message: to a team, posted in its chat for the lead; to a member, a message in their DM. " +
+                "Returns at once; results show in Teams, don't wait for them.",
+            listOf("to", "text"),
+            "to" to prop("string", "A member's or team's name"),
+            "text" to prop("string", "What the user wants, complete on its own, in the user's words where possible"),
+            "as" to prop("string", "task (default) or message", listOf("task", "message")),
+            "title" to prop("string", "A short task title (optional)")))
+        put(tool("jarvis_teams_answer",
+            "Answer one Teams Needs-you item (ids from jarvis_teams) with the user's decision: approve, deny, always (approve and remember for " +
+                "that member), accept / no (suggestions), answer (text = the answer). Only with the user's clear words.",
+            listOf("id", "action"),
+            "id" to prop("string", "The item id from jarvis_teams"),
+            "action" to prop("string", "approve, deny, always, accept, no or answer"),
+            "text" to prop("string", "The answer or a note (optional)")))
         // ---- tasks (Jarvis as a manager)
         put(tool("jarvis_task_start",
             "Start a big, independent job as a TASK in its own new chat that the phone watches for you (a build, a refactor, a bug fix, a long " +
@@ -124,9 +147,9 @@ object JarvisMcp {
             "goal" to prop("string", "Full instructions for the task's agent: what to do, where, constraints, how to verify and what to report back"),
             "title" to prop("string", "Short name, 2-5 words (e.g. \"Release build\")"),
             "team" to prop("string", "One of your teams (jarvis_team_create): its agent, model, project and role are used unless given here"),
-            "agent" to prop("string", "claude, agy, opencode or codex (default: the team's, else the app's new-chat agent). OpenCode runs any provider's models (OpenAI-compatible, NVIDIA, Groq, free models); Codex is OpenAI's agent on the user's ChatGPT plan", listOf("claude", "agy", "opencode", "codex")),
+            "agent" to prop("string", "claude, agy, opencode, codex or dsh (default: the team's, else the app's new-chat agent). OpenCode runs any provider's models (OpenAI-compatible, NVIDIA, Groq, free models); Codex is OpenAI's agent on the user's ChatGPT plan; dsh is DeepSeek Harness (the user's API keys and own endpoints)", listOf("claude", "agy", "opencode", "codex", "dsh")),
             "model" to prop("string", "Model id or part of its name (default: the team's, else the agent's default)"),
-            "effort" to prop("string", "Reasoning effort / thinking level for claude (low, medium, high, xhigh, max) or codex (e.g. low, medium, high, xhigh); default: the model's default. AGY has a model per thinking level: choose it with model instead"),
+            "effort" to prop("string", "Reasoning effort / thinking level for claude (low, medium, high, xhigh, max), codex (e.g. low, medium, high, xhigh) or dsh (the model's own levels, e.g. off, low, medium, high, max); default: the model's default. AGY has a model per thinking level: choose it with model instead"),
             "project" to prop("string", "Project name or path to work in (default: the team's, else the active project)"),
             "open" to prop("boolean", "Also show the chat on screen (default false)"), managerId))
         put(tool("jarvis_task_list", "Your tasks: state (starting, running, waiting for approval, asking a question, no progress, done, failed, stopped), team, age and last note. Not for polling: the news comes to you by itself.",
@@ -173,7 +196,7 @@ object JarvisMcp {
                 "the diff and run the tests). jarvis_task_start(team=…) then uses its agent, model, project and role.",
             listOf("name"),
             "name" to prop("string", "Team name, one or two words"),
-            "agent" to prop("string", "claude, agy, opencode or codex (default: the app's new-chat agent)", listOf("claude", "agy", "opencode", "codex")),
+            "agent" to prop("string", "claude, agy, opencode, codex or dsh (default: the app's new-chat agent)", listOf("claude", "agy", "opencode", "codex", "dsh")),
             "model" to prop("string", "Model id or part of its name (default: the agent's default)"),
             "role" to prop("string", "What this team does and how it should work and report (sent with each of its tasks)"),
             "project" to prop("string", "Project name or path the team works in (default: the active project at the time)"),
@@ -209,7 +232,7 @@ object JarvisMcp {
         put(tool("jarvis_get_config",
             "The user's configuration: agents, Claude Code and Antigravity accounts and policies, MCP servers of both agents, Jarvis settings, look, projects.",
             emptyList(), "area" to prop("string", "What to read (default overview)", listOf("overview", "agents", "claude", "antigravity", "mcp", "jarvis", "appearance", "projects"))))
-        put(tool("jarvis_open_settings", "Show a settings page (e.g. jarvis, appearance, mcp, claude, agents, servers, terminal, commands, github).",
+        put(tool("jarvis_open_settings", "Show a settings page (e.g. jarvis, appearance, mcp, claude, agents, servers, terminal, commands, github, gitlab).",
             listOf("section"), "section" to prop("string", "Settings page name (jarvis_app_guide topic settings lists them)")))
         put(tool("jarvis_get_usage",
             "Plan usage: the 5-hour window and the 7-day window with percent used, percent left and when each resets (Claude Code and Antigravity), " +
@@ -219,9 +242,9 @@ object JarvisMcp {
             "refresh" to prop("boolean", "Fetch fresh numbers first (default true)")))
         // ---- chats
         put(tool("jarvis_list_chats",
-            "List chats of Claude Code, Antigravity, OpenCode and Codex, newest first, with paging. Jarvis' own hidden chats are left out unless asked for.",
+            "List chats of Claude Code, Antigravity, OpenCode, Codex and DeepSeek Harness, newest first, with paging. Jarvis' own hidden chats are left out unless asked for.",
             emptyList(),
-            "agent" to prop("string", "Only this agent", listOf("all", "claude", "agy", "opencode", "codex")),
+            "agent" to prop("string", "Only this agent", listOf("all", "claude", "agy", "opencode", "codex", "dsh")),
             "running" to prop("boolean", "Only chats that are working right now"),
             "project" to prop("string", "Only chats of a project (part of its name or path)"),
             "query" to prop("string", "Words in the title"),
@@ -251,10 +274,10 @@ object JarvisMcp {
             "Start a new chat. With a message it runs as a watched task (same as jarvis_task_start); without one an empty chat opens on screen. " +
                 "Use it only when the user asked for a new chat; prefer jarvis_task_start for delegated work.",
             emptyList(),
-            "agent" to prop("string", "claude, agy, opencode or codex (default: the app's current new-chat agent)", listOf("claude", "agy", "opencode", "codex")),
+            "agent" to prop("string", "claude, agy, opencode, codex or dsh (default: the app's current new-chat agent)", listOf("claude", "agy", "opencode", "codex", "dsh")),
             "message" to prop("string", "The first message / task"),
             "model" to prop("string", "Model id or name (default: the agent's default)"),
-            "effort" to prop("string", "Reasoning effort / thinking level for claude (low, medium, high, xhigh, max) or codex (e.g. low, medium, high, xhigh); default: the model's default. AGY has a model per thinking level: choose it with model instead"),
+            "effort" to prop("string", "Reasoning effort / thinking level for claude (low, medium, high, xhigh, max), codex (e.g. low, medium, high, xhigh) or dsh (the model's own levels, e.g. off, low, medium, high, max); default: the model's default. AGY has a model per thinking level: choose it with model instead"),
             "project" to prop("string", "Project name or path to work in (default: the active project)"),
             "open" to prop("boolean", "Also show the chat on screen (default false)")))
         put(tool("jarvis_send_to_chat",
@@ -274,7 +297,7 @@ object JarvisMcp {
         // ---- models and chat settings
         put(tool("jarvis_list_models",
             "Models available to each agent, marking the selected one.",
-            emptyList(), "agent" to prop("string", "Which agent (default the chat on screen, or all)", listOf("all", "claude", "agy", "opencode", "codex"))))
+            emptyList(), "agent" to prop("string", "Which agent (default the chat on screen, or all)", listOf("all", "claude", "agy", "opencode", "codex", "dsh"))))
         put(tool("jarvis_set_model",
             "Change the model. With id it changes that chat or task (also one that is not on screen); without id scope=screen changes the chat on screen, " +
                 "scope=jarvis the model of the Jarvis chat itself. The model can be a part of its name. Applies to the chat's next message.",
@@ -361,6 +384,34 @@ object JarvisMcp {
             "project" to prop("string", "Link this local folder: project name or path, or \"active\" for the active project"),
             "push" to prop("boolean", "Push the folder's commits right away (default true)"),
             "remote" to prop("string", "Remote name for it (default origin)")))
+        // ---- GitLab (the glab login of Settings → GitLab; git uses it for gitlab.com or a self-hosted host)
+        put(tool("jarvis_gitlab_status",
+            "The GitLab account the terminal's glab and git use (gitlab.com or a self-hosted host): signed in or not, host, " +
+                "username, name, email, whether git uses the login and git's commit identity. Says what to do when glab is missing or signed out.",
+            emptyList()))
+        put(tool("jarvis_gitlab_list_repos",
+            "The signed-in account's GitLab projects (own, group and shared ones), most recently active first: full path, " +
+                "visibility, fork, description, last activity and clone URL.",
+            emptyList(), "query" to prop("string", "Part of a path, name or description"),
+            "reload" to prop("boolean", "Load the list again from GitLab (default: the cached list)"), limit, offset))
+        put(tool("jarvis_gitlab_clone",
+            "Clone a GitLab repository into the home folder (private ones too) and make it the active project. Give its name " +
+                "(\"notes\"), group/name (or group/subgroup/name) or an https URL. Fails instead of overwriting when the folder exists.",
+            listOf("repo"), "repo" to prop("string", "Project name, group/name or https URL"),
+            "folder" to prop("string", "Folder name in the home folder (default: the repository's name)"),
+            "open" to prop("boolean", "Make it the active project (default true)"),
+            "show_ide" to prop("boolean", "Also switch to the IDE screen (default false)")))
+        put(tool("jarvis_gitlab_create_repo",
+            "Create a new project on the user's GitLab account (or group/name for a group). With project, that folder " +
+                "becomes its local copy (git init when needed, the repository added as remote origin) and its commits are pushed. " +
+                "Confirm public vs private with the user first unless they said it. Commit and later pushes are plain git commands; " +
+                "before any commit check git status and put build output, dependencies, secrets and local files in .gitignore.",
+            listOf("name", "private"), "name" to prop("string", "Project name, or group/name"),
+            "private" to prop("boolean", "true = private, false = public"),
+            "description" to prop("string", "Short description"),
+            "project" to prop("string", "Link this local folder: project name or path, or \"active\" for the active project"),
+            "push" to prop("boolean", "Push the folder's commits right away (default true)"),
+            "remote" to prop("string", "Remote name for it (default origin)")))
         // ---- session and memory
         put(tool("jarvis_new_session",
             "Start a fresh Jarvis chat on the next message (the user asked to start again, or the chat got long). Never do this by yourself while work is running.",
@@ -425,6 +476,12 @@ object JarvisMcp {
                     text("ok")
                 }
                 "jarvis_ignore" -> { JarvisController.onIgnored(args.optString("reason")); text("Ignored. Say nothing.") }
+                "jarvis_teams" -> text(ai.picodev.data.teams.JarvisTeams.overview())
+                "jarvis_teams_send" -> ai.picodev.data.teams.JarvisTeams.send(args.optString("to"), args.optString("text"),
+                    asTask = args.optString("as").ifBlank { "task" } != "message", title = args.optString("title").ifBlank { null })
+                    .fold({ text(it) }, { error(it.message ?: "failed") })
+                "jarvis_teams_answer" -> ai.picodev.data.teams.JarvisTeams.answer(args.optString("id"), args.optString("action"), args.optString("text"))
+                    .fold({ text(it) }, { error(it.message ?: "failed") })
                 "jarvis_help" -> text((if (textChat) JarvisSkill.commandGuide() else JarvisSkill.guide()) + "\n\n## jarvis_mcp tools\n" + JarvisSkill.catalog())
                 "jarvis_task_start" -> taskStart(args, caller)
                 "jarvis_task_list" -> taskList(args, caller)
@@ -594,6 +651,10 @@ object JarvisMcp {
                 "jarvis_github_list_repos" -> githubListRepos(context, args)
                 "jarvis_github_clone" -> githubClone(context, args)
                 "jarvis_github_create_repo" -> githubCreateRepo(context, args)
+                "jarvis_gitlab_status" -> gitlabStatus(context)
+                "jarvis_gitlab_list_repos" -> gitlabListRepos(context, args)
+                "jarvis_gitlab_clone" -> gitlabClone(context, args)
+                "jarvis_gitlab_create_repo" -> gitlabCreateRepo(context, args)
                 "jarvis_new_session" -> {
                     if (textChat) return error("Only the voice Jarvis chat starts over by itself. For a fresh start here the user opens a new Jarvis chat.")
                     JarvisController.newSession(args.optBoolean("carry_over", true))
@@ -661,6 +722,10 @@ object JarvisMcp {
         "jarvis_github_list_repos" -> "Looking at your repositories"
         "jarvis_github_clone" -> "Cloning ${args.optString("repo").substringAfterLast('/').removeSuffix(".git").take(30)}"
         "jarvis_github_create_repo" -> "Creating ${args.optString("name").take(30)} on GitHub"
+        "jarvis_gitlab_status" -> "Checking GitLab"
+        "jarvis_gitlab_list_repos" -> "Looking at your GitLab projects"
+        "jarvis_gitlab_clone" -> "Cloning ${args.optString("repo").substringAfterLast('/').removeSuffix(".git").take(30)}"
+        "jarvis_gitlab_create_repo" -> "Creating ${args.optString("name").take(30)} on GitLab"
         "jarvis_new_session" -> "Starting fresh"
         "jarvis_memory_read", "jarvis_memory_write" -> "Updating memory"
         else -> null
@@ -683,7 +748,7 @@ object JarvisMcp {
                 put("status", vm.claudeAccount.state.value.label)
             })
             put("jarvis", JSONObject().put("agent", JarvisPreferences.agent.value.lowercase())
-                .put("voice_engine", JarvisPreferences.ttsEngine.value).put("mic_allowed", JarvisController.hasMic())
+                .put("voice_engine", JarvisPreferences.voices.current.value.provider.id).put("mic_allowed", JarvisController.hasMic())
                 .put("quiet_mode", JarvisPreferences.quietMode.value))
             JarvisVoice.lastError.value?.let { put("voice_problem", it) }
         })
@@ -785,7 +850,10 @@ object JarvisMcp {
         "agy", "antigravity" -> AgentKind.AGY
         "opencode" -> AgentKind.OPENCODE
         "codex" -> AgentKind.CODEX
-        else -> vm.newChatAgent.value.takeIf { it in vm.enabledAgents.value } ?: vm.enabledAgents.value.firstOrNull() ?: AgentKind.CLAUDE
+        "dsh", "deepseek", "deepseek harness" -> AgentKind.DSH
+        // (never the on-device chat: it can't run tasks)
+        else -> vm.newChatAgent.value.takeIf { it in vm.enabledAgents.value && it != AgentKind.LOCAL }
+            ?: vm.enabledAgents.value.firstOrNull { it != AgentKind.LOCAL } ?: AgentKind.CLAUDE
     }
 
     /** The task [id] if [caller] directs it; otherwise the error to return (each Jarvis chat directs only its own tasks). */
@@ -808,7 +876,7 @@ object JarvisMcp {
         return if (owner != caller) "That chat is a task of ${JarvisManagers.nameOf(owner)}: only that Jarvis chat directs it." else null
     }
 
-    private fun agentName(agent: AgentKind) = when (agent) { AgentKind.CLAUDE -> "Claude Code"; AgentKind.OPENCODE -> "OpenCode"; AgentKind.CODEX -> "Codex"; AgentKind.AGY -> "Antigravity" }
+    private fun agentName(agent: AgentKind) = when (agent) { AgentKind.CLAUDE -> "Claude Code"; AgentKind.OPENCODE -> "OpenCode"; AgentKind.CODEX -> "Codex"; AgentKind.AGY -> "Antigravity"; AgentKind.LOCAL -> "On-device"; AgentKind.DSH -> "DeepSeek Harness" }
 
     /** Hidden in front of every task's goal: how a sub-agent of Jarvis works and reports, and its team's role. */
     private fun subAgentBrief(team: JarvisManagers.Team?): String = buildString {
@@ -1092,23 +1160,27 @@ object JarvisMcp {
 
     private fun openSettings(args: JSONObject): JSONObject {
         val want = args.optString("section").trim().lowercase().replace(' ', '_')
-        val all = ai.picodev.ui.settings.SettingsSection.values()
-            .filter { it != ai.picodev.ui.settings.SettingsSection.CLAUDE_PAGE && it != ai.picodev.ui.settings.SettingsSection.TERMUX_ONLY }
-        val s = all.firstOrNull { it.name.lowercase() == want }
+        val all = ai.picodev.ui.settings.navigation.jarvisSettingsPages()
+        val exact = ai.picodev.ui.settings.SettingsSection.entries.firstOrNull { it.name.equals(want, true) }
+        fun unavailable() = error(ai.picodev.i18n.L.settings.targets.unknown(want,
+            all.filter { it != ai.picodev.ui.settings.SettingsSection.MAIN }.joinToString { it.name.lowercase() }))
+        val alias = when (want) {
+            "theme", "dark_mode" -> ai.picodev.ui.settings.SettingsSection.THEMES
+            "font" -> ai.picodev.ui.settings.SettingsSection.APPEARANCE
+            "voice", "hands_free" -> ai.picodev.ui.settings.SettingsSection.JARVIS
+            "plugins" -> ai.picodev.ui.settings.SettingsSection.WEBVIEW_EXTENSIONS
+            "permissions", "approvals" -> ai.picodev.ui.settings.SettingsSection.COMMANDS
+            "server", "remote" -> ai.picodev.ui.settings.SettingsSection.SERVERS
+            else -> null
+        }
+        val s = exact ?: alias
             ?: all.firstOrNull { it.title.lowercase().contains(want.replace('_', ' ')) }
             ?: all.firstOrNull { it.name.lowercase().contains(want) || want.contains(it.name.lowercase()) }
-            ?: when (want) {
-                "theme", "dark_mode" -> ai.picodev.ui.settings.SettingsSection.THEMES
-                "font" -> ai.picodev.ui.settings.SettingsSection.APPEARANCE
-                "voice", "hands_free" -> ai.picodev.ui.settings.SettingsSection.JARVIS
-                "plugins" -> ai.picodev.ui.settings.SettingsSection.WEBVIEW_EXTENSIONS
-                "permissions", "approvals" -> ai.picodev.ui.settings.SettingsSection.COMMANDS
-                "server", "remote" -> ai.picodev.ui.settings.SettingsSection.SERVERS
-                else -> null
-            }
-            ?: return error("No settings page \"$want\". Pages: ${all.filter { it != ai.picodev.ui.settings.SettingsSection.MAIN }.joinToString { it.name.lowercase() }}")
+            ?: return unavailable()
+        if (s !in all && (exact == null || s !in ai.picodev.ui.settings.navigation.jarvisSettingsPages(includeDefaults = true)))
+            return unavailable()
         JarvisController.requestSettings(s.name)
-        return text("Opened Settings → ${s.title}.")
+        return text(ai.picodev.i18n.L.settings.targets.opened(s.title))
     }
 
     private fun windowJson(usedFraction: Double, resetMs: Long?, label: String): JSONObject = JSONObject().apply {
@@ -1225,7 +1297,8 @@ object JarvisMcp {
         val id = resolveId(args) ?: return error("No chat on screen. Give an id.")
         val c = vm.allConversations.value.find { it.id == id } ?: vm.currentConversation.value?.takeIf { it.id == id }
             ?: return error("No chat with that id.")
-        val msgs = if (vm.currentConversation.value?.id == id) vm.messages.value else JarvisController.readChat(id)
+        // (the chat on screen only when all of it is loaded: a long chat opens on its newest part)
+        val msgs = if (vm.currentConversation.value?.id == id && !vm.hasOlderMessages(id)) vm.messages.value else JarvisController.readChat(id)
         val pending = JarvisController.allPending().filter { it.chatId == id }
         return json(convJson(c).apply {
             put("message_count", msgs.size)
@@ -1238,7 +1311,7 @@ object JarvisMcp {
 
     private suspend fun readChat(args: JSONObject): JSONObject {
         val id = resolveId(args) ?: return error("No chat on screen. Give an id.")
-        var msgs = if (vm.currentConversation.value?.id == id) vm.messages.value else JarvisController.readChat(id)
+        var msgs = if (vm.currentConversation.value?.id == id && !vm.hasOlderMessages(id)) vm.messages.value else JarvisController.readChat(id)
         val role = args.optString("role", "all")
         if (role != "all") msgs = msgs.filter { roleName(it) == role }
         msgs = msgs.filter { it.content.isNotBlank() || it.toolCalls.isNotEmpty() }
@@ -1298,6 +1371,7 @@ object JarvisMcp {
             when (agent) {
                 AgentKind.CLAUDE -> vm.claudeBackend.setEffort(level)
                 AgentKind.CODEX -> vm.codexBackend.selectEffort(level)
+                AgentKind.DSH -> vm.dshBackend.selectEffort(level)
                 else -> {}
             }
         }
@@ -1334,6 +1408,8 @@ object JarvisMcp {
         AgentKind.CLAUDE -> vm.claudeBackend.availableModels.value
         AgentKind.OPENCODE -> vm.openCodeBackend.availableModels.value
         AgentKind.CODEX -> vm.codexBackend.availableModels.value
+        AgentKind.LOCAL -> vm.localBackend.availableModels.value
+        AgentKind.DSH -> vm.dshBackend.availableModels.value
         AgentKind.AGY -> vm.agyBackend.enabledModels.value
     }
 
@@ -1356,6 +1432,7 @@ object JarvisMcp {
             if (which == "all" || which == "agy") section("antigravity", AgentKind.AGY, vm.agyBackend.selectedModelId.value)
             if ((which == "all" || which == "opencode") && AgentKind.OPENCODE in vm.enabledAgents.value) section("opencode", AgentKind.OPENCODE, vm.openCodeBackend.selectedModelId.value)
             if ((which == "all" || which == "codex") && AgentKind.CODEX in vm.enabledAgents.value) section("codex", AgentKind.CODEX, vm.codexBackend.selectedModelId.value)
+            if ((which == "all" || which == "dsh") && AgentKind.DSH in vm.enabledAgents.value) section("dsh", AgentKind.DSH, vm.dshBackend.selectedModelId.value)
             put("jarvis_chat_model", JarvisPreferences.modelId.value.ifBlank { "default" })
         })
     }
@@ -1385,6 +1462,7 @@ object JarvisMcp {
             if (kind == AgentKind.CLAUDE && JarvisPreferences.currentChatId.value.isNotBlank()) JarvisController.jarvisClaude.selectModel(m.id)
             if (kind == AgentKind.OPENCODE && JarvisPreferences.currentChatAgent.value == AgentKind.OPENCODE.name) JarvisController.jarvisOpenCode.selectModel(m.id)
             if (kind == AgentKind.CODEX && JarvisPreferences.currentChatAgent.value == AgentKind.CODEX.name) JarvisController.jarvisCodex.selectModel(m.id)
+            if (kind == AgentKind.DSH && JarvisPreferences.currentChatAgent.value == AgentKind.DSH.name) JarvisController.jarvisDsh.selectModel(m.id)
             return text("The Jarvis chat now uses ${m.displayName.ifBlank { m.id }}.")
         }
         val conv = vm.currentConversation.value ?: return error("No chat on screen. Pass id to change another chat.")
@@ -1415,21 +1493,24 @@ object JarvisMcp {
     }
 
     private fun bool(key: String, about: String, own: Boolean, get: () -> Boolean, set: (Boolean) -> Unit) =
-        Setting(key, about, "true|false", own, get = { get() }, set = { v -> parseBool(v)?.let { set(it); null } ?: "Use true or false." })
+        Setting(key, about, "true|false", own, get = { get() }, set = { v -> val b = parseBool(v); if (b == null) "Use true or false." else { set(b); null } })
 
     private fun choice(key: String, about: String, own: Boolean, choices: List<String>, get: () -> String, set: (String) -> Unit) =
         Setting(key, about, choices.joinToString("|"), own, get = { get() }, set = { v ->
-            choices.firstOrNull { it.equals(v.trim(), true) }?.let { set(it); null } ?: "Use one of ${choices.joinToString()}."
+            val c = choices.firstOrNull { it.equals(v.trim(), true) }
+            if (c == null) "Use one of ${choices.joinToString()}." else { set(c); null }
         })
 
     private fun num(key: String, about: String, own: Boolean, range: ClosedFloatingPointRange<Float>, get: () -> Float, set: (Float) -> Unit) =
         Setting(key, about, "${range.start}-${range.endInclusive}", own, get = { get() }, set = { v ->
-            v.trim().removeSuffix("x").toFloatOrNull()?.let { set(it.coerceIn(range)); null } ?: "Not a number."
+            val n = v.trim().removeSuffix("x").toFloatOrNull()
+            if (n == null) "Not a number." else { set(n.coerceIn(range)); null }
         })
 
     private fun int(key: String, about: String, own: Boolean, range: IntRange, get: () -> Int, set: (Int) -> Unit) =
         Setting(key, about, "${range.first}-${range.last}", own, get = { get() }, set = { v ->
-            v.trim().toFloatOrNull()?.let { set(it.toInt().coerceIn(range)); null } ?: "Not a number."
+            val n = v.trim().toFloatOrNull()
+            if (n == null) "Not a number." else { set(n.toInt().coerceIn(range)); null }
         })
 
     private fun textS(key: String, about: String, own: Boolean, get: () -> String, set: (String) -> Unit) =
@@ -1439,16 +1520,30 @@ object JarvisMcp {
 
     private val P = JarvisPreferences
 
+    // ---- Settings search (Settings → search): a result shows the value, a true/false one is a switch there
+
+    /** [key] is a true/false setting (search shows a switch); false for others and unknown keys. */
+    internal fun searchIsSwitch(key: String): Boolean = settings.firstOrNull { it.key == key }?.let { it.values == "true|false" && !it.readOnly } == true
+
+    /** [key]'s value now, null when unknown or unreadable. */
+    internal suspend fun searchValue(key: String): Any? =
+        settings.firstOrNull { it.key == key }?.let { s -> runCatching { s.get() }.getOrNull() }
+
+    /** The user changed [key] from a search result (no Jarvis permission involved). Null = done, else the problem. */
+    internal suspend fun searchSet(key: String, value: String): String? =
+        settings.firstOrNull { it.key == key }?.set?.let { set -> runCatching { set(value) }.getOrElse { it.message ?: "failed" } } ?: "read-only"
+
     private val settings: List<Setting> by lazy {
         listOf(
             // ---- app (only when the user allowed it)
             choice("theme_mode", "Light, dark or follow the system", false, listOf("LIGHT", "DARK", "SYSTEM"), { vm.themeMode.value }, { vm.setThemeMode(it) }),
-            Setting("theme", "Color theme by id or name (switches the app to its light or dark side). Creating themes: the theme_mcp tools.",
-                ai.picodev.theme.BuiltInThemes.all.joinToString("|") { it.id } + "|or a custom theme's name", false,
+            Setting("theme", "Eta light or dark. Use theme_mode to follow the system.",
+                "eta_light|eta_dark", false,
                 get = { ai.picodev.theme.ThemeManager.current.let { "${it.id} (${it.name}, ${if (it.dark) "dark" else "light"})" } },
                 set = { v ->
-                    ai.picodev.theme.ThemeManager.find(v)?.let { ai.picodev.theme.ThemeManager.select(it); null }
-                        ?: "No theme \"$v\". Themes: ${ai.picodev.theme.ThemeManager.all().joinToString { "${it.name} (${it.id})" }}"
+                    val t = ai.picodev.theme.ThemeManager.find(v)
+                    if (t != null) { ai.picodev.theme.ThemeManager.select(t); null }
+                    else "No theme \"$v\". Themes: ${ai.picodev.theme.ThemeManager.all().joinToString { "${it.name} (${it.id})" }}"
                 }),
             Setting("app_language", "The app's language by id or name (en = English). Translating: the language_mcp tools.",
                 "en|or a language's id or name", false,
@@ -1459,18 +1554,19 @@ object JarvisMcp {
                     else "No language \"$v\". Languages: " + ai.picodev.i18n.LanguageManager.refreshList().joinToString { "${it.name} (${it.id})" }
                 }),
             Setting("chat_font_scale", "Chat text size", "0.8-1.6", false, get = { vm.chatFontScale.first() }, set = { v ->
-                v.trim().removeSuffix("x").toFloatOrNull()?.let { vm.setChatFontScale(it.coerceIn(0.8f, 1.6f)); null } ?: "Not a number."
+                val n = v.trim().removeSuffix("x").toFloatOrNull()
+                if (n == null) "Not a number." else { vm.setChatFontScale(n.coerceIn(0.8f, 1.6f)); null }
             }),
             bool("group_chats_by_workspace", "Group the chat list by project", false, { vm.groupChatsByWorkspace.value }, { vm.setGroupChatsByWorkspace(it) }),
             bool("group_agent_steps", "Fold runs of agent thinking and tool calls into one progress pill (off: every step is its own tile)", false, { vm.groupAgentSteps.value }, { vm.setGroupAgentSteps(it) }),
-            int("group_steps_min", "With group_agent_steps on: fold a run of agent thinking and tool calls once it has at least this many steps (1 = every run)", false, 1..10, { vm.groupStepsMin.value }, { vm.setGroupStepsMin(it) }),
+            int("group_steps_min", "With group_agent_steps on: fold a run of agent thinking and tool calls once it has at least this many steps (0 or 1 folds even a single step)", false, 0..10, { vm.groupStepsMin.value }, { vm.setGroupStepsMin(it) }),
             bool("show_message_stats", "Token, cache and time stats under each reply", false, { vm.showMessageStats.value }, { vm.setShowMessageStats(it) }),
             bool("floating_bubble", "Floating chat bubble over other apps", false, { vm.isFloatingBubbleEnabled.value }, { vm.setFloatingBubbleEnabled(it) }),
             bool("vibrate_when_chat_done", "A light buzz when a chat finishes", false, { ChatCompletionMonitor.vibrate.value }, { ChatCompletionMonitor.setVibrate(it) }),
-            Setting("new_chat_agent", "Agent of new chats", "claude|agy|opencode|codex", false, get = { vm.newChatAgent.value.name.lowercase() }, set = { v ->
-                val a = when (v.trim().lowercase()) { "claude" -> AgentKind.CLAUDE; "agy", "antigravity" -> AgentKind.AGY; "opencode" -> AgentKind.OPENCODE; "codex" -> AgentKind.CODEX; else -> null }
+            Setting("new_chat_agent", "Agent of new chats", "claude|agy|opencode|codex|dsh", false, get = { vm.newChatAgent.value.name.lowercase() }, set = { v ->
+                val a = when (v.trim().lowercase()) { "claude" -> AgentKind.CLAUDE; "agy", "antigravity" -> AgentKind.AGY; "opencode" -> AgentKind.OPENCODE; "codex" -> AgentKind.CODEX; "dsh" -> AgentKind.DSH; else -> null }
                 when {
-                    a == null -> "Use claude, agy, opencode or codex."
+                    a == null -> "Use claude, agy, opencode, codex or dsh."
                     a !in vm.enabledAgents.value -> "That agent is turned off (Settings → Agents)."
                     else -> { vm.setNewChatAgent(a); null }
                 }
@@ -1479,7 +1575,7 @@ object JarvisMcp {
             bool("jarvis_quiet_mode", "Show answers instead of speaking them", true, { P.quietMode.value }, { P.quietMode.set(it) }),
             num("jarvis_voice_speed", "Speaking speed", true, 0.5f..2f, { P.ttsRate.value }, { P.ttsRate.set(it) }),
             num("jarvis_voice_pitch", "Voice pitch", true, 0.5f..2f, { P.ttsPitch.value }, { P.ttsPitch.set(it) }),
-            choice("jarvis_voice_engine", "Voice: device, Google Cloud or OpenAI-compatible (online ones need a key in settings)", true, listOf("android", "google_cloud", "openai"), { P.ttsEngine.value }, { P.ttsEngine.set(it) }),
+            choice("jarvis_voice_engine", "Voice engine (set up online services first in Voice output)", true, VoiceProvider.entries.map { it.id }, { P.voices.current.value.provider.id }, { P.voices.select(VoiceProvider.fromId(it)) }),
             bool("jarvis_speak_progress", "Say short progress lines during long work", true, { P.speakProgress.value }, { P.speakProgress.set(it) }),
             bool("jarvis_auto_send", "Send by itself when the user pauses (off: only a send phrase, Send or the headset button sends)", true, { P.autoSend.value }, { P.autoSend.set(it) }),
             choice("jarvis_auto_send_style", "With auto send: smart pause (longer when unfinished) or a fixed pause", true, listOf("smart", "pause"), { if (P.sendMode.value == "pause") "pause" else "smart" }, { P.sendMode.set(it) }),
@@ -1596,12 +1692,17 @@ object JarvisMcp {
 
     /** Null when GitHub works here; otherwise why not, and what the user should do. */
     private suspend fun githubProblem(context: Context): String? {
-        val s = ai.picodev.data.github.GitHubManager.statusNow(context)
-        val where = if (ai.picodev.data.github.GitHubManager.remote) "on the server" else "in the terminal"
+        val gh = ai.picodev.data.github.GitHubManager
+        val s = gh.statusNow(context)
+        val where = when {
+            gh.remote -> "on the server"
+            gh.chroot -> "in Ubuntu"
+            else -> "in the terminal"
+        }
         return when {
-            s.ghInstalled != true -> "The GitHub CLI (gh) isn't installed $where. Open Settings → GitHub (jarvis_open_settings page github) to install it" +
-                (if (ai.picodev.data.github.GitHubManager.remote) " (on a server the user installs it themselves)." else ".")
-            !s.signedIn -> "Not signed in to GitHub. Open Settings → GitHub (jarvis_open_settings page github) so the user can sign in."
+            s.ghInstalled != true -> "The GitHub CLI (gh) isn't installed $where. Open Settings → GitHub (jarvis_open_settings section=github) to install it" +
+                (if (gh.manualInstall) " (in Ubuntu chroot and server mode the user installs it themselves)." else ".")
+            !s.signedIn -> "Not signed in to GitHub. Open Settings → GitHub (jarvis_open_settings section=github) so the user can sign in."
             s.authProblem != null -> "The GitHub login stopped working: ${s.authProblem} The user can sign in again in Settings → GitHub."
             else -> null
         }
@@ -1611,7 +1712,7 @@ object JarvisMcp {
         val gh = ai.picodev.data.github.GitHubManager
         val s = gh.statusNow(context)
         return json(JSONObject().apply {
-            put("runs_on", if (gh.remote) "server" else "phone")
+            put("runs_on", when { gh.remote -> "server"; gh.chroot -> "ubuntu"; else -> "phone" })
             put("gh_installed", s.ghInstalled == true)
             s.ghVersion?.let { put("gh_version", it) }
             put("signed_in", s.signedIn)
@@ -1690,7 +1791,7 @@ object JarvisMcp {
             val p = ProjectItem(name, path)
             IdeDaemonManager.setActiveProject(p)
             vm.onProjectChanged(path)
-            runCatching { IdeDaemonManager.loadProjects(vm.allConversations.value) }
+            runCatching { IdeDaemonManager.loadProjects() }
             if (args.optBoolean("show_ide", false)) vm.requestViewMode("IDE")
         }
         return text("Cloned ${repo?.fullName ?: url} into $path" + (if (args.optBoolean("open", true)) " and made it the active project." else "."))
@@ -1720,12 +1821,147 @@ object JarvisMcp {
         return result.fold({ text(it) }, { error("Couldn't create the repository: ${it.message}") })
     }
 
+    // ---------------- GitLab
+
+    /** Null when GitLab works here; otherwise why not, and what the user should do. */
+    private suspend fun gitlabProblem(context: Context): String? {
+        val gl = ai.picodev.data.gitlab.GitLabManager
+        val s = gl.statusNow(context)
+        val where = when {
+            gl.remote -> "on the server"
+            gl.chroot -> "in Ubuntu"
+            else -> "in the terminal"
+        }
+        return when {
+            s.glabInstalled != true -> "The GitLab CLI (glab) isn't installed $where. Open Settings → GitLab (jarvis_open_settings section=gitlab) to install it" +
+                (if (gl.manualInstall) " (in Ubuntu chroot and server mode the user installs it themselves)." else ".")
+            !s.signedIn -> "Not signed in to GitLab (${s.host}). Open Settings → GitLab (jarvis_open_settings section=gitlab) so the user can sign in."
+            s.authProblem != null -> "The GitLab login stopped working: ${s.authProblem} The user can sign in again in Settings → GitLab."
+            else -> null
+        }
+    }
+
+    private suspend fun gitlabStatus(context: Context): JSONObject {
+        val gl = ai.picodev.data.gitlab.GitLabManager
+        val s = gl.statusNow(context)
+        return json(JSONObject().apply {
+            put("runs_on", when { gl.remote -> "server"; gl.chroot -> "ubuntu"; else -> "phone" })
+            put("host", s.host)
+            put("glab_installed", s.glabInstalled == true)
+            s.glabVersion?.let { put("glab_version", it) }
+            put("signed_in", s.signedIn)
+            s.authProblem?.let { put("problem", it) }
+            s.account?.let { a ->
+                put("account", JSONObject().apply {
+                    put("login", a.login); put("url", a.htmlUrl)
+                    a.name?.let { put("name", it) }
+                    put("email", a.email ?: "private")
+                    a.organization?.let { put("organization", it) }
+                    put("followers", a.followers); put("following", a.following)
+                })
+            }
+            s.accountError?.let { put("account_error", it) }
+            put("git_installed", s.gitInstalled)
+            put("git_uses_gitlab_login", s.gitCredentialHelper)
+            put("git_identity", if (s.gitUserName != null && s.gitUserEmail != null) "${s.gitUserName} <${s.gitUserEmail}>" else "not set")
+            gitlabProblem(context)?.let { put("next_step", it) }
+        })
+    }
+
+    private fun gitlabRepoJson(r: ai.picodev.data.gitlab.GitLabManager.Repo) = JSONObject().apply {
+        put("full_name", r.fullName)
+        put("visibility", when { r.isPrivate -> "private"; r.isInternal -> "internal"; else -> "public" })
+        if (r.isFork) put("fork", true)
+        if (r.isArchived) put("archived", true)
+        r.description?.let { put("description", it.take(160)) }
+        r.pushedAt?.let { put("last_activity", it.take(10)) }
+        if (r.stars > 0) put("stars", r.stars)
+        put("clone_url", r.cloneUrl)
+    }
+
+    private suspend fun gitlabListRepos(context: Context, args: JSONObject): JSONObject {
+        gitlabProblem(context)?.let { return error(it) }
+        val repos = ai.picodev.data.gitlab.GitLabManager.reposNow(args.optBoolean("reload"))
+            .getOrElse { return error(it.message ?: "Couldn't load repositories") }
+        val q = args.optString("query").trim()
+        val list = repos.filter {
+            q.isEmpty() || it.fullName.contains(q, true) || it.description?.contains(q, true) == true
+        }
+        return json(pagedJson("repositories", list.map(::gitlabRepoJson), args) { put("all_repositories", repos.size) })
+    }
+
+    /** "notes", "group/notes", "group/sub/notes", "https://<host>/group/notes(.git)" → clone URL and optional repo. */
+    private fun findGitLabRepo(
+        repos: List<ai.picodev.data.gitlab.GitLabManager.Repo>,
+        wanted: String,
+        host: String
+    ): Pair<String, ai.picodev.data.gitlab.GitLabManager.Repo?>? {
+        val w = wanted.trim().removeSuffix("/").removeSuffix(".git")
+        val name = w.removePrefix("https://").removePrefix("http://").removePrefix("$host/")
+        val hit = repos.firstOrNull { it.fullName.equals(name, true) }
+            ?: repos.firstOrNull { it.name.equals(name, true) }
+            ?: repos.filter { it.fullName.contains(name, true) }.singleOrNull()
+        if (hit != null) return hit.cloneUrl to hit
+        if (w.startsWith("https://")) return "$w.git" to null
+        if (name.contains('/') && !name.startsWith('/') && !name.endsWith('/')) return "https://$host/$name.git" to null
+        return null
+    }
+
+    private suspend fun gitlabClone(context: Context, args: JSONObject): JSONObject {
+        gitlabProblem(context)?.let { return error(it) }
+        val wanted = args.optString("repo").trim()
+        if (wanted.isEmpty()) return error("repo is required")
+        val gl = ai.picodev.data.gitlab.GitLabManager
+        val repos = gl.reposNow().getOrDefault(emptyList())
+        val (url, repo) = findGitLabRepo(repos, wanted, gl.state.value.host) ?: run {
+            val close = repos.filter { it.name.contains(wanted.take(4), true) }.take(5).joinToString { it.fullName }
+            return error("No GitLab project matches \"$wanted\"." + (if (close.isNotEmpty()) " Close ones: $close." else "") + " Use jarvis_gitlab_list_repos.")
+        }
+        val folder = args.optString("folder").trim().takeIf { it.isNotEmpty() }
+        if (folder != null && !folder.matches(Regex("[A-Za-z0-9._-]+"))) return error("folder may only use letters, numbers, '.', '_' and '-'")
+        val path = gl.cloneNow(context, url, folder)
+            .getOrElse { return error("Clone failed: ${it.message}") }
+        val name = java.io.File(path).name
+        if (args.optBoolean("open", true)) {
+            val p = ProjectItem(name, path)
+            IdeDaemonManager.setActiveProject(p)
+            vm.onProjectChanged(path)
+            runCatching { IdeDaemonManager.loadProjects() }
+            if (args.optBoolean("show_ide", false)) vm.requestViewMode("IDE")
+        }
+        return text("Cloned ${repo?.fullName ?: url} into $path" + (if (args.optBoolean("open", true)) " and made it the active project." else "."))
+    }
+
+    private suspend fun gitlabCreateRepo(context: Context, args: JSONObject): JSONObject {
+        gitlabProblem(context)?.let { return error(it) }
+        val name = args.optString("name").trim().removeSuffix(".git")
+        if (!name.matches(Regex("([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"))) return error("name may only use letters, numbers, '.', '_' and '-' (optionally group/name)")
+        if (!args.has("private")) return error("private is required: ask the user whether it should be private or public")
+        val projectArg = args.optString("project").trim()
+        val dir = when {
+            projectArg.isEmpty() -> null
+            projectArg.equals("active", true) -> IdeDaemonManager.activeProject.value?.path ?: return error("No project is active.")
+            else -> (findProject(projectArg) ?: return error("No project matches \"$projectArg\". Use jarvis_ide_list_projects.")).path
+        }
+        val remote = args.optString("remote").trim().ifEmpty { "origin" }
+        if (!remote.matches(Regex("[A-Za-z0-9_.-]+"))) return error("remote may only use letters, numbers, '.', '_' and '-'")
+        val result = ai.picodev.data.gitlab.GitLabManager.createRepoNow(
+            name = name,
+            private = args.optBoolean("private", true),
+            description = args.optString("description").trim().takeIf { it.isNotEmpty() },
+            sourceDir = dir,
+            push = args.optBoolean("push", true),
+            remoteName = remote
+        )
+        return result.fold({ text(it) }, { error("Couldn't create the project: ${it.message}") })
+    }
+
     // ---------------- IDE
 
     private suspend fun projects(): List<ProjectItem> {
         val cached = IdeDaemonManager.projects.value
         if (cached.isNotEmpty()) return cached
-        return runCatching { IdeDaemonManager.loadProjects(vm.allConversations.value) }.getOrDefault(emptyList())
+        return runCatching { IdeDaemonManager.loadProjects() }.getOrDefault(emptyList())
     }
 
     private suspend fun findProject(text: String): ProjectItem? {

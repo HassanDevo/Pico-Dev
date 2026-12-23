@@ -11,35 +11,20 @@ import android.util.Base64
 import android.util.Log
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.core.content.FileProvider
 import ai.picodev.data.remote.AgyHubClient
 import ai.picodev.domain.chat.TrajectoryEngine
 import ai.picodev.domain.model.ChatMessage
-import ai.picodev.domain.model.MessageRole
 import exa.language_server_pb.Step
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStream
-import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import ai.picodev.i18n.L
-
-data class SharedConversationData(
-    val title: String,
-    val conversationId: String,
-    val exportedAt: String,
-    val modelId: String = "gemini",
-    val messages: List<ChatMessage>,
-    val rawSteps: List<Step> = emptyList()
-)
 
 object ConversationShareHelper {
     private const val TAG = "ConversationShare"
@@ -48,7 +33,8 @@ object ConversationShareHelper {
         context: Context,
         conversationId: String,
         title: String,
-        activeMessages: List<ChatMessage>? = null,
+        /** Set for a Claude / OpenCode / Codex chat (loads from that agent); null for Antigravity (loads from the hub). */
+        loadAgentMessages: (suspend () -> List<ChatMessage>)? = null,
         agyHubClient: AgyHubClient = AgyHubClient(),
         snackbarHostState: SnackbarHostState? = null
     ) = withContext(Dispatchers.IO) {
@@ -61,8 +47,8 @@ object ConversationShareHelper {
             } else {
                 // Fallback to client-side trajectory assembly if bridge server is unreachable
                 var rawSteps: List<Step>? = null
-                val messages: List<ChatMessage> = if (!activeMessages.isNullOrEmpty()) {
-                    activeMessages
+                val messages: List<ChatMessage> = if (loadAgentMessages != null) {
+                    loadAgentMessages()
                 } else {
                     val stepsRes = agyHubClient.getCascadeTrajectorySteps(conversationId)
                     if (stepsRes.isSuccess) {
@@ -156,7 +142,7 @@ object ConversationShareHelper {
                 val contentValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Pico Dev/Exports")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/PicoDev/Exports")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -172,13 +158,13 @@ object ConversationShareHelper {
                     resolver.update(itemUri, contentValues, null, null)
                 }
             } else {
-                val downloadsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Pico Dev/Exports")
+                val downloadsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "PicoDev/Exports")
                 if (!downloadsDir.exists()) downloadsDir.mkdirs()
                 val targetFile = File(downloadsDir, fileName)
                 targetFile.writeBytes(bytes)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed saving to Downloads/Pico Dev/Exports: ${e.message}", e)
+            Log.e(TAG, "Failed saving to Downloads/PicoDev/Exports: ${e.message}", e)
         }
         return fileName
     }
@@ -228,73 +214,5 @@ object ConversationShareHelper {
         }
 
         return sb.toString()
-    }
-
-    /**
-     * Parses an incoming .picodev or .jsonl stream into SharedConversationData.
-     */
-    fun parseSharedConversation(inputStream: InputStream): SharedConversationData {
-        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8))
-        var title = L.components.conversationShareHelper.sharedConversation
-        var conversationId = "shared_${System.currentTimeMillis()}"
-        var exportedAt = ""
-        val steps = mutableListOf<Step>()
-        val fallbackMessages = mutableListOf<ChatMessage>()
-
-        reader.useLines { lines ->
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) continue
-                try {
-                    val json = JSONObject(trimmed)
-                    if (json.optString("format") == "picodev_trajectory" || json.has("version")) {
-                        title = json.optString("title", title)
-                        conversationId = json.optString("conversation_id", conversationId)
-                        exportedAt = json.optString("exported_at", "")
-                        continue
-                    }
-
-                    val type = json.optString("type")
-                    if (type == "proto_step" && json.has("data")) {
-                        val base64 = json.getString("data")
-                        val bytes = Base64.decode(base64, Base64.NO_WRAP)
-                        val step = Step.ADAPTER.decode(bytes)
-                        steps.add(step)
-                    } else if (type == "chat_message" || json.has("role")) {
-                        val id = json.optString("id", "msg_${System.currentTimeMillis()}_${fallbackMessages.size}")
-                        val roleStr = json.optString("role", "ASSISTANT")
-                        val role = try { MessageRole.valueOf(roleStr) } catch (_: Exception) { MessageRole.ASSISTANT }
-                        val content = json.optString("content", json.optString("text", ""))
-                        val createdAt = json.optLong("createdAt", json.optLong("timestamp", System.currentTimeMillis()))
-                        fallbackMessages.add(
-                            ChatMessage(
-                                id = id,
-                                conversationId = conversationId,
-                                role = role,
-                                content = content,
-                                createdAt = createdAt
-                            )
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Error parsing jsonl line: ${e.message}")
-                }
-            }
-        }
-
-        val messages = if (steps.isNotEmpty()) {
-            val engine = TrajectoryEngine()
-            engine.ingestStepsDirect(steps, conversationId)
-        } else {
-            fallbackMessages
-        }
-
-        return SharedConversationData(
-            title = title,
-            conversationId = conversationId,
-            exportedAt = exportedAt,
-            messages = messages,
-            rawSteps = steps
-        )
     }
 }

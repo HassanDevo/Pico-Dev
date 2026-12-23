@@ -1,6 +1,7 @@
 package ai.picodev.ui.miniapps
 
-import android.app.Activity
+import ai.picodev.redirectToAlphaPreview
+import ai.picodev.SafeActivity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -14,7 +15,7 @@ import org.json.JSONObject
  * Invisible entry point for home-screen shortcuts and notification taps / buttons. It brings the mini app forward
  * the way Recents does (same page, pushed pages kept) or starts it, hands over the notification event, and goes.
  */
-class MiniAppLaunchActivity : Activity() {
+class MiniAppLaunchActivity : SafeActivity() {
     companion object {
         fun intent(context: Context, appId: String): Intent = Intent(context, MiniAppLaunchActivity::class.java)
             .setAction(Intent.ACTION_VIEW)
@@ -24,6 +25,7 @@ class MiniAppLaunchActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (redirectToAlphaPreview()) return
         // picodev-miniapp://app/<id>[/<path>][?query]: a deep link (also how shortcuts open apps)
         val link = intent.data?.takeIf { it.scheme == "picodev-miniapp" }
         val appId = intent.getStringExtra(MiniAppNotify.EXTRA_APP) ?: link?.pathSegments?.firstOrNull()
@@ -41,7 +43,7 @@ class MiniAppLaunchActivity : Activity() {
                 MiniAppRuntime.deliverNotificationEvent(this, app, event, preferBackground = false)
             }
             if (link != null && link.pathSegments.size > 1) {
-                // a link into the app: it decides where to go (picodev.on('intent', …) with action "view")
+                // a link into the app: it decides where to go (PicoDev.on('intent', …) with action "view")
                 val params = JSONObject().apply { link.queryParameterNames.forEach { put(it, link.getQueryParameter(it)) } }
                 MiniAppRuntime.deliverIntent(app.id, JSONObject().put("action", "view").put("url", link.toString())
                     .put("path", link.pathSegments.drop(1).joinToString("/")).put("params", params).put("from", JSONObject().put("id", "link").put("name", "Link")))

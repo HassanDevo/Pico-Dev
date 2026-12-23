@@ -1,12 +1,30 @@
 package ai.picodev.ui.browser
 
+import ai.picodev.ui.components.ChatPickerSheet
+import ai.picodev.ui.components.ChatHeaderButton
+import ai.picodev.ui.components.bouncyVerticalScroll
+import ai.picodev.ui.components.showFilePickerUnavailable
+import ai.picodev.ui.components.tryLaunchFilePicker
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.MediaStore
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.*
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -36,7 +54,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import ai.picodev.theme.ChatType
+import ai.picodev.ui.components.ToolHeader
+import ai.picodev.ui.components.navigationPillGlass
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
@@ -54,10 +74,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
+import ai.picodev.ui.components.hiddenWhileOffscreen
 import androidx.compose.ui.graphics.toArgb
 
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,6 +108,21 @@ import ai.picodev.theme.ClaudeTerracotta
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
 import ai.picodev.i18n.L
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.foundation.selection.toggleable
 
 /**
  * Tab model representing a live web session with its own state and WebView.
@@ -134,6 +171,7 @@ fun BrowserScreen(
     var showTabOverview by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showClearDataConfirm by remember { mutableStateOf(false) }
+    var showCdpEndpoint by remember { mutableStateOf(false) }
     var isControlsVisible by remember { mutableStateOf(true) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     var footerHeightPx by remember { mutableFloatStateOf(0f) }
@@ -146,10 +184,158 @@ fun BrowserScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    // Initialize speed dial shortcuts and typed history from storage
+    // Initialize speed dial shortcuts, typed history, and browser settings from storage
     LaunchedEffect(Unit) {
+        sessionManager.loadSettingsIfNeeded(context)
         sessionManager.loadShortcutsIfNeeded(context)
         sessionManager.loadHistoryIfNeeded(context)
+    }
+
+    val hostActivity = remember(context) {
+        var c: Context? = context
+        while (c is ContextWrapper && c !is Activity) c = c.baseContext
+        c as? Activity
+    }
+    val chooserState = remember { BrowserFileChooserState() }
+    val pickerContract = remember { ActivityResultContracts.StartActivityForResult() }
+    val permissionContract = remember { ActivityResultContracts.RequestPermission() }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(contract = pickerContract) { result ->
+        val req = chooserState.activeRequest
+        chooserState.activeRequest = null
+        val camFile = chooserState.pendingCameraFile
+        val camUri = chooserState.pendingCameraUri
+        val allowMultiple = req?.params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+        val (uris, usedCameraFile) = extractPickedUris(
+            resultCode = result.resultCode,
+            data = result.data,
+            allowMultiple = allowMultiple,
+            cameraFile = camFile,
+            cameraUri = camUri
+        )
+        chooserState.clearTempCameraFile(deleteFile = !usedCameraFile)
+        req?.finish(uris)
+    }
+
+    fun launchPickerIntent(
+        request: BrowserSessionManager.ActiveFileChooser,
+        primaryIntent: Intent,
+        fallbackIntent: Intent?
+    ): Boolean {
+        chooserState.activeRequest = request
+        val launchedPrimary = runCatching { filePickerLauncher.tryLaunchFilePicker(primaryIntent) }.getOrDefault(false)
+        if (launchedPrimary) return true
+        chooserState.clearTempCameraFile(deleteFile = true)
+        if (fallbackIntent != null && fallbackIntent !== primaryIntent) {
+            val launchedFallback = runCatching { filePickerLauncher.tryLaunchFilePicker(fallbackIntent) }.getOrDefault(false)
+            if (launchedFallback) return true
+        }
+        val allowMultiple = request.params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+        val launchedPlain = runCatching {
+            filePickerLauncher.tryLaunchFilePicker(buildFallbackPickerIntent(allowMultiple))
+        }.getOrDefault(false)
+        if (launchedPlain) return true
+        chooserState.activeRequest = null
+        showFilePickerUnavailable(context)
+        return false
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(contract = permissionContract) { granted ->
+        val req = chooserState.pendingCaptureRequest ?: return@rememberLauncherForActivityResult
+        val video = chooserState.pendingCaptureVideo
+        val fallback = chooserState.pendingCaptureFallbackIntent
+        chooserState.clearPendingCapture()
+        if (req.isFinished) return@rememberLauncherForActivityResult
+
+        val launched = if (granted) {
+            val target = createBrowserCaptureTarget(context, video)
+            if (target != null) {
+                chooserState.pendingCameraFile = target.first
+                chooserState.pendingCameraUri = target.second
+                launchPickerIntent(req, buildCameraCaptureIntent(target.second, video), fallback)
+            } else {
+                fallback?.let { launchPickerIntent(req, it, null) } ?: false
+            }
+        } else {
+            fallback?.let { launchPickerIntent(req, it, null) } ?: false
+        }
+        if (!launched) req.finish(null)
+    }
+
+    val currentFileChooserHandler by rememberUpdatedState<(BrowserSessionManager.ActiveFileChooser) -> Boolean> { request ->
+        chooserState.cancelAll()
+        val params = request.params
+        val allowMultiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+        val mimeTypes = parseAcceptedMimeTypes(params)
+        val acceptsAll = mimeTypes.isEmpty()
+        val acceptsImage = mimeTypes.any { it.startsWith("image/") }
+        val acceptsVideo = mimeTypes.any { it.startsWith("video/") }
+        val contentIntent = buildContentPickerIntent(mimeTypes, allowMultiple)
+        val isCapture = params?.isCaptureEnabled == true && (acceptsImage || acceptsVideo || acceptsAll)
+        val hasCameraPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (isCapture) {
+            val video = acceptsVideo && !acceptsImage
+            if (hasCameraPerm) {
+                val target = createBrowserCaptureTarget(context, video)
+                if (target != null) {
+                    chooserState.pendingCameraFile = target.first
+                    chooserState.pendingCameraUri = target.second
+                    launchPickerIntent(request, buildCameraCaptureIntent(target.second, video), contentIntent)
+                } else {
+                    launchPickerIntent(request, contentIntent, null)
+                }
+            } else {
+                chooserState.pendingCaptureRequest = request
+                chooserState.pendingCaptureVideo = video
+                chooserState.pendingCaptureFallbackIntent = contentIntent
+                val asked = runCatching {
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }.isSuccess
+                if (asked) {
+                    true
+                } else {
+                    chooserState.clearPendingCapture()
+                    launchPickerIntent(request, contentIntent, null)
+                }
+            }
+        } else {
+            val offerCamera = hasCameraPerm && (acceptsImage || acceptsVideo)
+            val video = acceptsVideo && !acceptsImage
+            val captureTarget = if (offerCamera) createBrowserCaptureTarget(context, video) else null
+            val chooserTitle = params?.title?.takeIf { it.isNotBlank() }
+            val intentToLaunch = if (captureTarget != null) {
+                chooserState.pendingCameraFile = captureTarget.first
+                chooserState.pendingCameraUri = captureTarget.second
+                val camIntent = buildCameraCaptureIntent(captureTarget.second, video)
+                Intent.createChooser(contentIntent, chooserTitle).apply {
+                    putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camIntent))
+                }
+            } else if (chooserTitle != null) {
+                Intent.createChooser(contentIntent, chooserTitle)
+            } else {
+                contentIntent
+            }
+            launchPickerIntent(request, intentToLaunch, contentIntent)
+        }
+    }
+
+    DisposableEffect(hostActivity) {
+        if (hostActivity == null) {
+            onDispose { chooserState.cancelAll() }
+        } else {
+            val handler: (BrowserSessionManager.ActiveFileChooser) -> Boolean = { req ->
+                currentFileChooserHandler(req)
+            }
+            sessionManager.registerFileChooserHandler(hostActivity, handler)
+            onDispose {
+                sessionManager.unregisterFileChooserHandler(hostActivity, handler)
+                chooserState.cancelAll()
+            }
+        }
     }
 
     // Ensure at least one tab exists when opening browser
@@ -178,7 +364,7 @@ fun BrowserScreen(
 
     // Sync status bar color with header
     val view = LocalView.current
-    val barBackgroundColor = MaterialTheme.colorScheme.background
+    val barBackgroundColor = MaterialTheme.colorScheme.surface
     if (!view.isInEditMode) {
         val activity = view.context as? Activity
         if (activity != null && activity !is ai.picodev.ui.bubble.FloatingChatActivity && isVisible) {
@@ -244,7 +430,9 @@ fun BrowserScreen(
     // If address bar is focused -> clear focus.
     // If tab overview is shown -> dismiss overview.
     // If active tab WebView has history -> navigate back in history.
-    BackHandler(enabled = isVisible) {
+    // The window handles a root Back, including a predictive return to the caller.
+    val hasHistory = activeTab?.canGoBack == true || activeTab?.webView?.canGoBack() == true
+    BackHandler(enabled = isVisible && (isAddressFocused || showTabOverview || hasHistory)) {
         if (isAddressFocused) {
             isAddressFocused = false
             focusManager.clearFocus(force = true)
@@ -291,40 +479,15 @@ fun BrowserScreen(
 
 
 
-    if (showTabOverview) {
-        // Tab Overview Grid Screen (Screenshot 2)
-        TabOverviewScreen(
-            tabs = tabs,
-            activeTabId = activeTabId,
-            isDarkTheme = isDarkTheme,
-            onSelectTab = { tabId ->
-                activeTabId = tabId
-                sessionManager.activeTabId = tabId
-                showTabOverview = false
-            },
-            onCloseTab = { tabId ->
-                closeTab(tabId)
-            },
-            onNewTab = {
-                addNewTab()
-            },
-            onDeleteAllTabs = {
-                sessionManager.closeAllTabs()
-                showTabOverview = false
-                onClose()
-            },
-            onCloseOverview = {
-                showTabOverview = false
-            }
-        )
-        return
-    }
-
     val hasActivePage = activeTab != null && activeTab.url.isNotBlank() && activeTab.url != "about:blank"
-    val subtleDivider = ai.picodev.theme.AppColors.border.copy(alpha = if (isDarkTheme) 0.35f else 0.7f)
 
+    // Keep the Scaffold (and its live WebViews) composed behind TabOverviewScreen so opening
+    // the tab switcher never detaches a WebView or interrupts background media playback.
+    Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .hiddenWhileOffscreen(!showTabOverview),
         containerColor = barBackgroundColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -340,7 +503,7 @@ fun BrowserScreen(
                     val isHttps = activeTab?.url?.startsWith("https://", ignoreCase = true) == true
                     val isLocal = activeTab?.url?.contains("localhost") == true || activeTab?.url?.contains("127.0.0.1") == true
                     val pillBorderColor by animateColorAsState(
-                        targetValue = if (isAddressFocused) ClaudeTerracotta.copy(alpha = 0.85f) else Color.Transparent,
+                        targetValue = if (isAddressFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
                         label = "pillBorder"
                     )
                     val showHostOnly = !isAddressFocused && hasActivePage
@@ -349,20 +512,22 @@ fun BrowserScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .height(44.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .height(48.dp)
+                            .clip(CircleShape)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = null
+                                indication = null,
+                                onClickLabel = L.browser.screen.searchOrTypeUrl
                             ) {
                                 if (!isAddressFocused) {
                                     shouldSelectAllOnNextValueChange = true
                                     focusRequester.requestFocus()
                                 }
                             },
-                        shape = RoundedCornerShape(22.dp),
-                        color = ai.picodev.theme.AppColors.fill,
-                        border = BorderStroke(1.5.dp, pillBorderColor)
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(if (isAddressFocused) 1.5.dp else 0.5.dp, pillBorderColor)
                     ) {
                         Row(
                             modifier = Modifier
@@ -472,7 +637,8 @@ fun BrowserScreen(
                                                 fontSize = 14.5.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.clearAndSetSemantics { }
                                             )
                                         }
                                         Box(modifier = Modifier.graphicsLayer { alpha = if (showHostOnly) 0f else 1f }) {
@@ -516,7 +682,6 @@ fun BrowserScreen(
                         }
                     }
 
-                    HorizontalDivider(thickness = 0.5.dp, color = subtleDivider)
                 }
             }
         },
@@ -531,14 +696,12 @@ fun BrowserScreen(
                     },
                 color = barBackgroundColor
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(thickness = 0.5.dp, color = subtleDivider)
+                // The native WebView ends above this bar. Use the navigation pill's solid material.
+                Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .height(56.dp)
-                            .padding(horizontal = 10.dp),
+                        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().height(52.dp)
+                            .navigationPillGlass(CircleShape, null).padding(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -584,7 +747,10 @@ fun BrowserScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .clickable {
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = L.browser.screen.openTabSwitcher
+                                ) {
                                     activeTab?.capturePreview()
                                     showTabOverview = true
                                 },
@@ -604,15 +770,18 @@ fun BrowserScreen(
                                     text = if (tabCount > 99) ":)" else "$tabCount",
                                     fontSize = if (tabCount > 9) 10.sp else 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                                    modifier = Modifier.clearAndSetSemantics {
+                                        contentDescription = L.browser.screen.tabsCount(tabCount)
+                                    }
                                 )
                             }
                         }
 
                         BrowserBarIconButton(
-                            icon = Icons.Rounded.MoreHoriz,
+                            icon = Icons.Outlined.Menu,
                             contentDescription = L.browser.screen.moreOptions,
-                            tint = if (showMoreMenu) ClaudeTerracotta else null,
+                            tint = if (showMoreMenu) MaterialTheme.colorScheme.primary else null,
                             onClick = { showMoreMenu = true }
                         )
                     }
@@ -628,10 +797,11 @@ fun BrowserScreen(
                 .imePadding()
         ) {
             // Persistent WebViews in fixed full-screen overlay architecture
+            val coveredForTalkBack = ai.picodev.ui.components.LocalCoveredForTalkBack.current
             tabs.forEach { tab ->
                 key(tab.id) {
                     val isActive = tab.id == activeTabId
-                    val tabOnScreen = isActive && isVisible && !isHomePage
+                    val tabOnScreen = isActive && isVisible && !isHomePage && !showTabOverview
                     SideEffect {
                         tab.isOnScreen = tabOnScreen
                     }
@@ -647,6 +817,8 @@ fun BrowserScreen(
                                 alpha = if (isActive && !isHomePage) 1f else 0f
                                 translationX = if (isActive && !isHomePage) 0f else -20000f
                             }
+                            // a background tab: out of TalkBack's and the keyboard's reach (draws the same)
+                            .hiddenWhileOffscreen(isActive && !isHomePage && !isAddressFocused && !showTabOverview)
                     ) {
                         AndroidView(
                             factory = { ctx ->
@@ -673,6 +845,11 @@ fun BrowserScreen(
                                     container.addView(wv)
                                 }
                                 tab.webView = wv
+                                // the page inside a WebView isn't in Compose's tree: hide a background tab's (or one under
+                                // the page overview) from TalkBack here
+                                container.importantForAccessibility =
+                                    if (tabOnScreen && !isAddressFocused && !coveredForTalkBack) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                                    else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                                 wv.setBackgroundColor(android.graphics.Color.WHITE)
                                 @Suppress("DEPRECATION")
                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -703,6 +880,7 @@ fun BrowserScreen(
                         if (tab.blocksUserInput) {
                             BrowserAiLockOverlay(
                                 busy = tab.aiBusy,
+                                onScreen = isActive && isVisible,
                                 onUnlock = { tab.userUnlocked = true }
                             )
                         }
@@ -746,11 +924,11 @@ fun BrowserScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = paddingValues.calculateBottomPadding())
+                        .padding(bottom = footerOverlapDp)
+                        .hiddenWhileOffscreen(!isAddressFocused)
                 ) {
                     SpeedDialHomeView(
                         shortcuts = sessionManager.shortcuts,
-                        isDark = isDarkTheme,
                         onOpenShortcut = { shortcut ->
                             navigateToUrl(shortcut.url)
                         },
@@ -769,7 +947,6 @@ fun BrowserScreen(
                 SearchHistoryOverlay(
                     currentInput = textFieldValue.text,
                     historyItems = sessionManager.typedHistory,
-                    isDark = isDarkTheme,
                     onSelectHistory = { targetUrl ->
                         navigateToUrl(targetUrl)
                     },
@@ -795,10 +972,38 @@ fun BrowserScreen(
         }
     }
 
+    if (showTabOverview) {
+        TabOverviewScreen(
+            tabs = tabs,
+            activeTabId = activeTabId,
+            onSelectTab = { tabId ->
+                activeTabId = tabId
+                sessionManager.activeTabId = tabId
+                showTabOverview = false
+            },
+            onCloseTab = { tabId ->
+                closeTab(tabId)
+            },
+            onNewTab = {
+                addNewTab()
+            },
+            onDeleteAllTabs = {
+                sessionManager.closeAllTabs()
+                showTabOverview = false
+                onClose()
+            },
+            onCloseOverview = {
+                showTabOverview = false
+            }
+        )
+    }
+    }
+
     if (showMoreMenu) {
         BrowserMenuSheet(
             activeTab = activeTab,
             hasActivePage = hasActivePage,
+            fileUploadEnabled = sessionManager.fileUploadEnabled,
             onDismiss = { showMoreMenu = false },
             onNewTab = { addNewTab() },
             onReload = {
@@ -816,13 +1021,21 @@ fun BrowserScreen(
                     }
                 }
             },
+            onToggleFileUpload = { enabled ->
+                sessionManager.setFileUploadEnabled(context, enabled)
+            },
             onClearTabCache = {
                 activeTab?.webView?.clearCache(true)
                 android.widget.Toast.makeText(context, L.browser.screen.tabCacheCleared, android.widget.Toast.LENGTH_SHORT).show()
             },
             onClearBrowsingData = { showClearDataConfirm = true },
+            onAutomationEndpoint = { showCdpEndpoint = true },
             onCloseBrowser = { onClose() }
         )
+    }
+
+    if (showCdpEndpoint) {
+        ai.picodev.ui.browser.mcp.CdpEndpointSheet(onDismiss = { showCdpEndpoint = false })
     }
 
     if (showClearDataConfirm) {
@@ -904,7 +1117,7 @@ private fun BrowserBarIconButton(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -921,291 +1134,329 @@ private fun BrowserBarIconButton(
 private fun BrowserMenuSheet(
     activeTab: BrowserTab?,
     hasActivePage: Boolean,
+    fileUploadEnabled: Boolean,
     onDismiss: () -> Unit,
     onNewTab: () -> Unit,
     onReload: () -> Unit,
     onToggleDesktop: () -> Unit,
     onToggleDevTools: () -> Unit,
+    onToggleFileUpload: (Boolean) -> Unit,
     onClearTabCache: () -> Unit,
     onClearBrowsingData: () -> Unit,
+    onAutomationEndpoint: () -> Unit,
     onCloseBrowser: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    // Slide the sheet away first, then run the action
+    var closing by remember { mutableStateOf(false) }
     fun closeThen(action: () -> Unit) {
-        scope.launch { sheetState.hide() }.invokeOnCompletion {
-            onDismiss()
-            action()
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                sheetState.hide()
+                if (!sheetState.isVisible) {
+                    onDismiss()
+                    action()
+                }
+            } finally {
+                closing = false
+            }
         }
     }
 
-    val groupColor = ai.picodev.theme.AppColors.fill
-    val dividerColor = ai.picodev.theme.AppColors.border.copy(alpha = 0.5f)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.background,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f))
-            )
-        }
-    ) {
+    val url = activeTab?.url.orEmpty()
+    val host = if (hasActivePage) browserDisplayHost(url) else L.browser.screen.startPage
+    val title = if (hasActivePage) activeTab?.title?.takeIf { it.isNotBlank() } ?: host else L.browser.screen.newTab
+    val endpoint by ai.picodev.ui.browser.mcp.CdpEndpoint.state.collectAsState()
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    ChatPickerSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp)
+            Modifier.fillMaxWidth().bouncyVerticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Current page header
-            val url = activeTab?.url.orEmpty()
-            val isHttps = url.startsWith("https://", ignoreCase = true)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(ClaudeTerracotta.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = when {
-                            !hasActivePage -> Icons.Rounded.Home
-                            isHttps -> Icons.Rounded.Lock
-                            else -> Icons.Rounded.Language
-                        },
-                        contentDescription = null,
-                        tint = ClaudeTerracotta,
-                        modifier = Modifier.size(20.dp)
-                    )
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(
+                    when {
+                        !hasActivePage -> Icons.Outlined.Home
+                        url.startsWith("https://", ignoreCase = true) -> Icons.Outlined.Lock
+                        else -> Icons.Outlined.Language
+                    },
+                    null, Modifier.size(24.dp), tint = colors.onSurfaceVariant
+                )
+                Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = ChatType.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (host != title) Text(host, style = ChatType.section, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (hasActivePage) activeTab?.title?.takeIf { it.isNotBlank() } ?: browserDisplayHost(url) else L.browser.screen.newTab,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (hasActivePage) browserDisplayHost(url) else L.browser.screen.startPage,
-                        fontSize = 12.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                ChatHeaderButton({ closeThen {} }, backdrop = null) {
+                    Icon(Icons.Outlined.Close, L.common.close, Modifier.size(20.dp))
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Quick action tiles
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                BrowserMenuTile(
-                    icon = Icons.Rounded.Add,
-                    label = L.common.newTab,
-                    modifier = Modifier.weight(1f),
-                    onClick = { closeThen(onNewTab) }
-                )
-                BrowserMenuTile(
-                    icon = Icons.Rounded.Refresh,
-                    label = L.common.reload,
-                    enabled = hasActivePage,
-                    modifier = Modifier.weight(1f),
-                    onClick = { closeThen(onReload) }
-                )
-                BrowserMenuTile(
-                    icon = Icons.Rounded.DesktopWindows,
-                    label = L.browser.screen.desktop,
-                    active = activeTab?.isDesktopMode == true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { closeThen(onToggleDesktop) }
-                )
-                BrowserMenuTile(
-                    icon = Icons.Rounded.Code,
-                    label = "DevTools",
-                    active = activeTab?.isDevToolsEnabled == true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { closeThen(onToggleDevTools) }
-                )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BrowserQuickAction(L.common.newTab, Icons.Outlined.Add, emphasized = true) { closeThen(onNewTab) }
+                BrowserQuickAction(L.common.reload, Icons.Outlined.Refresh, enabled = hasActivePage) { closeThen(onReload) }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = groupColor,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    if (hasActivePage) {
-                        // an icon on the home screen that opens this page in Pico Dev's browser
-                        val homeContext = androidx.compose.ui.platform.LocalContext.current
-                        BrowserMenuRow(
-                            icon = Icons.AutoMirrored.Rounded.AddToHomeScreen,
-                            title = L.common.addToHomeScreen,
-                            subtitle = L.browser.screen.anIconThatOpensThisPage,
-                            onClick = {
-                                val pageTitle = activeTab?.title?.takeIf { it.isNotBlank() } ?: browserDisplayHost(url)
-                                closeThen { ai.picodev.data.homescreen.HomeShortcuts.pinWeb(homeContext, pageTitle, url) }
-                            }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 60.dp),
-                            thickness = 0.5.dp,
-                            color = dividerColor
-                        )
+            BrowserMenuGroup {
+                if (hasActivePage) {
+                    BrowserMenuRow(Icons.AutoMirrored.Rounded.AddToHomeScreen, L.common.addToHomeScreen) {
+                        closeThen { ai.picodev.data.homescreen.HomeShortcuts.pinWeb(context, title, url) }
                     }
-                    BrowserMenuRow(
-                        icon = Icons.Rounded.CleaningServices,
-                        title = L.browser.screen.clearTabCache,
-                        subtitle = L.browser.screen.reloadThisSitesFilesFresh,
-                        onClick = { closeThen(onClearTabCache) }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 60.dp),
-                        thickness = 0.5.dp,
-                        color = dividerColor
-                    )
-                    BrowserMenuRow(
-                        icon = Icons.Rounded.DeleteForever,
-                        title = L.browser.screen.clearBrowsingData2,
-                        subtitle = L.browser.screen.cookiesLoginsHistoryAndAllTabs,
-                        tint = MaterialTheme.colorScheme.error,
-                        onClick = { closeThen(onClearBrowsingData) }
-                    )
+                }
+                BrowserMenuRow(Icons.Outlined.DesktopWindows, L.browser.screen.desktop,
+                    checked = activeTab?.isDesktopMode == true) { closeThen(onToggleDesktop) }
+                BrowserMenuRow(Icons.Outlined.UploadFile, L.browser.screen.fileUploads,
+                    subtitle = if (fileUploadEnabled) L.browser.screen.allowSitesToOpenTheFilePicker else L.browser.screen.fileUploadsDisabled,
+                    checked = fileUploadEnabled) { onToggleFileUpload(!fileUploadEnabled) }
+            }
+
+            BrowserMenuGroup {
+                BrowserMenuRow(Icons.Outlined.Code, "DevTools", checked = activeTab?.isDevToolsEnabled == true) {
+                    closeThen(onToggleDevTools)
+                }
+                BrowserMenuRow(Icons.Outlined.Hub, L.browser.cdp.menuTitle,
+                    subtitle = if (endpoint.enabled) L.browser.cdp.menuOn else L.browser.cdp.menuOff) {
+                    closeThen(onAutomationEndpoint)
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = groupColor,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                BrowserMenuRow(
-                    icon = Icons.Rounded.PowerSettingsNew,
-                    title = L.browser.screen.closeBrowser,
-                    tint = MaterialTheme.colorScheme.error,
-                    onClick = { closeThen(onCloseBrowser) }
-                )
+            BrowserMenuGroup {
+                BrowserMenuRow(Icons.Outlined.CleaningServices, L.browser.screen.clearTabCache,
+                    subtitle = L.browser.screen.reloadThisSitesFilesFresh) { closeThen(onClearTabCache) }
+                BrowserMenuRow(Icons.Outlined.DeleteForever, L.browser.screen.clearBrowsingData2,
+                    subtitle = L.browser.screen.cookiesLoginsHistoryAndAllTabs, danger = true) {
+                    closeThen(onClearBrowsingData)
+                }
+            }
+            TextButton(onClick = { closeThen(onCloseBrowser) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Icon(Icons.Outlined.PowerSettingsNew, null, Modifier.size(20.dp), tint = colors.onSurface)
+                Spacer(Modifier.width(10.dp))
+                Text(L.browser.screen.closeBrowser, style = ChatType.title, color = colors.onSurface)
             }
         }
     }
 }
 
 @Composable
-private fun BrowserMenuTile(
-    icon: ImageVector,
+private fun RowScope.BrowserQuickAction(
     label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+    icon: ImageVector,
     enabled: Boolean = true,
-    active: Boolean = false
+    emphasized: Boolean = false,
+    onClick: () -> Unit
 ) {
-    val container by animateColorAsState(
-        targetValue = if (active) ClaudeTerracotta.copy(alpha = 0.14f) else ai.picodev.theme.AppColors.fill,
-        label = "tileBg"
-    )
-    val contentColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-        active -> ClaudeTerracotta
-        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+    val colors = MaterialTheme.colorScheme
+    val foreground = when {
+        !enabled -> colors.onSurface.copy(alpha = 0.38f)
+        emphasized -> colors.onPrimaryContainer
+        else -> colors.onSurface
     }
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(container)
-            .border(
-                BorderStroke(1.dp, if (active) ClaudeTerracotta.copy(alpha = 0.35f) else Color.Transparent),
-                RoundedCornerShape(18.dp)
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    Surface(
+        onClick = onClick, enabled = enabled, modifier = Modifier.weight(1f),
+        color = if (emphasized) colors.primaryContainer else browserMenuFill(),
+        contentColor = foreground, shape = CircleShape
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = label,
-            fontSize = 11.5.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            color = contentColor,
-            maxLines = 1
-        )
+        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Icon(icon, null, Modifier.size(21.dp))
+            Text(label, style = ChatType.title, textAlign = TextAlign.Center)
+        }
     }
+}
+
+@Composable
+private fun browserMenuFill(): Color {
+    val opacity = if (ai.picodev.theme.isAppInDarkTheme()) 0.10f else 0.05f
+    return MaterialTheme.colorScheme.onSurface.copy(alpha = opacity)
+        .compositeOver(ai.picodev.theme.AppColors.card.copy(alpha = 1f))
+}
+
+@Composable
+private fun BrowserMenuGroup(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(browserMenuFill())
+        .padding(vertical = 4.dp), content = content)
 }
 
 @Composable
 private fun BrowserMenuRow(
     icon: ImageVector,
     title: String,
-    onClick: () -> Unit,
     subtitle: String? = null,
-    tint: Color? = null
+    checked: Boolean? = null,
+    danger: Boolean = false,
+    onClick: () -> Unit
 ) {
-    val color = tint ?: MaterialTheme.colorScheme.onSurface
+    val colors = MaterialTheme.colorScheme
+    val foreground = if (danger) colors.error else colors.onSurface
+    val interaction = if (checked == null) Modifier.clickable(role = Role.Button, onClick = onClick)
+        else Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = { onClick() })
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
+        Modifier.fillMaxWidth().then(interaction).heightIn(min = 52.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (tint != null) color else color.copy(alpha = 0.8f),
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(22.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = color
-            )
-            if (subtitle != null) {
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Icon(icon, null, Modifier.size(22.dp), tint = foreground)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = ChatType.history, color = foreground)
+            if (subtitle != null) Text(subtitle, style = ChatType.subtitle, color = colors.onSurfaceVariant)
+        }
+        if (checked != null) Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+private class BrowserFileChooserState {
+    var activeRequest: BrowserSessionManager.ActiveFileChooser? = null
+    var pendingCameraFile: File? = null
+    var pendingCameraUri: Uri? = null
+
+    var pendingCaptureRequest: BrowserSessionManager.ActiveFileChooser? = null
+    var pendingCaptureVideo: Boolean = false
+    var pendingCaptureFallbackIntent: Intent? = null
+
+    fun clearTempCameraFile(deleteFile: Boolean) {
+        if (deleteFile) {
+            runCatching { pendingCameraFile?.delete() }
+        }
+        pendingCameraFile = null
+        pendingCameraUri = null
+    }
+
+    fun clearPendingCapture() {
+        pendingCaptureRequest = null
+        pendingCaptureVideo = false
+        pendingCaptureFallbackIntent = null
+    }
+
+    fun cancelAll() {
+        val active = activeRequest
+        activeRequest = null
+        val pendingCapture = pendingCaptureRequest
+        clearPendingCapture()
+        clearTempCameraFile(deleteFile = true)
+        active?.finish(null)
+        if (pendingCapture != null && pendingCapture !== active) {
+            pendingCapture.finish(null)
         }
     }
+}
+
+private fun parseAcceptedMimeTypes(params: WebChromeClient.FileChooserParams?): List<String> {
+    val rawTokens = params?.acceptTypes.orEmpty()
+        .flatMap { it.split(',') }
+        .map { it.trim().lowercase() }
+        .filter { it.isNotEmpty() }
+    if (rawTokens.isEmpty()) return emptyList()
+
+    val resolved = LinkedHashSet<String>()
+    val mimeMap = MimeTypeMap.getSingleton()
+    for (token in rawTokens) {
+        if (token == "*/*" || token == "*") return emptyList()
+        if (token.startsWith(".")) {
+            val ext = token.removePrefix(".")
+            val mime = mimeMap.getMimeTypeFromExtension(ext) ?: return emptyList()
+            resolved.add(if (mime == "image/jpg") "image/jpeg" else mime)
+        } else if (token.contains('/')) {
+            resolved.add(if (token == "image/jpg") "image/jpeg" else token)
+        } else {
+            return emptyList()
+        }
+    }
+    return resolved.toList()
+}
+
+private fun buildContentPickerIntent(mimeTypes: List<String>, allowMultiple: Boolean): Intent {
+    return Intent(Intent.ACTION_GET_CONTENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        when {
+            mimeTypes.isEmpty() -> type = "*/*"
+            mimeTypes.size == 1 -> type = mimeTypes[0]
+            else -> {
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+            }
+        }
+        if (allowMultiple) {
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+    }
+}
+
+private fun buildFallbackPickerIntent(allowMultiple: Boolean): Intent =
+    Intent(Intent.ACTION_GET_CONTENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        if (allowMultiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    }
+
+private fun createBrowserCaptureTarget(context: Context, video: Boolean): Pair<File, Uri>? = runCatching {
+    val dir = File(context.cacheDir, "browser-capture").apply {
+        mkdirs()
+        val cutoff = System.currentTimeMillis() - 86_400_000L
+        listFiles()?.forEach { old -> if (old.lastModified() < cutoff) old.delete() }
+    }
+    val file = File(
+        dir,
+        (if (video) "VID_" else "IMG_") + System.currentTimeMillis() + if (video) ".mp4" else ".jpg"
+    )
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    file to uri
+}.getOrNull()
+
+private fun buildCameraCaptureIntent(uri: Uri, video: Boolean): Intent {
+    val action = if (video) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE
+    return Intent(action).apply {
+        putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        clipData = ClipData.newRawUri("", uri)
+    }
+}
+
+private fun extractPickedUris(
+    resultCode: Int,
+    data: Intent?,
+    allowMultiple: Boolean,
+    cameraFile: File?,
+    cameraUri: Uri?
+): Pair<Array<Uri>?, Boolean> {
+    if (resultCode != Activity.RESULT_OK) {
+        return null to false
+    }
+    val collected = ArrayList<Uri>()
+    data?.clipData?.let { clip ->
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { collected.add(it) }
+        }
+    }
+    if (collected.isEmpty()) {
+        data?.data?.let { collected.add(it) }
+    }
+    if (collected.isEmpty()) {
+        WebChromeClient.FileChooserParams.parseResult(resultCode, data)?.let { parsed ->
+            collected.addAll(parsed)
+        }
+    }
+    if (collected.isNotEmpty()) {
+        val result = if (allowMultiple) collected.toTypedArray() else arrayOf(collected[0])
+        return result to false
+    }
+    if (cameraFile != null && cameraUri != null && cameraFile.exists() && cameraFile.length() > 0L) {
+        return arrayOf(cameraUri) to true
+    }
+    return null to false
 }
 
 @Composable
 private fun SearchHistoryOverlay(
     currentInput: String,
     historyItems: List<BrowserSessionManager.TypedHistoryItem>,
-    isDark: Boolean,
     onSelectHistory: (String) -> Unit,
     onInsertHistory: (String) -> Unit,
     onRemoveHistory: (String) -> Unit,
@@ -1224,24 +1475,27 @@ private fun SearchHistoryOverlay(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable { onDismiss() }
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        // The dim backdrop: a tap outside the card closes it. It is a sibling BEHIND the card, not its parent: a
+        // clickable parent would swallow the card's texts ("Recent searches") into one screen-wide "Dismiss" item for
+        // TalkBack. The card (a Surface) keeps taps from reaching it; TalkBack reaches it after the card.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(Color.Black.copy(alpha = 0.5f))
+                .clickable(role = Role.Button) { onDismiss() }
+                .semantics {
+                    contentDescription = L.common.dismiss
+                    traversalIndex = 1f
+                }
+        )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}, // consume clicks inside card to prevent dismiss
-            shape = RoundedCornerShape(16.dp),
-            color = ai.picodev.theme.AppColors.card,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, ai.picodev.theme.AppColors.border)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shadowElevation = 2.dp
         ) {
             Column(
                 modifier = Modifier
@@ -1253,7 +1507,7 @@ private fun SearchHistoryOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectHistory(trimmed) }
+                            .clickable(role = Role.Button) { onSelectHistory(trimmed) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1313,7 +1567,8 @@ private fun SearchHistoryOverlay(
                             text = if (trimmed.isBlank()) L.browser.screen.recentSearches else L.browser.screen.historySuggestions,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            modifier = Modifier.semantics { heading() }
                         )
                         if (trimmed.isBlank() && historyItems.isNotEmpty()) {
                             Text(
@@ -1323,7 +1578,7 @@ private fun SearchHistoryOverlay(
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .clickable { onClearAllHistory() }
+                                    .clickable(role = Role.Button) { onClearAllHistory() }
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -1338,7 +1593,7 @@ private fun SearchHistoryOverlay(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onSelectHistory(item.url) }
+                                    .clickable(role = Role.Button) { onSelectHistory(item.url) }
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1409,14 +1664,10 @@ private fun SearchHistoryOverlay(
     }
 }
 
-/**
- * Speed Dial Home View (Clean circular layout matching home page design)
- * 5-column circular shortcut items with padding, clean iconography, and add shortcut button.
- */
+/** Keep the shortcut targets at a readable width, including in split screen. */
 @Composable
 private fun SpeedDialHomeView(
     shortcuts: List<BrowserSessionManager.SpeedDialShortcut>,
-    isDark: Boolean,
     onOpenShortcut: (BrowserSessionManager.SpeedDialShortcut) -> Unit,
     onAddShortcut: (String, String) -> Unit,
     onRemoveShortcut: (String) -> Unit
@@ -1424,45 +1675,21 @@ private fun SpeedDialHomeView(
     var showAddDialog by remember { mutableStateOf(false) }
     var shortcutToDelete by remember { mutableStateOf<BrowserSessionManager.SpeedDialShortcut?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        val itemsList = shortcuts
-        val totalCount = itemsList.size + 1 // shortcuts + 1 add button
-        val columns = 5
-        val rows = (totalCount + columns - 1) / columns
-
-        for (rowIndex in 0 until rows) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                for (colIndex in 0 until columns) {
-                    val itemIndex = rowIndex * columns + colIndex
-                    if (itemIndex < itemsList.size) {
-                        val shortcut = itemsList[itemIndex]
-                        ShortcutItemView(
-                            shortcut = shortcut,
-                            isDark = isDark,
-                            onClick = { onOpenShortcut(shortcut) },
-                            onLongClick = { shortcutToDelete = shortcut }
-                        )
-                    } else if (itemIndex == itemsList.size) {
-                        AddShortcutItemView(
-                            isDark = isDark,
-                            onClick = { showAddDialog = true }
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.width(62.dp))
-                    }
-                }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(76.dp),
+            modifier = Modifier.widthIn(max = 620.dp).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            items(shortcuts, key = { it.id }) { shortcut ->
+                ShortcutItemView(
+                    shortcut = shortcut,
+                    onClick = { onOpenShortcut(shortcut) },
+                    onLongClick = { shortcutToDelete = shortcut }
+                )
             }
+            item { AddShortcutItemView(onClick = { showAddDialog = true }) }
         }
     }
 
@@ -1548,19 +1775,20 @@ private fun SpeedDialHomeView(
 @Composable
 private fun ShortcutItemView(
     shortcut: BrowserSessionManager.SpeedDialShortcut,
-    isDark: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val circleBg = ai.picodev.theme.AppColors.fill
-    val circleBorder = ai.picodev.theme.AppColors.border
-
     val isGoogle = shortcut.title.equals("google", ignoreCase = true)
     val isYouTube = shortcut.title.equals("youtube", ignoreCase = true)
 
     Column(
         modifier = Modifier
-            .width(62.dp)
+            .fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick(label = L.common.open) { onClick(); true }
+                onLongClick(label = L.browser.screen.removeShortcut) { onLongClick(); true }
+            }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { onClick() },
@@ -1573,8 +1801,8 @@ private fun ShortcutItemView(
             modifier = Modifier
                 .size(52.dp)
                 .clip(CircleShape)
-                .background(circleBg)
-                .border(BorderStroke(1.dp, circleBorder), CircleShape),
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .clearAndSetSemantics { },
             contentAlignment = Alignment.Center
         ) {
             when {
@@ -1610,9 +1838,7 @@ private fun ShortcutItemView(
 
         Text(
             text = shortcut.title,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Normal,
-            fontSize = 11.5.sp,
+            style = ChatType.subtitle,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1625,31 +1851,24 @@ private fun ShortcutItemView(
  * "+" Button for Adding Speed Dial Shortcut
  */
 @Composable
-private fun AddShortcutItemView(
-    isDark: Boolean,
-    onClick: () -> Unit
-) {
-    val circleBg = ai.picodev.theme.AppColors.fill
-    val circleBorder = ai.picodev.theme.AppColors.border
-
+private fun AddShortcutItemView(onClick: () -> Unit) {
     Column(
         modifier = Modifier
-            .width(62.dp)
-            .clickable { onClick() },
+            .fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .clickable(role = Role.Button) { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
                 .size(52.dp)
                 .clip(CircleShape)
-                .background(circleBg)
-                .border(BorderStroke(1.dp, circleBorder), CircleShape),
+                .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.Add,
                 contentDescription = L.browser.screen.addShortcut2,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -1658,25 +1877,20 @@ private fun AddShortcutItemView(
 
         Text(
             text = L.common.add,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Normal,
-            fontSize = 11.5.sp,
+            style = ChatType.subtitle,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
             maxLines = 1,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            modifier = Modifier.clearAndSetSemantics { }
         )
     }
 }
 
-/**
- * Tab Overview Screen (Matches Screenshot 2)
- * Features a 2-column card grid with preview thumbnails, active outline, and bottom "Delete all" / "New tab".
- */
+/** Preview grid with per-tab swipe dismissal and undo. */
 @Composable
 private fun TabOverviewScreen(
     tabs: List<BrowserTabSession>,
     activeTabId: String?,
-    isDarkTheme: Boolean,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onNewTab: () -> Unit,
@@ -1706,71 +1920,16 @@ private fun TabOverviewScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = ai.picodev.theme.AppColors.background,
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = ai.picodev.theme.AppColors.card,
-                shadowElevation = 2.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(56.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    IconButton(onClick = onCloseOverview) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = L.common.back,
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(26.dp),
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color.Transparent,
-                            border = BorderStroke(1.8.dp, MaterialTheme.colorScheme.onSurface)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "${tabs.size}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "Tabs (${tabs.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    TextButton(onClick = onCloseOverview) {
-                        Text(L.common.done, fontWeight = FontWeight.Bold, color = ClaudeTerracotta)
-                    }
+            ToolHeader(L.browser.screen.tabsTitle(tabs.size), onBack = onCloseOverview) {
+                TextButton(onClick = onCloseOverview) {
+                    Text(L.common.done, style = ChatType.title)
                 }
             }
         },
         bottomBar = {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = ai.picodev.theme.AppColors.card,
-                shadowElevation = 8.dp,
-                border = if (!isDarkTheme) BorderStroke(0.5.dp, ai.picodev.theme.AppColors.border) else null
-            ) {
+            Surface(modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1796,10 +1955,10 @@ private fun TabOverviewScreen(
                     Button(
                         onClick = onNewTab,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = ClaudeTerracotta,
-                            contentColor = Color.White
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1828,7 +1987,6 @@ private fun TabOverviewScreen(
                     TabCardView(
                         tab = tab,
                         isSelected = isSelected,
-                        isDark = isDarkTheme,
                         onClick = { onSelectTab(tab.id) },
                         onClose = { handleCloseTab(tab.id) }
                     )
@@ -1859,7 +2017,8 @@ private fun TabOverviewScreen(
                             text = L.browser.screen.tabClosed,
                             color = Color.White,
                             fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                         )
                         Text(
                             text = L.common.undo,
@@ -1868,7 +2027,7 @@ private fun TabOverviewScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable {
+                                .clickable(role = Role.Button) {
                                     val toRestore = recentlyClosedTab
                                     if (toRestore != null) {
                                         BrowserSessionManager.instance.addNewTab(
@@ -1921,7 +2080,6 @@ private fun TabOverviewScreen(
 private fun TabCardView(
     tab: BrowserTabSession,
     isSelected: Boolean,
-    isDark: Boolean,
     onClick: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -1952,23 +2110,25 @@ private fun TabCardView(
                     }
                 )
             }
-            .clickable { onClick() },
-        shape = RoundedCornerShape(14.dp),
-        color = ai.picodev.theme.AppColors.card,
-        border = BorderStroke(
-            if (isSelected) 2.dp else 1.dp,
-            if (isSelected) ClaudeTerracotta else ai.picodev.theme.AppColors.border
-        ),
-        shadowElevation = if (isSelected) 4.dp else 1.dp
+            .semantics {
+                if (isSelected) stateDescription = L.browser.screen.selectedTab
+                customActions = listOf(
+                    CustomAccessibilityAction(L.browser.screen.closeTab) { onClose(); true }
+                )
+            }
+            .clickable(role = Role.Button) { onClick() },
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+            else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Card Header: Favicon/Icon + Title + Close Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .background(ai.picodev.theme.AppColors.fill)
-                    .padding(horizontal = 8.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(start = 12.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -2010,19 +2170,25 @@ private fun TabCardView(
                             modifier = Modifier.size(12.dp)
                         )
                         Spacer(modifier = Modifier.width(3.dp))
-                        Text(L.browser.screen.ai, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = ClaudeTerracotta)
+                        Text(
+                            text = L.browser.screen.ai,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ClaudeTerracotta,
+                            modifier = Modifier.clearAndSetSemantics { }
+                        )
                     }
                 }
 
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = L.browser.screen.closeTab,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -2031,7 +2197,7 @@ private fun TabCardView(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ai.picodev.theme.AppColors.background),
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
                 contentAlignment = Alignment.TopCenter
             ) {
                 val preview = tab.previewBitmap
@@ -2047,7 +2213,7 @@ private fun TabCardView(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(8.dp)
+                        modifier = Modifier.fillMaxSize().padding(8.dp)
                     ) {
                         Icon(
                             imageVector = if (tab.url.isBlank() || tab.url == "about:blank") Icons.Outlined.Home else Icons.Outlined.Language,
@@ -2148,7 +2314,11 @@ fun BrowserDiagnosticOverlay(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = ai.picodev.theme.AppColors.onBackground,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics {
+                        heading()
+                        liveRegion = LiveRegionMode.Polite
+                    }
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2199,7 +2369,11 @@ fun BrowserDiagnosticOverlay(
                         onClick = { showDetails = !showDetails },
                         shape = RoundedCornerShape(8.dp),
                         color = Color.Transparent,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                stateDescription = if (showDetails) L.components.a11y.expanded else L.components.a11y.collapsed
+                            }
                     ) {
                         Row(
                             modifier = Modifier.padding(vertical = 4.dp),
@@ -2207,7 +2381,7 @@ fun BrowserDiagnosticOverlay(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Text(
-                                text = if (showDetails) L.browser.screen.hideDiagnosticLogs else "Show Diagnostic Logs (${recentLogs.size})",
+                                text = if (showDetails) L.browser.screen.hideDiagnosticLogs else L.browser.screen.showDiagnosticLogsCount(recentLogs.size),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = ClaudeTerracotta
@@ -2301,12 +2475,16 @@ fun BrowserDiagnosticOverlay(
  * it offers a temporary unlock.
  */
 @Composable
-private fun BrowserAiLockOverlay(busy: Boolean, onUnlock: () -> Unit) {
+private fun BrowserAiLockOverlay(busy: Boolean, onScreen: Boolean, onUnlock: () -> Unit) {
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        keyboardController?.hide()
-        focusManager.clearFocus(force = true)
+    // Only while this tab is on screen: the browser stays composed behind chat/Jarvis, and hide()/clearFocus act on
+    // the whole app, so a plugin starting in the background would close the keyboard the user is typing with
+    androidx.compose.runtime.LaunchedEffect(onScreen) {
+        if (onScreen) {
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+        }
     }
     Box(
         modifier = Modifier
@@ -2342,7 +2520,8 @@ private fun BrowserAiLockOverlay(busy: Boolean, onUnlock: () -> Unit) {
                     text = if (busy) L.browser.screen.aiIsWorking else L.browser.screen.controlledByAi,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color.White
+                    color = Color.White,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
                 if (!busy) {
                     Spacer(modifier = Modifier.width(4.dp))

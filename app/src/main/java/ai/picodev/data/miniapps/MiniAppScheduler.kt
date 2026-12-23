@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit
  *  - reminders: notifications at exact times, with repeat rules (no app code runs)
  *  - background tasks: the app's background script runs with the app closed, periodically (WorkManager),
  *    after a delay, or at exact times (AlarmManager → WorkManager)
- * Alarms are set again after a reboot, an Pico Dev update, a time or time-zone change, and whenever Pico Dev starts.
+ * Alarms are set again after a reboot, a Pico Dev update, a time or time-zone change, and whenever Pico Dev starts.
  */
 object MiniAppScheduler {
     private const val TAG = "MiniAppScheduler"
@@ -383,7 +383,7 @@ object MiniAppScheduler {
         if (name != null) db(context).delete("tasks", "app = ? AND name = ?", arrayOf(appId, name)) else db(context).delete("tasks", "app = ?", arrayOf(appId))
     }
 
-    /** Runs a task now (used by exact alarms, "Run now" in App info and picodev.background.run). */
+    /** Runs a task now (used by exact alarms, "Run now" in App info and PicoDev.background.run). */
     fun runNow(context: Context, appId: String, name: String, reason: String, data: String? = null) {
         // one after another (a second tap must not cancel the first run)
         WorkManager.getInstance(context).enqueueUniqueWork(uniqueName(appId, name) + ":now", ExistingWorkPolicy.APPEND_OR_REPLACE,

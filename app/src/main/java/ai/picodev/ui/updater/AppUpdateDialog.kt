@@ -1,7 +1,5 @@
 package ai.picodev.ui.updater
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +40,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import ai.picodev.i18n.L
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import ai.picodev.ui.components.LocalTalkBackOn
+import ai.picodev.ui.components.a11yMinTouchTarget
 
 @Composable
 fun AppUpdateDialog(
@@ -68,7 +74,8 @@ fun AppUpdateDialog(
         },
         properties = DialogProperties(
             dismissOnBackPress = !updateInfo.isCritical && downloadState !is DownloadState.Downloading,
-            dismissOnClickOutside = !updateInfo.isCritical && downloadState !is DownloadState.Downloading
+            // only its buttons (or Back) close it: a stray tap outside must not hide an update
+            dismissOnClickOutside = false
         )
     ) {
         Surface(
@@ -103,7 +110,7 @@ fun AppUpdateDialog(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.RocketLaunch,
-                            contentDescription = L.common.update,
+                            contentDescription = null,
                             tint = primaryColor,
                             modifier = Modifier.size(22.dp)
                         )
@@ -116,7 +123,8 @@ fun AppUpdateDialog(
                             text = L.updater.appUpdate.newUpdateAvailable,
                             color = onSurfaceColor,
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.semantics { heading() }
                         )
                         Text(
                             text = if (updateInfo.isCritical) L.updater.appUpdate.criticalRelease else L.updater.appUpdate.releaseUpdate,
@@ -139,7 +147,13 @@ fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // TalkBack: one sentence instead of "v2.0.4", "v2.0.5" with an unspoken arrow between
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clearAndSetSemantics {
+                            contentDescription = L.updater.appUpdate.fromVersionToVersion(updateInfo.currentVersionName, updateInfo.versionName)
+                        }
+                    ) {
                         Text(
                             text = "v${updateInfo.currentVersionName}",
                             color = onSurfaceVariantColor,
@@ -172,7 +186,8 @@ fun AppUpdateDialog(
                     color = onSurfaceVariantColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.semantics { heading() }
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -340,7 +355,8 @@ fun AppUpdateDialog(
                                 text = L.updater.appUpdate.downloadFailedMessage(state.message),
                                 color = QuotaRed,
                                 fontSize = 11.5.sp,
-                                maxLines = 2
+                                maxLines = 2,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                             )
                         }
                         Spacer(modifier = Modifier.height(10.dp))
@@ -357,16 +373,20 @@ fun AppUpdateDialog(
                     // Visit GitHub Repository
                     TextButton(
                         onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/HassanDevo/Pico-Dev")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            val intent = android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://github.com/HassanDevo/Pico-Dev")
+                            ).apply {
+                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
+                            context.startActivity(intent)
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = primaryColor)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "GitHub",
+                            contentDescription = null, // the text next to it says GitHub
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
@@ -414,7 +434,7 @@ fun AppUpdateDialog(
                                 contentColor = Color.White
                             ),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.height(38.dp)
+                            modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).height(38.dp)
                         ) {
                             val btnText = when (downloadState) {
                                 is DownloadState.Downloading -> L.updater.appUpdate.downloading

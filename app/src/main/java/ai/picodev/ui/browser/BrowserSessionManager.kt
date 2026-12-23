@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import android.view.DragEvent
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -25,16 +27,18 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.webkit.*
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ai.picodev.data.media.YouTubeMediaSessionManager
 import ai.picodev.ui.browser.mcp.BrowserAgentIndicator
 import ai.picodev.ui.browser.mcp.BrowserAgentLock
 import ai.picodev.ui.browser.mcp.BrowserCdp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -49,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 import kotlin.coroutines.resume
 import ai.picodev.i18n.L
+import kotlinx.coroutines.launch
 
 /**
  * Diagnostic Console Log entry captured from a live WebView tab.
@@ -129,6 +134,8 @@ class BrowserTabSession(
     var canGoForward by mutableStateOf(false)
     var scrollY by mutableStateOf(0)
     var webView: WebView? = null
+    // Consume only the first top-level redirect after login. Never retain the sign-in code here.
+    internal var afterSignIn: Pair<String, String>? = null
     var isBackgroundActive by mutableStateOf(true)
     var lastError by mutableStateOf<BrowserNetworkError?>(null)
     var isStalled by mutableStateOf(false)
@@ -150,6 +157,13 @@ class BrowserTabSession(
     /** The agent lock pinned the page zoom (only while agent-locked). */
     var agentZoomPinned = false
     var pendingDialog by mutableStateOf<BrowserJsDialog?>(null)
+
+    /** What an agent asked this tab not to load ([ResourceBlocker] flags; 0 = everything loads) and how much it stopped. */
+    @Volatile var blockMask: Int = 0
+    val blockedCount = java.util.concurrent.atomic.AtomicInteger()
+
+    /** The tab whose page opened this one (window.open / target=_blank), for DevTools clients' popup events. */
+    @Volatile var openerTabId: String? = null
 
     /** True while the user must not interact with the page (overlay shown, keyboard kept away). */
     val blocksUserInput: Boolean
@@ -249,6 +263,7 @@ class BrowserTabSession(
         put("consoleErrorCount", consoleLogs.count { it.level == "ERROR" })
         put("networkErrorCount", networkErrors.size)
         if (agentLocked) put("lockedByAgent", true)
+        if (blockMask != 0) put("blocking", ResourceBlocker.describe(blockMask)).put("blockedRequests", blockedCount.get())
         pendingDialog?.let { put("dialog", JSONObject().put("type", it.type).put("message", it.message.take(300))) }
     }
 }
@@ -273,7 +288,7 @@ class BrowserSessionManager private constructor() {
         return listOf(cert.issuedTo?.dName, cert.issuedBy?.dName, cert.validNotBeforeDate?.time, cert.validNotAfterDate?.time).joinToString("|")
     }
 
-    /** Asks before a page opens another app. */
+    /** Asks before a page opens another app (item 36). */
     private val confirmScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
     companion object {
@@ -282,6 +297,584 @@ class BrowserSessionManager private constructor() {
 
         private const val MAX_LOGS_PER_QUERY = 150
         private const val DEFAULT_TIMEOUT_MS = 15000L
+        private const val PREFS_BROWSER = "picodev_browser_prefs"
+        private const val KEY_FILE_UPLOAD_ENABLED = "file_upload_enabled"
+
+        /** Media hosts kept visible in Chromium immediately so buffering/background transitions never pause. */
+        internal fun isMediaKeepAliveUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull() ?: return false
+            return host == "youtube.com" ||
+                host.endsWith(".youtube.com") ||
+                host == "youtu.be" ||
+                host == "soundcloud.com" ||
+                host.endsWith(".soundcloud.com") ||
+                host == "spotify.com" ||
+                host.endsWith(".spotify.com") ||
+                host == "twitch.tv" ||
+                host.endsWith(".twitch.tv") ||
+                host == "vimeo.com" ||
+                host.endsWith(".vimeo.com")
+        }
+
+        /**
+         * Document-start script that prevents sites (YouTube, YouTube Music, etc.) from pausing media
+         * when minimized or screen-off, bridges HTML5 <video>/<audio> & navigator.mediaSession state
+         * to Android's MediaSession/Notification, and implements Play/Pause/Next/Previous/Seek controls.
+         * Exits immediately on Google Sign-In pages and subframes.
+         */
+        private val backgroundMediaScript: String = """
+        (function() {
+          try {
+            var host = (window.location && window.location.hostname || '').toLowerCase();
+            if (host === 'accounts.youtube.com' || host === 'myaccount.google.com' || /^accounts\.google\.[a-z.]+$/.test(host)) {
+              return;
+            }
+            if (window.top !== window) return;
+            if (window.__picoDevMediaInjected) return;
+            window.__picoDevMediaInjected = true;
+
+            // 1. Keep Page Visibility API reporting 'visible' so YouTube does not auto-pause on minimize / screen-off
+            try {
+              var defineVisible = function(target) {
+                if (!target) return;
+                try { Object.defineProperty(target, 'hidden', { get: function() { return false; }, configurable: true }); } catch(e) {}
+                try { Object.defineProperty(target, 'visibilityState', { get: function() { return 'visible'; }, configurable: true }); } catch(e) {}
+                try { Object.defineProperty(target, 'webkitHidden', { get: function() { return false; }, configurable: true }); } catch(e) {}
+                try { Object.defineProperty(target, 'webkitVisibilityState', { get: function() { return 'visible'; }, configurable: true }); } catch(e) {}
+              };
+              defineVisible(Document.prototype);
+              defineVisible(document);
+            } catch(e) {}
+
+            var isYouTubeHost = host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be';
+            var activeEl = null;
+            var autoResumeUntil = 0;
+
+            ['visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'pagehide', 'freeze'].forEach(function(evt) {
+              window.addEventListener(evt, function(e) { e.stopImmediatePropagation(); }, true);
+              document.addEventListener(evt, function(e) { e.stopImmediatePropagation(); }, true);
+            });
+            // Only suppress window-level blur (never form input blur/focusout) when on YouTube or media is active
+            window.addEventListener('blur', function(e) {
+              if (e.target === window && (isYouTubeHost || activeEl)) {
+                e.stopImmediatePropagation();
+              }
+            }, true);
+
+            // 2. Capture native navigator.mediaSession handlers (play/pause/nexttrack/previoustrack/seekto) & metadata
+            var msHandlers = {};
+            var msMeta = { title: '', artist: '', artwork: '' };
+            var lastMetaHash = '';
+
+            function extractArtwork(artwork) {
+              if (!artwork || !artwork.length) return '';
+              var best = '';
+              var bestScore = -1;
+              for (var i = 0; i < artwork.length; i++) {
+                var item = artwork[i];
+                if (!item || !item.src) continue;
+                var score = 0;
+                if (item.sizes) {
+                  var parts = String(item.sizes).split(/[xX]/);
+                  var w = parseInt(parts[0], 10);
+                  if (!isNaN(w)) score = w;
+                }
+                if (score >= bestScore) {
+                  bestScore = score;
+                  best = item.src;
+                }
+              }
+              return best;
+            }
+
+            try {
+              if (typeof MediaSession !== 'undefined' && MediaSession.prototype) {
+                var origSetAction = MediaSession.prototype.setActionHandler;
+                if (typeof origSetAction === 'function') {
+                  MediaSession.prototype.setActionHandler = function(action, handler) {
+                    if (action) msHandlers[action] = handler || null;
+                    return origSetAction.apply(this, arguments);
+                  };
+                }
+                var metaDesc = Object.getOwnPropertyDescriptor(MediaSession.prototype, 'metadata');
+                if (metaDesc && metaDesc.set && metaDesc.configurable !== false) {
+                  Object.defineProperty(MediaSession.prototype, 'metadata', {
+                    get: function() { return metaDesc.get ? metaDesc.get.call(this) : undefined; },
+                    set: function(val) {
+                      try {
+                        if (val) {
+                          msMeta.title = val.title || '';
+                          msMeta.artist = val.artist || '';
+                          msMeta.artwork = extractArtwork(val.artwork);
+                        } else {
+                          msMeta.title = '';
+                          msMeta.artist = '';
+                          msMeta.artwork = '';
+                        }
+                        if (activeEl) {
+                          scheduleMetadataSync(activeEl);
+                        }
+                      } catch(e) {}
+                      return metaDesc.set.call(this, val);
+                    },
+                    configurable: true
+                  });
+                }
+              }
+            } catch(e) {}
+
+            // 3. Track visited YouTube watch/shorts URLs so Previous works even outside playlists
+            var watchHistory = [];
+            var watchIdx = -1;
+
+            function extractVideoId(u) {
+              if (!u) return '';
+              var m = String(u).match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([a-zA-Z0-9_-]{11})/);
+              return m ? m[1] : '';
+            }
+
+            function recordWatchUrl(u) {
+              var id = extractVideoId(u);
+              if (!id) return;
+              if (watchIdx >= 0 && watchHistory[watchIdx] && watchHistory[watchIdx].id === id) {
+                watchHistory[watchIdx].url = u;
+                return;
+              }
+              if (watchIdx >= 0 && watchIdx < watchHistory.length - 1) {
+                if (watchHistory[watchIdx + 1] && watchHistory[watchIdx + 1].id === id) {
+                  watchIdx++;
+                  watchHistory[watchIdx].url = u;
+                  return;
+                }
+                watchHistory = watchHistory.slice(0, watchIdx + 1);
+              }
+              if (watchIdx > 0 && watchHistory[watchIdx - 1] && watchHistory[watchIdx - 1].id === id) {
+                watchIdx--;
+                watchHistory[watchIdx].url = u;
+                return;
+              }
+              watchHistory.push({ id: id, url: u });
+              if (watchHistory.length > 50) watchHistory.shift();
+              watchIdx = watchHistory.length - 1;
+            }
+
+            function getMoviePlayer() {
+              try {
+                var mp = document.getElementById('movie_player');
+                if (mp) return mp;
+              } catch(e) {}
+              return null;
+            }
+
+            function isMediaElement(el) {
+              return el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO');
+            }
+
+            function getActiveMedia() {
+              if (activeEl && activeEl.isConnected && (activeEl.currentSrc || activeEl.src || activeEl.readyState > 0)) {
+                return activeEl;
+              }
+              var ytMain = document.querySelector('#movie_player video.html5-main-video, #movie_player video');
+              if (ytMain && (ytMain.currentSrc || ytMain.src || ytMain.readyState > 0)) return ytMain;
+              var all = document.querySelectorAll('video, audio');
+              var fallback = null;
+              for (var i = 0; i < all.length; i++) {
+                var m = all[i];
+                if (!m.paused && !m.ended && !m.muted && m.volume > 0) return m;
+                if (!fallback && (m.currentSrc || m.src || m.readyState > 0)) fallback = m;
+              }
+              return fallback || activeEl || ytMain || (all.length ? all[0] : null);
+            }
+
+            function readMeta(el) {
+              var title = msMeta.title || '';
+              var artist = msMeta.artist || '';
+              var artwork = msMeta.artwork || '';
+              try {
+                var mp = getMoviePlayer();
+                if (mp && typeof mp.getVideoData === 'function') {
+                  var vd = mp.getVideoData();
+                  if (vd) {
+                    if (!title && vd.title) title = vd.title;
+                    if (!artist && vd.author) artist = vd.author;
+                  }
+                }
+              } catch(e) {}
+              if (!title) title = document.title || '';
+              if (!artwork && el && el.poster) artwork = el.poster;
+              if (!artwork) {
+                var og = document.querySelector('meta[property="og:image"]');
+                if (og && og.content) artwork = og.content;
+              }
+              return { title: title, artist: artist, artwork: artwork };
+            }
+
+            function getTimes(el) {
+              var dur = (el && el.duration && isFinite(el.duration) && el.duration > 0) ? Math.round(el.duration * 1000) : 0;
+              var cur = (el && el.currentTime && isFinite(el.currentTime) && el.currentTime >= 0) ? Math.round(el.currentTime * 1000) : 0;
+              return { cur: cur, dur: dur };
+            }
+
+            function reportState(el, state) {
+              if (!window.AndroidBrowserMedia) return;
+              var url = window.location.href || '';
+              recordWatchUrl(url);
+              var meta = readMeta(el);
+              var t = getTimes(el);
+              lastMetaHash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
+              try {
+                window.AndroidBrowserMedia.onMediaState(state, meta.title, meta.artist, meta.artwork, url, t.cur, t.dur);
+              } catch(e) {}
+            }
+
+            var metaSyncTimer = null;
+            function scheduleMetadataSync(el) {
+              if (metaSyncTimer) clearTimeout(metaSyncTimer);
+              metaSyncTimer = setTimeout(function() {
+                metaSyncTimer = null;
+                if (!window.AndroidBrowserMedia) return;
+                var m = el || getActiveMedia();
+                if (!m) return;
+                var url = window.location.href || '';
+                recordWatchUrl(url);
+                var meta = readMeta(m);
+                var t = getTimes(m);
+                lastMetaHash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
+                try {
+                  window.AndroidBrowserMedia.onTimeUpdate(t.cur, t.dur, meta.title, meta.artist, meta.artwork, url);
+                } catch(e) {}
+              }, 250);
+            }
+
+            function isIgnoredClip(el) {
+              if (!el) return true;
+              if (el === activeEl) return false;
+              if (el.muted || el.volume === 0) return true;
+              if (el.tagName === 'AUDIO' && isFinite(el.duration) && el.duration > 0 && el.duration < 1.5) return true;
+              return false;
+            }
+
+            function hasOtherPlaying(exceptEl) {
+              var all = document.querySelectorAll('video, audio');
+              for (var i = 0; i < all.length; i++) {
+                var m = all[i];
+                if (m !== exceptEl && !m.paused && !m.ended && !m.muted && m.volume > 0 && m.currentTime > 0) {
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            document.addEventListener('play', function(e) {
+              if (!isMediaElement(e.target) || isIgnoredClip(e.target)) return;
+              activeEl = e.target;
+              reportState(e.target, 1);
+            }, true);
+
+            document.addEventListener('playing', function(e) {
+              if (!isMediaElement(e.target) || isIgnoredClip(e.target)) return;
+              activeEl = e.target;
+              reportState(e.target, 1);
+            }, true);
+
+            document.addEventListener('volumechange', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (!el.paused && !el.ended && !el.muted && el.volume > 0 && el !== activeEl) {
+                if (el.tagName === 'AUDIO' && isFinite(el.duration) && el.duration > 0 && el.duration < 1.5) return;
+                activeEl = el;
+                reportState(el, 1);
+              }
+            }, true);
+
+            document.addEventListener('pause', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (activeEl && el !== activeEl && hasOtherPlaying(el)) return;
+              if (el !== activeEl && isIgnoredClip(el)) return;
+              if (Date.now() < autoResumeUntil && !el.ended) {
+                try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(err) {}
+                return;
+              }
+              if (!hasOtherPlaying(el)) {
+                activeEl = el;
+                reportState(el, 2);
+              }
+            }, true);
+
+            document.addEventListener('ended', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el) || (activeEl && el !== activeEl)) return;
+              reportState(el, 0);
+            }, true);
+
+            document.addEventListener('loadedmetadata', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (Date.now() < autoResumeUntil && el.paused && !el.ended) {
+                try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(err) {}
+              }
+              if (el === activeEl) scheduleMetadataSync(el);
+            }, true);
+
+            document.addEventListener('canplay', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el)) return;
+              if (Date.now() < autoResumeUntil && el.paused && !el.ended) {
+                try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(err) {}
+              }
+            }, true);
+
+            document.addEventListener('durationchange', function(e) {
+              if (e.target === activeEl) scheduleMetadataSync(e.target);
+            }, true);
+
+            document.addEventListener('seeked', function(e) {
+              if (e.target === activeEl) {
+                reportState(e.target, e.target.paused ? 2 : 1);
+              }
+            }, true);
+
+            var lastTimeReportAt = 0;
+            document.addEventListener('timeupdate', function(e) {
+              var el = e.target;
+              if (!isMediaElement(el) || el.paused) return;
+              if (el !== activeEl) {
+                if (isIgnoredClip(el)) return;
+                activeEl = el;
+                reportState(el, 1);
+                return;
+              }
+              // Keep YouTube's idle timer ("Continue watching?") fresh during long background music sessions
+              try { if (typeof window._lact === 'number') window._lact = Date.now(); } catch(err) {}
+              var now = Date.now();
+              var url = window.location.href || '';
+              var meta = readMeta(el);
+              var hash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
+              if (hash !== lastMetaHash || now - lastTimeReportAt >= 1200) {
+                lastTimeReportAt = now;
+                lastMetaHash = hash;
+                recordWatchUrl(url);
+                var t = getTimes(el);
+                if (window.AndroidBrowserMedia) {
+                  try {
+                    window.AndroidBrowserMedia.onTimeUpdate(t.cur, t.dur, meta.title, meta.artist, meta.artwork, url);
+                  } catch(err) {}
+                }
+              }
+            }, true);
+
+            // 4. Unified Media Control API invoked from Android Notification & Lock Screen (Play, Pause, Next, Previous, Seek)
+            function clickIfEnabled(selectors) {
+              for (var i = 0; i < selectors.length; i++) {
+                var nodes = document.querySelectorAll(selectors[i]);
+                for (var j = 0; j < nodes.length; j++) {
+                  var btn = nodes[j];
+                  if (!btn || btn.disabled) continue;
+                  if (btn.getAttribute('aria-disabled') === 'true') continue;
+                  var style = window.getComputedStyle ? window.getComputedStyle(btn) : null;
+                  if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+                  if (btn.tagName === 'A' && !btn.getAttribute('href')) continue;
+                  btn.click();
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            function clickUpNextVideo() {
+              var currentId = extractVideoId(window.location.href);
+              var selectors = [
+                'ytm-compact-autoplay-renderer a[href*="/watch?v="]',
+                'ytm-video-with-context-renderer a[href*="/watch?v="]',
+                'a.compact-media-item-image[href*="/watch?v="]',
+                'ytd-compact-video-renderer a#thumbnail[href*="/watch?v="]',
+                'ytd-playlist-panel-video-renderer[selected] + ytd-playlist-panel-video-renderer a[href*="/watch?v="]',
+                'a[href*="/watch?v="]'
+              ];
+              for (var i = 0; i < selectors.length; i++) {
+                var links = document.querySelectorAll(selectors[i]);
+                for (var j = 0; j < links.length; j++) {
+                  var a = links[j];
+                  var href = a.getAttribute('href') || '';
+                  var id = extractVideoId(href);
+                  if (id && id !== currentId) {
+                    a.click();
+                    return true;
+                  }
+                }
+              }
+              return false;
+            }
+
+            function fallbackNext() {
+              var path = window.location.pathname || '';
+              if (path.indexOf('/shorts/') === 0) {
+                if (clickIfEnabled(['#navigation-button-down button', 'button[aria-label*="Next" i]'])) return true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+                return true;
+              }
+              if (clickIfEnabled([
+                'tp-yt-paper-icon-button.next-button',
+                '.ytmusic-player-bar .next-button',
+                'a.ytp-next-button',
+                '.ytp-next-button',
+                '#player-control-overlay button[aria-label*="Next" i]',
+                '#movie_player button[aria-label*="Next" i]',
+                'button[aria-label*="Next video" i]',
+                'button[aria-label*="Next song" i]',
+                'button[aria-label*="Next track" i]'
+              ])) return true;
+              try {
+                var mp = getMoviePlayer();
+                if (mp && typeof mp.nextVideo === 'function') {
+                  var pl = typeof mp.getPlaylist === 'function' ? mp.getPlaylist() : null;
+                  if (pl && pl.length > 1) {
+                    mp.nextVideo();
+                    return true;
+                  }
+                }
+              } catch(e) {}
+              if (isYouTubeHost && clickUpNextVideo()) return true;
+              if (watchIdx >= 0 && watchIdx < watchHistory.length - 1) {
+                watchIdx++;
+                window.location.href = watchHistory[watchIdx].url;
+                return true;
+              }
+              return false;
+            }
+
+            function fallbackPrevious() {
+              var path = window.location.pathname || '';
+              if (path.indexOf('/shorts/') === 0) {
+                if (clickIfEnabled(['#navigation-button-up button', 'button[aria-label*="Previous" i]'])) return true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, bubbles: true }));
+                return true;
+              }
+              if (clickIfEnabled([
+                'tp-yt-paper-icon-button.previous-button',
+                '.ytmusic-player-bar .previous-button',
+                'a.ytp-prev-button',
+                '.ytp-prev-button',
+                '#player-control-overlay button[aria-label*="Previous" i]',
+                '#movie_player button[aria-label*="Previous" i]',
+                'button[aria-label*="Previous video" i]',
+                'button[aria-label*="Previous song" i]',
+                'button[aria-label*="Previous track" i]'
+              ])) return true;
+              try {
+                var mp = getMoviePlayer();
+                if (mp && typeof mp.previousVideo === 'function') {
+                  var idx = typeof mp.getPlaylistIndex === 'function' ? mp.getPlaylistIndex() : -1;
+                  if (idx > 0) {
+                    mp.previousVideo();
+                    return true;
+                  }
+                }
+              } catch(e) {}
+              if (watchIdx > 0 && watchHistory[watchIdx - 1]) {
+                watchIdx--;
+                window.location.href = watchHistory[watchIdx].url;
+                return true;
+              }
+              var el = getActiveMedia();
+              if (el) {
+                try {
+                  el.currentTime = 0;
+                  var p = el.play();
+                  if (p && p.catch) p.catch(function(){});
+                  return true;
+                } catch(e) {}
+              }
+              return false;
+            }
+
+            window.__picoDevMediaControl = function(action, arg) {
+              try {
+                var el = getActiveMedia();
+                var mp = getMoviePlayer();
+                if (action === 'play') {
+                  autoResumeUntil = Date.now() + 5000;
+                  if (el && el.ended) el.currentTime = 0;
+                  if (mp && typeof mp.playVideo === 'function') {
+                    try { mp.playVideo(); } catch(e) {}
+                  } else if (typeof msHandlers.play === 'function') {
+                    try { msHandlers.play({ action: 'play' }); } catch(e) {}
+                  }
+                  if (el && el.paused) {
+                    try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch(e) {}
+                  }
+                } else if (action === 'pause') {
+                  autoResumeUntil = 0;
+                  if (mp && typeof mp.pauseVideo === 'function') {
+                    try { mp.pauseVideo(); } catch(e) {}
+                  } else if (typeof msHandlers.pause === 'function') {
+                    try { msHandlers.pause({ action: 'pause' }); } catch(e) {}
+                  }
+                  var all = document.querySelectorAll('video, audio');
+                  for (var i = 0; i < all.length; i++) {
+                    if (!all[i].paused) {
+                      try { all[i].pause(); } catch(e) {}
+                    }
+                  }
+                } else if (action === 'next') {
+                  autoResumeUntil = Date.now() + 8000;
+                  var beforeUrl = window.location.href;
+                  var beforeSrc = el ? (el.currentSrc || el.src || '') : '';
+                  if (typeof msHandlers.nexttrack === 'function') {
+                    try { msHandlers.nexttrack({ action: 'nexttrack' }); } catch(e) {}
+                    setTimeout(function() {
+                      var curEl = getActiveMedia();
+                      var afterSrc = curEl ? (curEl.currentSrc || curEl.src || '') : '';
+                      if (window.location.href === beforeUrl && afterSrc === beforeSrc) {
+                        fallbackNext();
+                      }
+                    }, 350);
+                  } else {
+                    fallbackNext();
+                  }
+                } else if (action === 'previous') {
+                  autoResumeUntil = Date.now() + 8000;
+                  var beforeUrlP = window.location.href;
+                  var beforeSrcP = el ? (el.currentSrc || el.src || '') : '';
+                  var beforeTimeP = el ? el.currentTime : 0;
+                  if (typeof msHandlers.previoustrack === 'function') {
+                    try { msHandlers.previoustrack({ action: 'previoustrack' }); } catch(e) {}
+                    setTimeout(function() {
+                      var curEl = getActiveMedia();
+                      var afterSrc = curEl ? (curEl.currentSrc || curEl.src || '') : '';
+                      var afterTime = curEl ? curEl.currentTime : 0;
+                      if (window.location.href === beforeUrlP && afterSrc === beforeSrcP && Math.abs(afterTime - beforeTimeP) < 1.5) {
+                        fallbackPrevious();
+                      }
+                    }, 350);
+                  } else {
+                    fallbackPrevious();
+                  }
+                } else if (action === 'seek') {
+                  var sec = Number(arg);
+                  if (!isFinite(sec) || sec < 0) return;
+                  if (mp && typeof mp.seekTo === 'function') {
+                    try { mp.seekTo(sec, true); } catch(e) {}
+                  } else if (typeof msHandlers.seekto === 'function') {
+                    try { msHandlers.seekto({ action: 'seekto', seekTime: sec }); } catch(e) {}
+                  } else if (el) {
+                    el.currentTime = sec;
+                  }
+                }
+              } catch(e) {}
+            };
+          } catch(e) {}
+        })();
+        """.trimIndent()
+
+        private fun injectBackgroundMediaScript(view: WebView?, url: String? = view?.url) {
+            if (view == null || BrowserIdentity.isGoogleSignInUrl(url)) return
+            try {
+                view.evaluateJavascript(backgroundMediaScript, null)
+            } catch (_: Exception) {}
+        }
 
         /**
          * Injects script to spoof Desktop screen width/height, platform, client hints, and desktop viewport meta tag.
@@ -571,9 +1164,7 @@ class BrowserSessionManager private constructor() {
         val focusable: Boolean,
         val focusableInTouchMode: Boolean,
         val supportZoom: Boolean,
-        val builtInZoomControls: Boolean,
-        val softInputMode: Int?,
-        val altFocusableIm: Boolean?
+        val builtInZoomControls: Boolean
     )
 
     private val automationInputStates = mutableMapOf<String, AutomationInputState>()
@@ -594,13 +1185,105 @@ class BrowserSessionManager private constructor() {
     /** An automated file pick: the next file chooser [webView] opens receives [files] instead of showing a picker. */
     private class PendingChooser(val webView: WebView, val files: List<Uri>, val result: CompletableDeferred<JSONObject>)
 
+    /**
+     * One-shot wrapper around a WebView file chooser [ValueCallback]. Guarantees the callback is invoked at most once
+     * on the main thread so WebView never throws "Duplicate showFileChooser result" or stays stuck waiting.
+     */
+    class ActiveFileChooser internal constructor(
+        val webView: WebView,
+        internal val hostActivity: Activity,
+        private val callback: ValueCallback<Array<Uri>>,
+        val params: WebChromeClient.FileChooserParams?,
+        private val onFinished: (ActiveFileChooser) -> Unit
+    ) {
+        private val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val isFinished: Boolean get() = delivered.get()
+
+        fun finish(uris: Array<Uri>?) {
+            if (!delivered.compareAndSet(false, true)) return
+            onFinished(this)
+            val deliver = Runnable {
+                runCatching { callback.onReceiveValue(uris) }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) deliver.run()
+            else Handler(Looper.getMainLooper()).post(deliver)
+        }
+    }
+
     @Volatile
     private var pendingChooser: PendingChooser? = null
 
+    var fileUploadEnabled by mutableStateOf(true)
+        private set
+    private var settingsLoaded = false
+
+    private val userChooserLock = Any()
+    private val userFileChooserHandlers = java.util.IdentityHashMap<Activity, (ActiveFileChooser) -> Boolean>()
+    @Volatile
+    private var activeUserChooser: ActiveFileChooser? = null
+
+    fun loadSettingsIfNeeded(context: Context) {
+        if (settingsLoaded) return
+        settingsLoaded = true
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_BROWSER, Context.MODE_PRIVATE)
+        fileUploadEnabled = prefs.getBoolean(KEY_FILE_UPLOAD_ENABLED, true)
+    }
+
+    fun setFileUploadEnabled(context: Context, enabled: Boolean) {
+        settingsLoaded = true
+        fileUploadEnabled = enabled
+        context.applicationContext
+            .getSharedPreferences(PREFS_BROWSER, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_FILE_UPLOAD_ENABLED, enabled)
+            .apply()
+        if (!enabled) cancelAllUserFileChoosers()
+    }
+
+    fun registerFileChooserHandler(activity: Activity, handler: (ActiveFileChooser) -> Boolean) {
+        synchronized(userChooserLock) {
+            userFileChooserHandlers[activity] = handler
+        }
+    }
+
+    fun unregisterFileChooserHandler(activity: Activity, handler: (ActiveFileChooser) -> Boolean) {
+        val toCancel: ActiveFileChooser?
+        synchronized(userChooserLock) {
+            if (userFileChooserHandlers[activity] === handler) {
+                userFileChooserHandlers.remove(activity)
+            }
+            toCancel = activeUserChooser?.takeIf { it.hostActivity === activity }
+        }
+        toCancel?.finish(null)
+    }
+
+    private fun cancelUserFileChooserFor(webView: WebView?) {
+        if (webView == null) return
+        val toCancel = synchronized(userChooserLock) {
+            activeUserChooser?.takeIf { it.webView === webView }
+        }
+        toCancel?.finish(null)
+    }
+
+    private fun cancelAllUserFileChoosers() {
+        val toCancel = synchronized(userChooserLock) { activeUserChooser }
+        toCancel?.finish(null)
+    }
+
     fun init(context: Context) {
         appContext = context.applicationContext
-        WebView.setWebContentsDebuggingEnabled(true)
+        // no longer on for good: only while plugins, browser_mcp or REA use DevTools (WebDebug); debug builds keep it on
+        if (ai.picodev.BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
+        loadSettingsIfNeeded(context)
         loadShortcutsIfNeeded(context)
+        // the Automation endpoint listens again if the user left it on (off the main thread; once)
+        ai.picodev.ui.browser.mcp.CdpEndpoint.restore(context)
+    }
+
+    /** Safe one-time init for entry points (like floating chat) that may open a browser tab before MainActivity ran. */
+    fun ensureInitialized(context: Context) {
+        if (appContext == null) init(context)
     }
 
     fun getActiveTab(): BrowserTabSession? {
@@ -650,12 +1333,17 @@ class BrowserSessionManager private constructor() {
     }
 
     fun closeAllTabs() {
+        cancelAllUserFileChoosers()
+        // tabs is cleared below, before this post runs: work on a copy
+        val closing = tabs.toList()
         mainHandler.post {
-            tabs.forEach { tabToRemove ->
+            closing.forEach { tabToRemove ->
                 try {
-                    setAutomationInput(tabToRemove, false)
-                    tabToRemove.webView?.onPause()
+                    // now, not posted again: the WebView is destroyed just below
+                    restoreAutomationInput(tabToRemove.id)
                     tabToRemove.webView?.let { wv ->
+                        YouTubeMediaSessionManager.onBrowserWebViewClosed(wv)
+                        wv.onPause()
                         (wv.parent as? ViewGroup)?.removeView(wv)
                         wv.destroy()
                     }
@@ -673,6 +1361,7 @@ class BrowserSessionManager private constructor() {
         val index = tabs.indexOfFirst { it.id == tabId }
         if (index == -1) return false
         val tabToRemove = tabs[index]
+        cancelUserFileChooserFor(tabToRemove.webView)
         setAutomationInput(tabToRemove, false)
         tabToRemove.pendingDialog?.answer(false)
         tabToRemove.pendingDialog = null
@@ -681,8 +1370,9 @@ class BrowserSessionManager private constructor() {
         BrowserAgentLock.forget(tabId)
         mainHandler.post {
             try {
-                tabToRemove.webView?.onPause()
                 tabToRemove.webView?.let { wv ->
+                    YouTubeMediaSessionManager.onBrowserWebViewClosed(wv)
+                    wv.onPause()
                     (wv.parent as? ViewGroup)?.removeView(wv)
                     wv.destroy()
                 }
@@ -708,9 +1398,10 @@ class BrowserSessionManager private constructor() {
      * typed history. Speed-dial shortcuts are kept. Ends with one fresh, empty tab.
      */
     fun clearAllBrowsingData(context: Context, onDone: () -> Unit = {}) {
+        cancelAllUserFileChoosers()
         mainHandler.post {
             val ctx = context.applicationContext
-            tabs.forEach { setAutomationInput(it, false) }
+            tabs.forEach { restoreAutomationInput(it.id) }
             // HTTP cache is shared by all WebViews, but clearing it needs an instance
             val tabView = tabs.firstNotNullOfOrNull { it.webView }
             val cacheView = tabView ?: WebView(ctx)
@@ -718,6 +1409,7 @@ class BrowserSessionManager private constructor() {
             if (tabView == null) runCatching { cacheView.destroy() }
             tabs.forEach { tab ->
                 tab.webView?.let { wv ->
+                    YouTubeMediaSessionManager.onBrowserWebViewClosed(wv)
                     runCatching {
                         wv.stopLoading()
                         wv.clearHistory()
@@ -839,7 +1531,7 @@ class BrowserSessionManager private constructor() {
                     wv.loadUrl(effectiveUrl)
                 }
             } catch (e: Throwable) {
-                Log.e(TAG, "Fatal error loading URL: $effectiveUrl", e)
+                Log.e(TAG, "Fatal error loading page", e)
                 tab.cancelLoadingWatchdog(mainHandler)
                 tab.isLoading = false
                 tab.lastError = BrowserNetworkError(
@@ -858,13 +1550,23 @@ class BrowserSessionManager private constructor() {
 
     /** Whether a DevTools session (the extension host's or the browser MCP's) may be attached to [tab]. */
     private fun hasDevTools(tab: BrowserTabSession) =
-        BrowserExtensionManager.instance.isHostRunning() || BrowserCdp.isAttached(tab.id)
+        BrowserExtensionManager.instance.isHostRunning() || BrowserCdp.isAttached(tab.id) ||
+            ai.picodev.data.rea.ReaWebBridge.hasDevTools(tab.id)
 
     /** Detaches every DevTools session from [tab] (Google sign-in must load without one), then runs [then] on the main thread. */
     private fun releaseDevTools(tab: BrowserTabSession, then: () -> Unit) {
+        // REA's and the Automation endpoint's connections to this tab (closing a socket does not block)
+        ai.picodev.data.rea.ReaWebBridge.releaseTab(tab.id)
         BrowserCdp.releaseThen(tab.id) {
             if (BrowserExtensionManager.instance.isHostRunning()) BrowserExtensionManager.instance.releaseTab(tab, then) else then()
         }
+    }
+
+    /** Sets what [tab] does not load ([ResourceBlocker] flags). Main thread; images switch at once, the rest from the next request. */
+    fun setResourceBlocking(tab: BrowserTabSession, mask: Int) {
+        if (tab.blockMask != mask) tab.blockedCount.set(0)
+        tab.blockMask = mask
+        tab.webView?.settings?.blockNetworkImage = mask and ResourceBlocker.IMAGES != 0
     }
 
     fun toggleDesktopMode(tab: BrowserTabSession?, context: Context? = null) {
@@ -942,18 +1644,127 @@ class BrowserSessionManager private constructor() {
         return createWebView(context, tab, isDark)
     }
 
+    class BrowserMediaJsInterface(
+        private val tab: BrowserTabSession,
+        private val getWebView: () -> WebView?
+    ) {
+        @JavascriptInterface
+        fun onMediaState(
+            state: Int,
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+            url: String?,
+            currentTimeMs: Long,
+            durationMs: Long
+        ) {
+            val wv = getWebView() ?: return
+            val context = wv.context ?: return
+            YouTubeMediaSessionManager.onBrowserMediaState(
+                context = context,
+                webView = wv,
+                tabId = tab.id,
+                state = state,
+                title = title.orEmpty(),
+                artist = artist.orEmpty(),
+                artworkUrl = artworkUrl.orEmpty(),
+                url = url.orEmpty(),
+                currentTimeMs = currentTimeMs,
+                durationMs = durationMs
+            )
+        }
+
+        @JavascriptInterface
+        fun onTimeUpdate(
+            currentTimeMs: Long,
+            durationMs: Long,
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+            url: String?
+        ) {
+            val wv = getWebView() ?: return
+            YouTubeMediaSessionManager.onBrowserTimeUpdate(
+                webView = wv,
+                currentTimeMs = currentTimeMs,
+                durationMs = durationMs,
+                title = title.orEmpty(),
+                artist = artist.orEmpty(),
+                artworkUrl = artworkUrl.orEmpty(),
+                url = url.orEmpty()
+            )
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun createWebView(context: Context, tab: BrowserTabSession, isDark: Boolean, loadInitialUrl: Boolean = true): WebView {
+        cancelUserFileChooserFor(tab.webView)
         try {
             tab.webView?.let { old ->
+                YouTubeMediaSessionManager.onBrowserWebViewClosed(old)
                 (old.parent as? ViewGroup)?.removeView(old)
                 old.destroy()
             }
         } catch (_: Exception) {}
         tab.webView = null
 
-        val wv = object : WebView(context) {
+        // A tab outlives the screen it was made on (this manager is app-wide), so the WebView's context is pointed
+        // at the Activity it is shown in each time it is put on a screen: Chromium then never asks a closed Activity
+        // for anything (a drop onto the page asked a closed one for drag permissions and crashed the app).
+        val screenContext = MutableContextWrapper(activityOrNull(context) ?: context)
+        val wv = object : WebView(screenContext) {
             private fun blocksFlowInput() = tab.blocksUserInput || tab.agentInputLock
+
+            private fun shouldKeepMediaAlive(): Boolean {
+                // Guard against View.<init>() invoking onVisibilityChanged before captured fields are initialized
+                if (!isAttachedToWindow) return false
+                return runCatching {
+                    YouTubeMediaSessionManager.isTrackedBrowserWebView(this) || isMediaKeepAliveUrl(tab.url)
+                }.getOrDefault(false)
+            }
+
+            override fun onWindowVisibilityChanged(visibility: Int) {
+                super.onWindowVisibilityChanged(
+                    if (visibility != View.VISIBLE && shouldKeepMediaAlive()) View.VISIBLE else visibility
+                )
+            }
+
+            override fun dispatchWindowVisibilityChanged(visibility: Int) {
+                super.dispatchWindowVisibilityChanged(
+                    if (visibility != View.VISIBLE && shouldKeepMediaAlive()) View.VISIBLE else visibility
+                )
+            }
+
+            override fun onVisibilityChanged(changedView: View, visibility: Int) {
+                super.onVisibilityChanged(
+                    changedView,
+                    if (visibility != View.VISIBLE && shouldKeepMediaAlive()) View.VISIBLE else visibility
+                )
+            }
+
+            override fun onAttachedToWindow() {
+                var p = parent
+                while (p is View) {
+                    val activity = activityOrNull(p.context)
+                    if (activity != null) {
+                        if (screenContext.baseContext !== activity) screenContext.baseContext = activity
+                        break
+                    }
+                    p = p.parent
+                }
+                super.onAttachedToWindow()
+            }
+
+            // Safety net: a drop the system refuses (e.g. its Activity closed mid-drag) is ignored instead of crashing
+            override fun onDragEvent(event: DragEvent): Boolean = try {
+                super.onDragEvent(event)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Drop on tab ${tab.id} refused", e)
+                false
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Drop on tab ${tab.id} refused", e)
+                false
+            }
 
             // While AI automation drives this tab, page input focus must never bring up the soft keyboard
             override fun onCheckIsTextEditor(): Boolean = if (blocksFlowInput()) false else super.onCheckIsTextEditor()
@@ -993,6 +1804,8 @@ class BrowserSessionManager private constructor() {
                 javaScriptCanOpenWindowsAutomatically = true
 
                 BrowserIdentity.applyTo(this, context, tab.isDesktopMode)
+                // an agent's browser_open_url block=["images"] (popups inherit it from their opener)
+                blockNetworkImage = tab.blockMask and ResourceBlocker.IMAGES != 0
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     isAlgorithmicDarkeningAllowed = false
@@ -1007,8 +1820,21 @@ class BrowserSessionManager private constructor() {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             }
 
+            addJavascriptInterface(
+                BrowserMediaJsInterface(tab) { tab.webView },
+                "AndroidBrowserMedia"
+            )
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(this, backgroundMediaScript, setOf("*"))
+                }
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    if (view != null) {
+                        YouTubeMediaSessionManager.onBrowserPageNavigatedAway(view, url)
+                    }
                     tab.clearError()
                     tab.isLoading = true
                     tab.startLoadingWatchdog(mainHandler)
@@ -1023,6 +1849,7 @@ class BrowserSessionManager private constructor() {
                     if (tab.isDesktopMode) {
                         injectDesktopSpoofing(view, url)
                     }
+                    injectBackgroundMediaScript(view, url)
                     setAutomationInput(tab, tab.aiBusy)
                 }
 
@@ -1045,6 +1872,7 @@ class BrowserSessionManager private constructor() {
                     if (tab.isDesktopMode) {
                         injectDesktopSpoofing(view, url)
                     }
+                    injectBackgroundMediaScript(view, url)
                     if (tab.isDevToolsEnabled && view != null && !BrowserIdentity.isGoogleSignInUrl(url)) {
                         ErudaHelper.inject(view, showImmediately = false)
                     }
@@ -1063,6 +1891,7 @@ class BrowserSessionManager private constructor() {
                     if (tab.isDesktopMode) {
                         injectDesktopSpoofing(view, url)
                     }
+                    injectBackgroundMediaScript(view, url)
                     setAutomationInput(tab, tab.aiBusy)
                     if (tab.agentInputLock) view?.evaluateJavascript(BrowserAutomationScripts.agentInputLock(true, tab.agentZoomPinned), null)
                 }
@@ -1186,12 +2015,37 @@ class BrowserSessionManager private constructor() {
                     tab.cancelLoadingWatchdog(mainHandler)
                     tab.lastError = err
                     tab.isLoading = false
-                    return super.onRenderProcessGone(view, detail)
+                    // every WebView of the app shares one renderer: one that leaves its death unhandled (returns false)
+                    // makes Chromium kill the whole app, also when another view's page (a chat block) was what died.
+                    // This view can't be used again: it leaves its tab, which builds a new one when it is shown again
+                    // (ensureWebViewAttached)
+                    if (view != null) {
+                        YouTubeMediaSessionManager.onBrowserWebViewClosed(view)
+                        cancelUserFileChooserFor(view)
+                        if (tab.webView === view) tab.webView = null
+                        ai.picodev.ui.components.ChatWebViewCache.destroyView(view, rendererAlive = false)
+                    }
+                    return true
+                }
+
+                // Resources an agent asked this tab not to load (browser_open_url block=…): one field read while it blocks nothing
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val mask = tab.blockMask
+                    if (mask == 0 || request == null) return null
+                    return ResourceBlocker.check(mask, request)?.also { tab.blockedCount.incrementAndGet() }
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase() ?: return false
+                    if (request.isForMainFrame && tab.afterSignIn != null) {
+                        val (home, destination) = tab.afterSignIn ?: return false
+                        tab.afterSignIn = null
+                        if (request.isRedirect && uri.toString() == home && destination.startsWith(home) && view != null) {
+                            view.loadUrl(destination)
+                            return true
+                        }
+                    }
                     if (scheme == "http" || scheme == "https" || scheme == "file" || scheme == "about" || scheme == "data") {
                         // Detach DevTools sessions (extension host, browser MCP) before Google sign-in loads,
                         // so its bot checks never see an attached debugger. GET only: a POST cannot be replayed.
@@ -1237,8 +2091,8 @@ class BrowserSessionManager private constructor() {
                         }
                         return false
                     }
-                    // another app (tel:, market:, picodev-miniapp:, …) only from the page itself, on the user's tap
-                    // (or a redirect right after one), and after the user agrees: a page or an iframe can't launch apps alone
+                    // another app (tel:, market:, picodev-miniapp:, …) only from the page itself, on the user's tap (or a
+                    // redirect right after one), and after the user agrees: a page or an iframe can't launch apps alone
                     if (!request.isForMainFrame || !(request.hasGesture() || request.isRedirect)) return true
                     confirmScope.launch {
                         val ok = ai.picodev.data.security.UserConfirm.ask(
@@ -1272,8 +2126,11 @@ class BrowserSessionManager private constructor() {
                     if (!isUserGesture) return false
                     val popupTab = BrowserTabSession(initialUrl = "", initialTitle = "New Tab").also {
                         it.isDesktopMode = tab.isDesktopMode
+                        it.blockMask = tab.blockMask
+                        it.openerTabId = tab.id
                     }
-                    transport.webView = createWebView(context, popupTab, isDark, loadInitialUrl = false)
+                    // the opener's context: the Activity it is shown in now, not the one it was made on
+                    transport.webView = createWebView(view?.context ?: context, popupTab, isDark, loadInitialUrl = false)
                     // A tab the browser MCP opens from a locked tab is locked too
                     BrowserAgentLock.inherit(popupTab, tab)
                     tabs.add(popupTab)
@@ -1336,15 +2193,50 @@ class BrowserSessionManager private constructor() {
                     filePathCallback: ValueCallback<Array<Uri>>?,
                     fileChooserParams: FileChooserParams?
                 ): Boolean {
-                    // Answer an automated upload for this tab without a picker; otherwise the normal picker
+                    // Answer an automated upload for this tab without a picker
                     val pending = pendingChooser?.takeIf { it.webView === webView }
-                        ?: return super.onShowFileChooser(webView, filePathCallback, fileChooserParams)
-                    pendingChooser = null
-                    val multiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                    val given = if (multiple) pending.files else pending.files.take(1)
-                    filePathCallback?.onReceiveValue(given.toTypedArray())
-                    pending.result.complete(JSONObject().put("multiple", multiple).put("given", given.size)
-                        .put("accept", JSONArray(fileChooserParams?.acceptTypes.orEmpty().filter { it.isNotBlank() })))
+                    if (pending != null) {
+                        pendingChooser = null
+                        val multiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                        val given = if (multiple) pending.files else pending.files.take(1)
+                        filePathCallback?.onReceiveValue(given.toTypedArray())
+                        pending.result.complete(JSONObject().put("multiple", multiple).put("given", given.size)
+                            .put("accept", JSONArray(fileChooserParams?.acceptTypes.orEmpty().filter { it.isNotBlank() })))
+                        return true
+                    }
+
+                    if (!fileUploadEnabled || !tab.isOnScreen || webView == null || filePathCallback == null) {
+                        return false
+                    }
+                    val hostActivity = activityOf(webView) ?: return false
+                    val handler = synchronized(userChooserLock) { userFileChooserHandlers[hostActivity] }
+                        ?: return false
+
+                    // Cancel any stale prior chooser before opening a new one so WebView never hangs
+                    val previous = synchronized(userChooserLock) { activeUserChooser }
+                    previous?.finish(null)
+
+                    val request = ActiveFileChooser(
+                        webView = webView,
+                        hostActivity = hostActivity,
+                        callback = filePathCallback,
+                        params = fileChooserParams,
+                        onFinished = { finished ->
+                            synchronized(userChooserLock) {
+                                if (activeUserChooser === finished) activeUserChooser = null
+                            }
+                        }
+                    )
+                    synchronized(userChooserLock) { activeUserChooser = request }
+
+                    val launched = runCatching { handler(request) }.getOrDefault(false)
+                    if (!launched) {
+                        synchronized(userChooserLock) {
+                            if (activeUserChooser === request) activeUserChooser = null
+                        }
+                        // Return false only if the handler didn't already complete the callback
+                        return request.isFinished
+                    }
                     return true
                 }
             }
@@ -1808,6 +2700,13 @@ class BrowserSessionManager private constructor() {
         }
     }
 
+    /** The Activity [context] belongs to (looking through wrappers), or null. */
+    private fun activityOrNull(context: Context?): Activity? {
+        var c = context
+        while (c is ContextWrapper && c !is Activity) c = c.baseContext
+        return c as? Activity
+    }
+
     private fun activityOf(view: WebView): Activity? {
         var context = view.context
         while (context is ContextWrapper && context !is Activity) context = context.baseContext
@@ -1817,7 +2716,12 @@ class BrowserSessionManager private constructor() {
         return context as? Activity
     }
 
-    /** Native input/gesture lock for Flow automation; JavaScript focus and trusted touch still work. */
+    /**
+     * Native input/gesture lock for Flow automation; JavaScript focus and trusted touch still work. Like the agent lock
+     * ([ai.picodev.ui.browser.mcp.BrowserAgentLock]) only this tab's page is cut off from the keyboard (no focus, no
+     * input connection, inputmode=none): the app window is left alone so chat and Jarvis keep their keyboard while a
+     * plugin drives the browser.
+     */
     fun setAutomationInput(tab: BrowserTabSession, enabled: Boolean) {
         mainHandler.post {
             if (!enabled || !tab.aiBusy) {
@@ -1826,17 +2730,14 @@ class BrowserSessionManager private constructor() {
             }
             val view = tab.webView ?: return@post
             val previous = automationInputStates[tab.id]
-            val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             if (previous?.view !== view) {
                 automationInputStates[tab.id] = AutomationInputState(
                     view, view.isFocusable, view.isFocusableInTouchMode,
-                    view.settings.supportZoom(), view.settings.builtInZoomControls,
-                    previous?.softInputMode ?: activityOf(view)?.window?.attributes?.softInputMode,
-                    previous?.altFocusableIm ?: activityOf(view)?.window?.attributes?.flags?.let {
-                        it and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM != 0
-                    }
+                    view.settings.supportZoom(), view.settings.builtInZoomControls
                 )
-                imm?.hideSoftInputFromWindow(view.windowToken, 0)
+                val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                // Only hide a keyboard the page opened: the user may be typing elsewhere in the app
+                if (view.hasFocus()) imm?.hideSoftInputFromWindow(view.windowToken, 0)
                 view.clearFocus()
                 view.isFocusableInTouchMode = false
                 view.isFocusable = false
@@ -1845,33 +2746,27 @@ class BrowserSessionManager private constructor() {
             }
             view.settings.setSupportZoom(false)
             view.settings.builtInZoomControls = false
-            // Block IME interaction at the window too: newly mounted picker inputs can focus
-            // before the page's inputmode observer runs.
-            activityOf(view)?.window?.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-            activityOf(view)?.window?.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-            )
             view.evaluateJavascript(BrowserAutomationScripts.inputLock(true), null)
         }
     }
 
+    /** Main thread. A destroyed WebView throwing here must not break the caller (closing tabs). */
     private fun restoreAutomationInput(tabId: String): Boolean {
         val state = automationInputStates.remove(tabId) ?: return false
         val view = state.view
-        view.evaluateJavascript(BrowserAutomationScripts.inputLock(false), null)
-        view.clearFocus()
-        view.settings.setSupportZoom(state.supportZoom)
-        view.settings.builtInZoomControls = state.builtInZoomControls
-        view.isFocusableInTouchMode = state.focusableInTouchMode
-        view.isFocusable = state.focusable
-        state.softInputMode?.let { activityOf(view)?.window?.setSoftInputMode(it) }
-        state.altFocusableIm?.let { enabled ->
-            val flag = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
-            activityOf(view)?.window?.setFlags(if (enabled) flag else 0, flag)
-        }
-        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(view.windowToken, 0)
-        imm?.restartInput(view)
+        runCatching {
+            view.evaluateJavascript(BrowserAutomationScripts.inputLock(false), null)
+            val hadFocus = view.hasFocus()
+            view.clearFocus()
+            view.settings.setSupportZoom(state.supportZoom)
+            view.settings.builtInZoomControls = state.builtInZoomControls
+            view.isFocusableInTouchMode = state.focusableInTouchMode
+            view.isFocusable = state.focusable
+            val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            // Only a keyboard the page had: hiding by window token would also close the user's chat keyboard
+            if (hadFocus) imm?.hideSoftInputFromWindow(view.windowToken, 0)
+            imm?.restartInput(view)
+        }.onFailure { Log.w(TAG, "restoring automation input for tab $tabId", it) }
         return true
     }
 

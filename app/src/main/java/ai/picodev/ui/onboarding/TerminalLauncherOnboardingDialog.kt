@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +61,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -69,6 +75,7 @@ import androidx.compose.ui.window.DialogProperties
 import ai.picodev.R
 import ai.picodev.data.preferences.TerminalLauncherManager
 import ai.picodev.theme.ClaudeTerracotta
+import ai.picodev.ui.components.mergedIntoRow
 import ai.picodev.i18n.L
 
 @Composable
@@ -77,7 +84,7 @@ fun TerminalLauncherOnboardingDialog(
     step: Int = 1,
     total: Int = 1,
     initialEnabled: Boolean = false,
-    initialStyle: String = TerminalLauncherManager.STYLE_ANTITERM,
+    initialStyle: String = TerminalLauncherManager.STYLE_PICOTERM,
     onConfirm: (enabled: Boolean, style: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -228,6 +235,7 @@ fun TerminalLauncherOnboardingDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { isEnabled = !isEnabled }
+                            .semantics { role = Role.Switch; toggleableState = ToggleableState(isEnabled) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -253,7 +261,8 @@ fun TerminalLauncherOnboardingDialog(
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = ClaudeTerracotta
-                            )
+                            ),
+                            modifier = Modifier.mergedIntoRow()
                         )
                     }
                 }
@@ -278,18 +287,18 @@ fun TerminalLauncherOnboardingDialog(
                             modifier = Modifier.padding(start = 2.dp, bottom = 8.dp)
                         )
 
-                        // Option 1: Pico Dev Terminal (branded)
-                        val isAntiTermSelected = selectedStyle == TerminalLauncherManager.STYLE_ANTITERM
+                        // Option 1: Pico Dev Terminal (Branded)
+                        val isPicoTermSelected = selectedStyle == TerminalLauncherManager.STYLE_PICOTERM
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isAntiTermSelected) ClaudeTerracotta.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                            color = if (isPicoTermSelected) ClaudeTerracotta.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                             border = BorderStroke(
                                 1.5.dp,
-                                if (isAntiTermSelected) ClaudeTerracotta else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                if (isPicoTermSelected) ClaudeTerracotta else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedStyle = TerminalLauncherManager.STYLE_ANTITERM }
+                                .selectable(selected = isPicoTermSelected, role = Role.RadioButton) { selectedStyle = TerminalLauncherManager.STYLE_PICOTERM }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -326,9 +335,11 @@ fun TerminalLauncherOnboardingDialog(
                                 }
 
                                 RadioButton(
-                                    selected = isAntiTermSelected,
-                                    onClick = { selectedStyle = TerminalLauncherManager.STYLE_ANTITERM },
-                                    colors = RadioButtonDefaults.colors(selectedColor = ClaudeTerracotta)
+                                    selected = isPicoTermSelected,
+                                    onClick = { selectedStyle = TerminalLauncherManager.STYLE_PICOTERM },
+                                    colors = RadioButtonDefaults.colors(selectedColor = ClaudeTerracotta),
+                                    // the card above is the one TalkBack stop
+                                    modifier = Modifier.mergedIntoRow()
                                 )
                             }
                         }
@@ -346,7 +357,7 @@ fun TerminalLauncherOnboardingDialog(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedStyle = TerminalLauncherManager.STYLE_TERMUX }
+                                .selectable(selected = isTermuxSelected, role = Role.RadioButton) { selectedStyle = TerminalLauncherManager.STYLE_TERMUX }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -388,7 +399,9 @@ fun TerminalLauncherOnboardingDialog(
                                 RadioButton(
                                     selected = isTermuxSelected,
                                     onClick = { selectedStyle = TerminalLauncherManager.STYLE_TERMUX },
-                                    colors = RadioButtonDefaults.colors(selectedColor = ClaudeTerracotta)
+                                    colors = RadioButtonDefaults.colors(selectedColor = ClaudeTerracotta),
+                                    // the card above is the one TalkBack stop
+                                    modifier = Modifier.mergedIntoRow()
                                 )
                             }
                         }

@@ -3,7 +3,14 @@ package ai.picodev
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import ai.picodev.ui.navigation.*
+import ai.picodev.ui.onboarding.AlphaPreviewScreen
+import ai.picodev.ui.settings.SettingsSection
+import ai.picodev.data.local.TermuxSystemUpdate
+import ai.picodev.ui.settings.terminal.LocalUpdateView
+import ai.picodev.ui.settings.terminal.UpdateView
+import ai.picodev.ui.settings.terminal.TermuxUpdatePrompt
+import ai.picodev.ui.settings.terminal.dueTermuxUpdatePeriod
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
@@ -13,6 +20,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
@@ -24,23 +32,11 @@ import ai.picodev.ui.chat.ChatScreen
 import ai.picodev.ui.browser.BrowserScreen
 import ai.picodev.ui.chat.ChatViewModel
 import ai.picodev.ui.chat.ChatViewModelHolder
+import ai.picodev.data.service.BackgroundRecovery
 import ai.picodev.ui.ide.IdeScreen
 import ai.picodev.ui.components.pageSnapshotSource
 import ai.picodev.ui.components.hiddenWhileOffscreen
 import ai.picodev.i18n.L
-
-enum class AppViewMode {
-    CHAT,
-    IDE,
-    TERMINAL,
-    BROWSER,
-    NOTES,
-    FILES,
-    /** The Run screen: a folder's commands and their live output (runs keep going on other screens) */
-    RUN,
-    /** Private Space: passwords, API keys, 2FA and private notes, encrypted; composed only while shown */
-    PRIVATE_SPACE
-}
 
 class MainActivity : ComponentActivity() {
 
@@ -57,11 +53,63 @@ class MainActivity : ComponentActivity() {
 
     private val chatViewModel: ChatViewModel by lazy { ChatViewModelHolder.get(application) }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+    /** A two-finger tap anywhere opens/closes the page overview (only while the overview is in use, see setContent). */
+    private val twoFingerTaps = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    @Volatile private var twoFingerTapEnabled = false
+    private val twoFingerTapDetector by lazy {
+        ai.picodev.ui.components.TwoFingerTapDetector(android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat())
+    }
+
+    // The first finger of a two-finger tap was lifted: the page got a cancel, the rest of this touch is kept from it
+    private var twoFingerTapSwallowing = false
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) twoFingerTapSwallowing = false
+        val tap = twoFingerTapDetector.onTouch(ev)
+        if (twoFingerTapSwallowing) {
+            if (tap) twoFingerTaps.tryEmit(Unit)
+            val action = ev.actionMasked
+            if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                twoFingerTapSwallowing = false
+            }
+            return true
+        }
+        // The first lift of a two-finger tap: the page gets a cancel instead, before any lift reaches it. Each finger
+        // can be on a different button or card, and the one under the first lifted finger would take it as its tap.
+        // Off in Settings; TalkBack owns multi-finger gestures (both checked only here, not on every touch).
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_POINTER_UP && twoFingerTapDetector.isTapCandidate(ev) &&
+            twoFingerTapEnabled && chatViewModel.authPreferences.getPageOverviewTwoFingerTapSync() &&
+            (getSystemService(ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager)
+                ?.isTouchExplorationEnabled != true
+        ) {
+            val cancel = android.view.MotionEvent.obtain(ev).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            twoFingerTapSwallowing = true
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** The app text size this activity started with (Settings → Appearance → App text size), and the saved one then. */
+    private var appFontScale = 1f
+    private var appFontScaleSaved = 1f
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(newBase)
+        appFontScaleSaved = ai.picodev.theme.AppFontScale.read(newBase)
+        appFontScale = ai.picodev.theme.AppFontScale.applyTo(this, newBase)
+    }
+
+    private var mainReady by mutableStateOf(false)
+
+    /** Avoid creating the chat model, services and intent handlers until the preview is accepted. */
+    private fun prepareMain(savedInstanceState: Bundle?) {
+        BackgroundRecovery.onUserOpened(this)
         instanceRef = java.lang.ref.WeakReference(this)
         ai.picodev.data.jarvis.JarvisPreferences.init(this)
+        // new user (the first-launch setup shows) or not: read before the first frame
+        ai.picodev.ui.onboarding.FirstSetup.init(this)
         ai.picodev.data.context.GlobalContext.init(this)
         ai.picodev.data.memory.AgentMemory.init(this)
         ai.picodev.data.egm.EgmManager.init(this)
@@ -74,11 +122,10 @@ class MainActivity : ComponentActivity() {
             android.webkit.WebView.enableSlowWholeDocumentDraw()
         } catch (_: Exception) {
         }
+        // web data in a spare folder because an old Pico Dev process is stuck closing: says so once
+        ai.picodev.ui.browser.WebViewDataDir.noticeIfSpare(this)
 
-        if (ai.picodev.ui.components.PermissionUtils.hasNotificationPermission(this)) {
-            ai.picodev.data.service.PicoDevService.start(this, fromForeground = true)
-            ai.picodev.data.local.LocalServerManager.autoStartOnAppLaunch(this)
-        }
+        ai.picodev.data.service.PicoDevService.startForChatScreen(this)
         ai.picodev.data.daemon.IdeDaemonManager.init(this)
         ai.picodev.ui.browser.BrowserSessionManager.instance.init(this)
         ai.picodev.data.local.LocalTerminalBridge.instance.init(this)
@@ -87,15 +134,26 @@ class MainActivity : ComponentActivity() {
         // temporary video / attachment / share copies left from earlier runs
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { ai.picodev.data.files.CacheJanitor.trimAll(applicationContext, force = true) }
         resetTerminalLauncherOnce()
+        ai.picodev.data.preferences.TerminalLauncherManager.restoreTerminalActivity(this)
+        // the Network Interceptor's on/off switch (its page, MCP presets and switcher item follow it)
+        ai.picodev.data.netcap.NetcapFeature.init(this)
         ai.picodev.data.remote.AndroidLocalBridgeServer.instance.start(this)
         ai.picodev.data.jarvis.JarvisController.attach(application, chatViewModel)
+        ai.picodev.data.teams.TeamCore.attach(application, chatViewModel)
         // Jarvis over other apps (Settings → Jarvis → Screen & look → Float over other apps)
         ai.picodev.ui.jarvis.JarvisFloating.attach(this)
+        // the pet over other apps (Settings → Pets → Outside Pico Dev)
+        ai.picodev.ui.components.pet.PetFloating.attach(this, chatViewModel)
         ai.picodev.data.agent.ChatCompletionMonitor.start(application, chatViewModel)
+        // notifications and the in-app banner when a chat needs you or finishes (Settings → Agents)
+        ai.picodev.data.attention.AgentNotifier.start(application, chatViewModel)
         ai.picodev.data.memory.MemorySync.start(chatViewModel)
         handleIncomingFileIntent(intent)
         handleJarvisIntent(intent)
         handleVoiceCallIntent(intent)
+        // the capture notification's tap: the Network page (also on a cold start, through the first page shown)
+        if (ai.picodev.ui.netcap.NetFloating.handleIntent(intent)) chatViewModel.requestViewMode("NETWORK")
+        if (ai.picodev.data.media.YouTubeMediaSessionManager.handleNotificationIntent(intent)) chatViewModel.requestViewMode("BROWSER")
         // Home-screen shortcuts and widgets: the chat / page / script they asked for (not again when recreated); the
         // chat list they show is kept up to date from here on
         if (savedInstanceState == null) ai.picodev.data.homescreen.HomeRouter.handle(this, chatViewModel, intent)
@@ -103,12 +161,19 @@ class MainActivity : ComponentActivity() {
         // links are signed one by one now: shortcuts and widgets made before get their signature once
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { ai.picodev.data.homescreen.HomeLinks.resignOnce(applicationContext) }
         ai.picodev.ui.homescreen.HomeWidgets.publishPreviews(this)
+        ai.picodev.ui.homescreen.HomeWidgets.redrawOncePerVersion(this)
         // Voice call tile / shortcut: the floating call window stays away while this screen is up; the long-press menu
         // of the app icon gets "Voice call"
         lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> ai.picodev.data.voice.VoiceCallLauncher.setAppVisible(true)
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> ai.picodev.data.voice.VoiceCallLauncher.setAppVisible(false)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    ai.picodev.data.voice.VoiceCallLauncher.setAppVisible(true)
+                    ai.picodev.data.attention.AttentionHub.setAppVisible(true)
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    ai.picodev.data.voice.VoiceCallLauncher.setAppVisible(false)
+                    ai.picodev.data.attention.AttentionHub.setAppVisible(false)
+                }
                 else -> Unit
             }
         })
@@ -117,7 +182,7 @@ class MainActivity : ComponentActivity() {
         ai.picodev.ui.voice.AgyVoiceBubble.attach(this)
 
         // Back that no screen handles (the chat root) puts the app in the background instead of closing it, on every
-        // Android version. Registered before setContent, so every screen's own BackHandler still runs first.
+        // Android version. Registered before the main screens compose so their own BackHandlers run first.
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 moveTaskToBack(true)
@@ -132,7 +197,27 @@ class MainActivity : ComponentActivity() {
             findViewById<android.view.View>(android.R.id.content).isFocusableInTouchMode = true
         }
 
+        mainReady = true
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as PicoDevApplication
+        if (!app.waitingForAlpha) prepareMain(savedInstanceState)
+
         setContent {
+            if (!mainReady) {
+                GeminiTheme {
+                    AlphaPreviewScreen(onConfirmed = {
+                        if (!mainReady) {
+                            app.acceptAlpha()
+                            prepareMain(null)
+                        }
+                    })
+                }
+                return@setContent
+            }
             val initialThemeMode = remember { chatViewModel.authPreferences.getThemeModeSync() }
             val themeMode by chatViewModel.themeMode.collectAsState(initial = initialThemeMode)
             val isSystemDark = ai.picodev.theme.isSystemInDarkThemeRobust()
@@ -153,66 +238,55 @@ class MainActivity : ComponentActivity() {
                     "NOTES" -> AppViewMode.NOTES
                     "FILES" -> AppViewMode.FILES
                     "RUN" -> AppViewMode.RUN
+                    "TEAMS" -> AppViewMode.TEAMS
+                    "NETWORK" -> if (ai.picodev.data.netcap.NetcapFeature.isActive(this@MainActivity)) AppViewMode.NETWORK else AppViewMode.CHAT
                     else -> AppViewMode.CHAT
                 }
             }
             // The page overview: a card per page, opened from the switcher's pill or the overview pill
             var showPageOverview by remember { mutableStateOf(false) }
-            // Every page change goes through here. While the overview can be opened, the page being left is pictured for
-            // its card (not while the overview covers it: it pictured that page when it opened)
-            var currentViewMode by remember {
-                ai.picodev.ui.components.PageChangeState(initialViewMode) { left ->
-                    if (!showPageOverview && chatViewModel.authPreferences.isPageOverviewInUseSync()) {
-                        ai.picodev.ui.components.PageSnapshots.capture(this@MainActivity, left)
-                    }
+            val history = rememberWindowHistory(initialViewMode)
+            val nav = rememberWindowNavigation(history, chatViewModel, onRoot = { moveTaskToBack(true) }) { left ->
+                if (!showPageOverview && chatViewModel.authPreferences.isPageOverviewInUseSync()) {
+                    ai.picodev.ui.components.PageSnapshots.capture(this@MainActivity, left)
                 }
             }
-            var previousViewMode by remember { mutableStateOf(AppViewMode.CHAT) }
-
+            val currentViewMode = history.pane
+            val visitId = nav.visitId
+            val visibleMode = history.activeMode.takeUnless { showPageOverview }
+            LaunchedEffect(visitId) {
+                showPageOverview = false
+                ai.picodev.crash.CrashBreadcrumbs.add("page " + (history.activeMode?.name ?: "SETTINGS"))
+            }
+            val chatLink by chatViewModel.requestedMainChat.collectAsState()
+            LaunchedEffect(chatLink) {
+                val target = chatLink ?: return@LaunchedEffect
+                if (chatViewModel.requestedMainChat.compareAndSet(target, null)) nav.openChatLink(target)
+            }
             LaunchedEffect(requestedMode) {
-                requestedMode?.let { mode ->
-                    when (mode) {
-                        "IDE" -> {
-                            previousViewMode = currentViewMode
-                            currentViewMode = AppViewMode.IDE
-                        }
-
-                        "CHAT" -> {
-                            previousViewMode = currentViewMode
-                            currentViewMode = AppViewMode.CHAT
-                        }
-
-                        "TERMINAL" -> {
-                            previousViewMode = currentViewMode
-                            currentViewMode = AppViewMode.TERMINAL
-                        }
-
-                        "BROWSER" -> {
-                            previousViewMode = currentViewMode
-                            currentViewMode = AppViewMode.BROWSER
-                        }
-
-                        "NOTES" -> {
-                            previousViewMode = currentViewMode
-                            currentViewMode = AppViewMode.NOTES
-                        }
-
-                        "FILES" -> {
-                            previousViewMode = currentViewMode
-                            currentViewMode = AppViewMode.FILES
-                        }
-
-                        "RUN" -> {
-                            previousViewMode = currentViewMode
-                            currentViewMode = AppViewMode.RUN
-                        }
-                    }
-                    chatViewModel.consumeRequestedViewMode()
+                val requested = requestedMode ?: return@LaunchedEffect
+                val mode = AppViewMode.entries.find { it.name == requested }
+                if (mode != null && (mode != AppViewMode.NETWORK || ai.picodev.data.netcap.NetcapFeature.isActive(this@MainActivity))) {
+                    nav.open(mode)
                 }
+                chatViewModel.requestedViewMode.compareAndSet(requested, null)
             }
 
             val floatingSwitcherOrientation by chatViewModel.floatingSwitcherOrientation.collectAsState()
-            val floatingSwitcherItems by chatViewModel.floatingSwitcherItems.collectAsState()
+            val savedSwitcherItems by chatViewModel.floatingSwitcherItems.collectAsState()
+            // the Network page shows in the switcher and the page overview only while the Network Interceptor is on
+            // (Settings → Network Interceptor) and its engine is on the phone
+            val networkActive by ai.picodev.data.netcap.NetcapFeature.active.collectAsState()
+            val floatingSwitcherItems = remember(savedSwitcherItems, networkActive) {
+                if (networkActive) savedSwitcherItems else savedSwitcherItems.filter { it != "network" }
+            }
+            LaunchedEffect(networkActive) {
+                // just turned on (and downloaded): the page joins the switcher once (the user can take it out again)
+                if (networkActive && ai.picodev.data.netcap.NetcapFeature.takeAddToSwitcher(this@MainActivity)) {
+                    val cur = chatViewModel.authPreferences.getFloatingSwitcherItemsSync()
+                    if ("network" !in cur) chatViewModel.setFloatingSwitcherItems(cur + "network")
+                }
+            }
             val floatingSwitcherAutoCollapseSec by chatViewModel.floatingSwitcherAutoCollapseSec.collectAsState()
             val floatingSwitcherPosX by chatViewModel.floatingSwitcherPosX.collectAsState()
             val floatingSwitcherPosY by chatViewModel.floatingSwitcherPosY.collectAsState()
@@ -223,10 +297,26 @@ class MainActivity : ComponentActivity() {
                 .collectAsState(initial = switcherPrefs.getPageOverviewModeSync())
             val pageOverviewKeepScroll by switcherPrefs.pageOverviewKeepScroll
                 .collectAsState(initial = switcherPrefs.getPageOverviewKeepScrollSync())
-            val switcherTapOpensOverview = pageOverviewMode == "SWITCHER"
-            val overviewPillEnabled = pageOverviewMode == "OWN_PILL"
-            val floatingSwitcherScale by switcherPrefs.floatingSwitcherScale
-                .collectAsState(initial = switcherPrefs.getFloatingSwitcherScaleSync())
+            // off: the pills only keep above the keyboard, not above the chat's input box (Settings → Appearance)
+            val switcherKeepAboveInput by switcherPrefs.floatingSwitcherKeepAboveInput
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherKeepAboveInputSync())
+            // locked: dragging either pill moves nothing (the open switcher's lock button, long-press or Settings)
+            val switcherLocked by switcherPrefs.floatingSwitcherLocked
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherLockedSync())
+            val switcherStyle by switcherPrefs.floatingSwitcherStyle
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherStyleSync())
+            val switcherEdgeHandle = switcherStyle.equals("RIGHT_EDGE", ignoreCase = true)
+            val switcherAppearance by switcherPrefs.switcherAppearance
+                .collectAsState(initial = remember(switcherPrefs) { switcherPrefs.getSwitcherAppearanceSync() })
+            val switcherShowLockButton by switcherPrefs.floatingSwitcherShowLockButton
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherShowLockButtonSync())
+            val switcherLongPressLock by switcherPrefs.floatingSwitcherLongPressLock
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherLongPressLockSync())
+            val switcherLongPressLockMs by switcherPrefs.floatingSwitcherLongPressLockMs
+                .collectAsState(initial = switcherPrefs.getFloatingSwitcherLongPressLockMsSync())
+            val pillMode = ai.picodev.data.preferences.PillMode.from(pageOverviewMode)
+            val switcherTapOpensOverview = !pillMode.hasPanel
+            val overviewPillEnabled = pillMode.separateOverview
             val overviewPillScale by switcherPrefs.overviewPillScale
                 .collectAsState(initial = switcherPrefs.getOverviewPillScaleSync())
             val overviewPillPosX by switcherPrefs.overviewPillPosX
@@ -236,7 +326,7 @@ class MainActivity : ComponentActivity() {
             val pageOverviewLayout by switcherPrefs.pageOverviewLayout
                 .collectAsState(initial = switcherPrefs.getPageOverviewLayoutSync())
             // the page overview can be opened (from the switcher's tap or the overview pill): record the pages for it
-            val pageOverviewInUse = switcherTapOpensOverview || overviewPillEnabled
+            val pageOverviewInUse = pillMode.hasOverview
             // Where the chat's bottom input area starts (root px); read only inside the switcher, so updates don't
             // recompose this whole screen.
             val chatBottomAreaTop = remember { mutableStateOf<Float?>(null) }
@@ -249,8 +339,13 @@ class MainActivity : ComponentActivity() {
             val updateManager = remember { ai.picodev.data.updater.AppUpdateManager(this@MainActivity) }
 
             var appUpdateCheckDone by remember { mutableStateOf(false) }
+            // beta updates turned off by themselves with this stable version: told once, after the app's update dialog
+            var showBetaOffNotice by remember { mutableStateOf(false) }
+            // the settings file was found damaged and rebuilt (AuthPreferences.rebuildSettings): told once, after the update notices
+            val settingsResetNotice by ai.picodev.data.preferences.AuthPreferences.settingsResetNotice.collectAsState()
 
             LaunchedEffect(Unit) {
+                showBetaOffNotice = ai.picodev.data.updater.BetaUpdates.offNoticeDue(this@MainActivity)
                 updateManager.checkForUpdates().onSuccess { info ->
                     pendingUpdateInfo = info
                 }
@@ -258,21 +353,13 @@ class MainActivity : ComponentActivity() {
             }
 
             // The app in a community language: its update is looked for in the background each time the app comes to the
-            // foreground (at most every 30 minutes), and offered only once the app's own check is done and its dialog is
-            // closed (one dialog at a time)
+            // foreground (at most every 30 minutes), and offered through the start-up queue below (one dialog at a time)
             androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_START) {
                 ai.picodev.i18n.LanguageUpdateCheck.start(this@MainActivity)
             }
             val languageUpdateOffer = ai.picodev.i18n.LanguageUpdateCheck.offer
-            var languageUpdateTurn by remember { mutableStateOf(false) }
-            LaunchedEffect(appUpdateCheckDone, pendingUpdateInfo == null, languageUpdateOffer) {
-                languageUpdateTurn = false
-                if (appUpdateCheckDone && pendingUpdateInfo == null && languageUpdateOffer != null) {
-                    // a moment after the app's dialog closed, so it doesn't look like the same dialog coming back
-                    kotlinx.coroutines.delay(600)
-                    languageUpdateTurn = true
-                }
-            }
+            // the first-launch setup is done (or was never needed): until then it is the only thing on screen
+            val setupDone by ai.picodev.ui.onboarding.FirstSetup.done.collectAsState()
 
             LaunchedEffect(isFloatingDiagnosticsEnabled) {
                 if (isFloatingDiagnosticsEnabled) {
@@ -287,11 +374,11 @@ class MainActivity : ComponentActivity() {
                 ai.picodev.data.jarvis.JarvisController.screen.value = currentViewMode.name.lowercase()
             }
 
-            // Any page change (a pill's icon panel, a notification, a screen's own button) closes the page overview
-            LaunchedEffect(currentViewMode) { showPageOverview = false }
+            // A two-finger tap opens the overview only while it is in use (Settings: the switcher pill or its own pill)
+            SideEffect { twoFingerTapEnabled = pageOverviewInUse }
             // Overview turned off in Settings: free its page pictures
-            LaunchedEffect(switcherTapOpensOverview, overviewPillEnabled) {
-                if (!switcherTapOpensOverview && !overviewPillEnabled) {
+            LaunchedEffect(pageOverviewInUse) {
+                if (!pageOverviewInUse) {
                     ai.picodev.ui.components.PageSnapshots.shots.clear()
                     showPageOverview = false
                 }
@@ -299,15 +386,17 @@ class MainActivity : ComponentActivity() {
 
             val context = androidx.compose.ui.platform.LocalContext.current
             val view = androidx.compose.ui.platform.LocalView.current
-            DisposableEffect(currentViewMode, useDarkTheme) {
+            // the terminal's bar icons: white on a dark terminal, dark on a light one (the light themes with a wallpaper)
+            val terminalIsLight = ai.picodev.theme.AppColors.terminalIsLight
+            DisposableEffect(history.activeMode, useDarkTheme, terminalIsLight) {
                 val window = (context as? android.app.Activity)?.window
                 if (window != null && !view.isInEditMode) {
                     val insetsController = androidx.core.view.WindowCompat.getInsetsController(window, view)
-                    if (currentViewMode == AppViewMode.TERMINAL) {
+                    if (history.activeMode == AppViewMode.TERMINAL) {
                         window.statusBarColor = android.graphics.Color.TRANSPARENT
                         window.navigationBarColor = android.graphics.Color.TRANSPARENT
-                        insetsController.isAppearanceLightStatusBars = false
-                        insetsController.isAppearanceLightNavigationBars = false
+                        insetsController.isAppearanceLightStatusBars = terminalIsLight
+                        insetsController.isAppearanceLightNavigationBars = terminalIsLight
                     } else {
                         val bgArgb =
                             if (useDarkTheme) ai.picodev.theme.ClaudeDarkBg.toArgb() else ai.picodev.theme.ClaudeCream.toArgb()
@@ -335,16 +424,66 @@ class MainActivity : ComponentActivity() {
             }
             var hasSkippedInstaller by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
-            // Remote mode runs everything on the server: nothing to install on the phone
-            val showFullScreenInstaller = !isInstalledState && !hasSkippedInstaller &&
-                !ai.picodev.data.preferences.AuthPreferences.currentRemoteMode
+            // After the first setup, the install screen again only for someone who has nothing installed and didn't pick
+            // something else in the setup (skip, a server, a PC). Remote mode runs everything on the server: nothing to
+            // install on the phone.
+            val showFullScreenInstaller = setupDone && !isInstalledState && !hasSkippedInstaller &&
+                !ai.picodev.data.preferences.AuthPreferences.currentRemoteMode && ai.picodev.ui.onboarding.FirstSetup.linux == null
+            // the welcome page's "newer version" card opened the update dialog
+            var setupUpdateOpen by remember { mutableStateOf(false) }
 
+            // TalkBack on: small buttons get a 48dp touch target (LocalTalkBackOn; nothing changes while it's off)
+            val talkBackOnRoot = ai.picodev.ui.components.rememberTalkBackOn()
+            // chat messages divide the app text size out again (Settings → Appearance; see AppFontScale)
+            androidx.compose.runtime.CompositionLocalProvider(
+                ai.picodev.theme.LocalAppFontScale provides appFontScale,
+                ai.picodev.ui.components.LocalTalkBackOn provides talkBackOnRoot
+            ) {
             GeminiTheme(darkTheme = useDarkTheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    if (showPermissionsDialog) {
+                    // The first setup, then the app: when the setup's last button is pressed it shrinks away as the app
+                    // grows in (a single screen, nothing on top of it)
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = setupDone,
+                        transitionSpec = {
+                            (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(420, delayMillis = 140)) +
+                                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(520, delayMillis = 100, easing = ai.picodev.ui.onboarding.EnterEasing), initialScale = 1.06f)) togetherWith
+                                (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(260)) +
+                                    androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(300, easing = ai.picodev.ui.onboarding.ExitEasing), targetScale = 0.92f))
+                        },
+                        label = "setupToApp"
+                    ) { appReady ->
+                    if (!appReady) {
+                        ai.picodev.ui.onboarding.OnboardingHost(
+                            viewModel = chatViewModel,
+                            updateInfo = pendingUpdateInfo,
+                            onOpenUpdate = { setupUpdateOpen = true },
+                            onFinished = { linux ->
+                                // what the setup did: notifications allowed, Linux installed (or another choice made)
+                                showPermissionsDialog = !ai.picodev.ui.components.PermissionUtils.hasNotificationPermission(context)
+                                isInstalledState = ai.picodev.data.local.LocalEnvironmentManager.isInstalled(context)
+                                hasSkippedInstaller = true
+                                when (linux) {
+                                    ai.picodev.ui.onboarding.FirstSetup.Linux.SERVER -> chatViewModel.requestSettingsSection("SERVERS")
+                                    ai.picodev.ui.onboarding.FirstSetup.Linux.PC -> chatViewModel.requestSettingsSection("CONNECT_PC")
+                                    else -> Unit
+                                }
+                            }
+                        )
+                        // a newer app version during the setup: from the welcome page's card, or at once when it is critical
+                        pendingUpdateInfo?.takeIf { setupUpdateOpen || it.isCritical }?.let { updateInfo ->
+                            ai.picodev.ui.updater.AppUpdateDialog(
+                                updateInfo = updateInfo,
+                                onDismiss = {
+                                    setupUpdateOpen = false
+                                    pendingUpdateInfo = null
+                                }
+                            )
+                        }
+                    } else if (showPermissionsDialog) {
                         ai.picodev.ui.components.AppPermissionsDialog(
                             onDismissOrCompleted = {
                                 showPermissionsDialog = false
@@ -353,32 +492,28 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     } else if (showFullScreenInstaller) {
-                        BackHandler {
-                            hasSkippedInstaller = true
-                        }
-                        ai.picodev.ui.settings.FullScreenLocalToolsInstaller(
+                        ai.picodev.ui.onboarding.LinuxInstallScreen(
                             authPreferences = chatViewModel.authPreferences,
-                            onSkip = { hasSkippedInstaller = true },
-                            onComplete = {
-                                isInstalledState = true
+                            onFinished = { linux ->
+                                isInstalledState = ai.picodev.data.local.LocalEnvironmentManager.isInstalled(context)
                                 hasSkippedInstaller = true
-                                // before the first agent choice the server waits (the choice dialog starts it)
-                                if (ai.picodev.data.local.LocalServerManager.hasServerScript(context) &&
+                                ai.picodev.ui.onboarding.FirstSetup.setLinux(linux)
+                                when (linux) {
+                                    ai.picodev.ui.onboarding.FirstSetup.Linux.SERVER -> chatViewModel.requestSettingsSection("SERVERS")
+                                    ai.picodev.ui.onboarding.FirstSetup.Linux.PC -> chatViewModel.requestSettingsSection("CONNECT_PC")
+                                    else -> Unit
+                                }
+                                // installed now: the server starts (the agents were chosen before)
+                                if (isInstalledState && ai.picodev.data.local.LocalServerManager.hasServerScript(context) &&
                                     ai.picodev.data.agent.AgentPreferences.hasChosenSync(context)
                                 ) {
-                                    ai.picodev.data.local.LocalServerManager.startServer(
-                                        context,
-                                        forceRestart = false
-                                    )
+                                    ai.picodev.data.local.LocalServerManager.startServer(context, forceRestart = false)
                                 }
-                            }
+                            },
+                            // Back: not now (asked again at the next start)
+                            onLater = { hasSkippedInstaller = true }
                         )
                     } else {
-                        BackHandler(enabled = currentViewMode != AppViewMode.CHAT && currentViewMode != AppViewMode.BROWSER) {
-                            currentViewMode =
-                                if (previousViewMode != currentViewMode && previousViewMode != AppViewMode.BROWSER) previousViewMode else AppViewMode.CHAT
-                        }
-
                         val terminalSessions by ai.picodev.data.local.LocalTerminalManager.sessions.collectAsState()
                         var hasEverOpenedTerminal by remember { mutableStateOf(false) }
                         if (currentViewMode == AppViewMode.TERMINAL) {
@@ -389,214 +524,166 @@ class MainActivity : ComponentActivity() {
                         val density = androidx.compose.ui.platform.LocalDensity.current
                         val imeInsets = androidx.compose.foundation.layout.WindowInsets.ime
 
-                        var previousModeForFocus by remember { mutableStateOf(currentViewMode) }
-
-                        LaunchedEffect(currentViewMode) {
-                            if (previousModeForFocus != currentViewMode) {
-                                val isKeyboardOpen = imeInsets.getBottom(density) > 0
-                                focusCoordinator.onScreenLeaving(previousModeForFocus, isKeyboardOpen)
-                                focusCoordinator.onScreenEntering(currentViewMode, isKeyboardOpen)
-                                previousModeForFocus = currentViewMode
+                        var previousModeForFocus by remember { mutableStateOf(visibleMode) }
+                        LaunchedEffect(visibleMode) {
+                            val previous = previousModeForFocus
+                            if (previous != visibleMode) {
+                                val keyboardOpen = imeInsets.getBottom(density) > 0
+                                previous?.let { focusCoordinator.onScreenLeaving(it, visibleMode != null && keyboardOpen) }
+                                visibleMode?.let { focusCoordinator.onScreenEntering(it, keyboardOpen) }
+                                previousModeForFocus = visibleMode
                             }
                         }
 
+                        // TalkBack only: without it the native views stay as they are (no extra work when the overview opens)
+                        val talkBackOn = ai.picodev.ui.components.LocalTalkBackOn.current
                         CompositionLocalProvider(
-                            ai.picodev.ui.components.LocalAppFocusCoordinator provides focusCoordinator
+                            ai.picodev.ui.components.LocalAppFocusCoordinator provides focusCoordinator,
+                            ai.picodev.ui.components.LocalNavigationGlass provides
+                                ai.picodev.ui.components.rememberNavigationGlass(history.activeMode, showPageOverview),
+                            // the page overview covers the pages: their native views (terminal, editor, WebView) leave TalkBack too
+                            ai.picodev.ui.components.LocalCoveredForTalkBack provides ((showPageOverview || history.top.isSettings) && talkBackOn)
                         ) {
+                            WindowContent(nav, chatViewModel, covered = showPageOverview) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 // Persistent Chat Screen (Never destroyed on toggle)
-                                Box(
+                                PaneBox(visibleMode == AppViewMode.CHAT,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.CHAT
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else -20000f
-                                        }
+                                        .paneLayer(nav, AppViewMode.CHAT)
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.CHAT, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.CHAT)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.CHAT)
                                 ) {
                                     ChatScreen(
                                         viewModel = chatViewModel,
+                                        windowVisible = visibleMode == AppViewMode.CHAT,
                                         onNavigateToIde = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.IDE
+                                            nav.open(AppViewMode.IDE)
                                         },
                                         onNavigateToTerminal = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.TERMINAL
+                                            nav.open(AppViewMode.TERMINAL)
                                         },
                                         onNavigateToBrowser = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.BROWSER
+                                            nav.open(AppViewMode.BROWSER)
                                         },
                                         onNavigateToNotes = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.NOTES
+                                            nav.open(AppViewMode.NOTES)
                                         },
                                         onNavigateToFiles = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.FILES
+                                            nav.open(AppViewMode.FILES)
                                         },
                                         onBottomAreaTopChanged = { chatBottomAreaTop.value = it }
                                     )
                                 }
 
                                 // Persistent IDE Screen (Retains open tabs, daemon connection & state)
-                                Box(
+                                PaneBox(visibleMode == AppViewMode.IDE,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.IDE
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .paneLayer(nav, AppViewMode.IDE)
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.IDE, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.IDE)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.IDE)
                                 ) {
                                     IdeScreen(
                                         viewModel = chatViewModel,
-                                        isVisible = currentViewMode == AppViewMode.IDE,
-                                        onNavigateToChat = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.CHAT
-                                        },
+                                        isVisible = visibleMode == AppViewMode.IDE,
                                         onExecuteRunCommand = { cmd ->
                                             // Connect with terminal / chat execution
                                         },
                                         onNavigateToTerminal = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.TERMINAL
+                                            nav.open(AppViewMode.TERMINAL)
                                         },
                                         onNavigateToBrowser = {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.BROWSER
+                                            nav.open(AppViewMode.BROWSER)
                                         }
                                     )
                                 }
 
                                 // Persistent Terminal Screen (Retains terminal tmux sessions & state)
-                                Box(
+                                PaneBox(visibleMode == AppViewMode.TERMINAL,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.TERMINAL
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .paneLayer(nav, AppViewMode.TERMINAL)
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.TERMINAL, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.TERMINAL)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.TERMINAL)
                                 ) {
                                     if (currentViewMode == AppViewMode.TERMINAL || (hasEverOpenedTerminal && terminalSessions.isNotEmpty())) {
                                         ai.picodev.ui.components.LocalTerminalContent(
-                                            onClose = {
-                                                currentViewMode =
-                                                    if (previousViewMode == AppViewMode.TERMINAL) AppViewMode.CHAT else previousViewMode
-                                            },
-                                            isVisible = currentViewMode == AppViewMode.TERMINAL,
-                                            // the drawer's gear: Settings lives on the chat screen
-                                            onOpenSettings = {
-                                                previousViewMode = currentViewMode
-                                                currentViewMode = AppViewMode.CHAT
-                                                chatViewModel.requestSettingsSection("TERMINAL")
-                                            }
+                                            onClose = { if (history.activeMode == AppViewMode.TERMINAL) nav.back(visitId) },
+                                            isVisible = visibleMode == AppViewMode.TERMINAL
                                         )
                                     }
                                 }
 
                                 // Persistent Web Preview Browser Screen (Retains open tabs, WebViews, state & navigation)
-                                Box(
+                                PaneBox(visibleMode == AppViewMode.BROWSER,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.BROWSER
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .paneLayer(nav, AppViewMode.BROWSER)
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.BROWSER, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.BROWSER)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.BROWSER)
                                 ) {
                                     BrowserScreen(
-                                        isVisible = currentViewMode == AppViewMode.BROWSER,
-                                        onClose = {
-                                            currentViewMode =
-                                                if (previousViewMode == AppViewMode.BROWSER) AppViewMode.CHAT else previousViewMode
-                                        }
+                                        isVisible = visibleMode == AppViewMode.BROWSER,
+                                        onClose = { if (history.activeMode == AppViewMode.BROWSER) nav.back(visitId) }
                                     )
                                 }
 
                                 // Persistent Notes Screen (Notes & to-do lists; open note and scroll survive switching away)
-                                Box(
+                                PaneBox(visibleMode == AppViewMode.NOTES,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.NOTES
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .paneLayer(nav, AppViewMode.NOTES)
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.NOTES, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.NOTES)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.NOTES)
                                 ) {
                                     ai.picodev.ui.notes.NotesScreen(
-                                        isVisible = currentViewMode == AppViewMode.NOTES,
-                                        onClose = {
-                                            currentViewMode =
-                                                if (previousViewMode == AppViewMode.NOTES) AppViewMode.CHAT else previousViewMode
-                                        }
+                                        isVisible = visibleMode == AppViewMode.NOTES,
+                                        onClose = { if (history.activeMode == AppViewMode.NOTES) nav.back(visitId) }
                                     )
                                 }
 
                                 // Persistent Files Screen (file explorer: folder, history and clipboard survive switching away)
                                 var hasEverOpenedFiles by remember { mutableStateOf(false) }
                                 if (currentViewMode == AppViewMode.FILES) hasEverOpenedFiles = true
-                                Box(
+                                PaneBox(visibleMode == AppViewMode.FILES,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.FILES
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .paneLayer(nav, AppViewMode.FILES)
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.FILES, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.FILES)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.FILES)
                                 ) {
                                     if (hasEverOpenedFiles) {
                                         ai.picodev.ui.files.FileExplorer(
                                             stateKey = "screen",
                                             // server / PC: a "This phone" tab too, to copy and move files between them
                                             allowPhoneTab = true,
-                                            isVisible = currentViewMode == AppViewMode.FILES,
-                                            onClose = {
-                                                currentViewMode =
-                                                    if (previousViewMode == AppViewMode.FILES) AppViewMode.CHAT else previousViewMode
-                                            },
+                                            isVisible = visibleMode == AppViewMode.FILES,
+                                            onClose = { if (history.activeMode == AppViewMode.FILES) nav.back(visitId) },
                                             onOpenedInIde = {
-                                                previousViewMode = currentViewMode
-                                                currentViewMode = AppViewMode.IDE
+                                                nav.open(AppViewMode.IDE)
                                             },
                                             onOpenFolderInIde = { folder ->
                                                 ai.picodev.data.files.IdeFileLauncher.openFolderAsProject(folder)
                                                 chatViewModel.onProjectChanged(folder)
-                                                previousViewMode = currentViewMode
-                                                currentViewMode = AppViewMode.IDE
+                                                nav.open(AppViewMode.IDE)
                                             },
                                             onProjectCreated = { proj ->
                                                 ai.picodev.data.daemon.IdeDaemonManager.setActiveProject(proj)
                                                 chatViewModel.onProjectChanged(proj.path)
-                                                previousViewMode = currentViewMode
-                                                currentViewMode = AppViewMode.IDE
+                                                nav.open(AppViewMode.IDE)
                                             }
                                         )
                                     }
@@ -605,41 +692,136 @@ class MainActivity : ComponentActivity() {
                                 // Persistent Run Screen (a folder's commands and their live output; runs keep going on other screens)
                                 var hasEverOpenedRun by remember { mutableStateOf(false) }
                                 if (currentViewMode == AppViewMode.RUN) hasEverOpenedRun = true
-                                LaunchedEffect(currentViewMode) {
-                                    ai.picodev.data.run.RunPanel.setVisible(currentViewMode == AppViewMode.RUN)
+                                LaunchedEffect(visibleMode) {
+                                    ai.picodev.data.run.RunPanel.setVisible(visibleMode == AppViewMode.RUN)
                                 }
                                 // the chat header's Run icon, the IDE's "Open Run panel" and the bubble ask for it
                                 LaunchedEffect(Unit) {
                                     ai.picodev.data.run.RunPanel.openRequests.collect {
-                                        if (currentViewMode != AppViewMode.RUN) {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.RUN
+                                        if (history.activeMode != AppViewMode.RUN) {
+                                            nav.open(AppViewMode.RUN)
                                         }
                                     }
                                 }
-                                Box(
+                                PaneBox(visibleMode == AppViewMode.RUN,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer {
-                                            val isVisible = currentViewMode == AppViewMode.RUN
-                                            alpha = if (isVisible) 1f else 0f
-                                            translationX = if (isVisible) 0f else 20000f
-                                        }
+                                        .paneLayer(nav, AppViewMode.RUN)
                                         // its drawing, for its picture in the page overview (without the floating pills over it)
                                         .pageSnapshotSource(AppViewMode.RUN, pageOverviewInUse)
-                                        // hidden: out of TalkBack's and the keyboard's reach (draws the same)
-                                        .hiddenWhileOffscreen(currentViewMode == AppViewMode.RUN)
+                                        // hidden or under the page overview: out of TalkBack's and the keyboard's reach (draws the same)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.RUN)
                                 ) {
                                     if (hasEverOpenedRun) {
                                         ai.picodev.ui.run.RunScreen(
-                                            isVisible = currentViewMode == AppViewMode.RUN,
-                                            onClose = {
-                                                currentViewMode =
-                                                    if (previousViewMode == AppViewMode.RUN) AppViewMode.CHAT else previousViewMode
-                                            },
+                                            isVisible = visibleMode == AppViewMode.RUN,
+                                            onClose = { if (history.activeMode == AppViewMode.RUN) nav.back(visitId) },
                                             onSendToChat = {
-                                                previousViewMode = currentViewMode
-                                                currentViewMode = AppViewMode.CHAT
+                                                nav.open(AppViewMode.CHAT)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                // Network Interceptor page: composed once opened, then kept (the list, filters and scroll stay); the
+                                // capture bubble and the capture notification open it
+                                var hasEverOpenedNetwork by remember { mutableStateOf(false) }
+                                LaunchedEffect(networkActive) {
+                                    if (!networkActive) {
+                                        history.removeNetwork()
+                                        hasEverOpenedNetwork = false
+                                    }
+                                }
+                                if (currentViewMode == AppViewMode.NETWORK && networkActive) hasEverOpenedNetwork = true
+                                val networkPageWanted by ai.picodev.ui.netcap.NetFloating.pageWanted.collectAsState()
+                                LaunchedEffect(networkPageWanted) {
+                                    if (networkPageWanted) {
+                                        if (history.activeMode != AppViewMode.NETWORK && networkActive) {
+                                            nav.open(AppViewMode.NETWORK)
+                                        }
+                                        ai.picodev.ui.netcap.NetFloating.pageShown()
+                                    }
+                                }
+                                val networkScope = rememberCoroutineScope()
+                                val openNetworkFileInIde: (String) -> Unit = { path ->
+                                    networkScope.launch {
+                                        val f = java.io.File(path)
+                                        val textual = f.extension.lowercase() in setOf("json", "txt", "html", "xml", "js", "css", "http", "md", "csv", "svg")
+                                        when (val r = ai.picodev.data.files.IdeFileLauncher.openLocal(path, f.name, f.length(), textual)) {
+                                            is ai.picodev.data.files.IdeFileLauncher.Outcome.Opened -> {
+                                                nav.open(AppViewMode.IDE)
+                                            }
+                                            is ai.picodev.data.files.IdeFileLauncher.Outcome.Failed -> showToast(r.message)
+                                            is ai.picodev.data.files.IdeFileLauncher.Outcome.NeedsConfirm -> showToast(ai.picodev.i18n.L.netcap.ui.notTextFile)
+                                        }
+                                    }
+                                }
+                                val askAiFromNetwork: (String) -> Unit = { text ->
+                                    ai.picodev.data.run.RunPanel.chatHandoff.value = text
+                                    nav.open(AppViewMode.CHAT)
+                                }
+                                val openNetworkSettings: (Boolean) -> Unit = { cert ->
+                                    if (cert) ai.picodev.ui.netcap.NetSettingsJump.toCert()
+                                    nav.settings(SettingsSection.NETWORK_INTERCEPTOR)
+                                }
+                                // the separate Interceptor window asks for the IDE, the chat or Settings here
+                                val handoff by ai.picodev.ui.netcap.NetHandoff.req.collectAsState()
+                                LaunchedEffect(handoff) {
+                                    when (val h = handoff ?: return@LaunchedEffect) {
+                                        is ai.picodev.ui.netcap.NetHandoff.Req.Ide -> openNetworkFileInIde(h.path)
+                                        is ai.picodev.ui.netcap.NetHandoff.Req.AskAi -> askAiFromNetwork(h.text)
+                                        is ai.picodev.ui.netcap.NetHandoff.Req.Settings -> openNetworkSettings(h.cert)
+                                    }
+                                    ai.picodev.ui.netcap.NetHandoff.consume()
+                                }
+                                PaneBox(visibleMode == AppViewMode.NETWORK,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .paneLayer(nav, AppViewMode.NETWORK)
+                                        .pageSnapshotSource(AppViewMode.NETWORK, pageOverviewInUse)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.NETWORK)
+                                ) {
+                                    if (hasEverOpenedNetwork) {
+                                        ai.picodev.ui.netcap.NetworkScreen(
+                                            isVisible = visibleMode == AppViewMode.NETWORK,
+                                            onClose = { if (history.activeMode == AppViewMode.NETWORK) nav.back(visitId) },
+                                            onOpenInIde = openNetworkFileInIde,
+                                            onAskAi = askAiFromNetwork,
+                                            onOpenSettings = openNetworkSettings,
+                                            onMinimize = { explicit ->
+                                                ai.picodev.ui.netcap.NetFloating.minimize(this@MainActivity, ai.picodev.ui.netcap.NetHostKind.MAIN, explicit)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                val teamsWanted by ai.picodev.ui.teams.TeamsNav.request.collectAsState()
+                                LaunchedEffect(teamsWanted) {
+                                    val target = teamsWanted ?: return@LaunchedEffect
+                                    if (ai.picodev.ui.teams.TeamsNav.consume(target)) nav.open(AppViewMode.TEAMS, teams = target)
+                                }
+                                val teamsVisit = history.teamsVisit
+                                val teamStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                                PaneBox(visibleMode == AppViewMode.TEAMS,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .paneLayer(nav, AppViewMode.TEAMS)
+                                        .pageSnapshotSource(AppViewMode.TEAMS, pageOverviewInUse)
+                                        .hiddenWhileOffscreen(visibleMode == AppViewMode.TEAMS)
+                                ) {
+                                    if (teamsVisit != null) teamStates.SaveableStateProvider(teamsVisit.id) {
+                                        DisposableEffect(teamsVisit.id) {
+                                            onDispose {
+                                                if (history.stack.none { it.id == teamsVisit.id }) teamStates.removeState(teamsVisit.id)
+                                            }
+                                        }
+                                        ai.picodev.ui.teams.TeamsScreen(
+                                            vm = chatViewModel,
+                                            visit = teamsVisit,
+                                            isVisible = visibleMode == AppViewMode.TEAMS,
+                                            onClose = { nav.back(teamsVisit.id) },
+                                            onShowChat = { target ->
+                                                if (nav.visitId == teamsVisit.id) nav.open(AppViewMode.CHAT, chat = target)
                                             }
                                         )
                                     }
@@ -647,16 +829,16 @@ class MainActivity : ComponentActivity() {
 
                                 // Private Space (passwords, keys, private notes): composed only while it is the page shown, so nothing of
                                 // it exists off screen, and never pictured for the page overview (PageSnapshots skips it)
-                                if (currentViewMode == AppViewMode.PRIVATE_SPACE) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
+                                if (history.activeMode == AppViewMode.PRIVATE_SPACE) {
+                                    // under the page overview: out of TalkBack's and the keyboard's reach
+                                    PaneBox(!showPageOverview, Modifier.fillMaxSize().hiddenWhileOffscreen(!showPageOverview)) {
                                         ai.picodev.ui.privatespace.PrivateSpaceScreen(
-                                            onClose = {
-                                                currentViewMode =
-                                                    if (previousViewMode == AppViewMode.PRIVATE_SPACE) AppViewMode.CHAT else previousViewMode
-                                            }
+                                            onClose = { if (history.activeMode == AppViewMode.PRIVATE_SPACE) nav.back(visitId) }
                                         )
                                     }
                                 }
+
+                                WindowSettingsLayer(chatViewModel, covered = showPageOverview)
 
                                 // Floating App Switcher Across Whole App (always on; renders on top of Chat, IDE, Terminal, Browser)
                                 // Its Terminal needs a shell: SSH, server mode, or the local Linux tools (turned on here when
@@ -671,41 +853,19 @@ class MainActivity : ComponentActivity() {
                                         (switcherToolsInstalled && switcherToolsEnabled)
                                     when {
                                         ready -> {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.TERMINAL
+                                            nav.open(AppViewMode.TERMINAL)
                                         }
                                         switcherToolsInstalled -> {
                                             chatViewModel.setLocalToolsEnabled(true)
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.TERMINAL
+                                            nav.open(AppViewMode.TERMINAL)
                                         }
                                         else -> showSwitcherToolsInstall = true
                                     }
                                 }
-                                // Double-tap "back" target: the screen shown just before the current one, however we
-                                // got here (switcher, close buttons, other in-app navigation). Tracked separately from
-                                // previousViewMode because the close handlers don't update that.
-                                var switcherBackTarget by remember { mutableStateOf<AppViewMode?>(null) }
-                                var switcherLastSeenMode by remember { mutableStateOf(currentViewMode) }
-                                LaunchedEffect(currentViewMode) {
-                                    if (currentViewMode != switcherLastSeenMode) {
-                                        switcherBackTarget = switcherLastSeenMode
-                                        switcherLastSeenMode = currentViewMode
-                                    }
-                                }
-                                // Double-tap on a pill: back to the page shown before (closing the overview if a tap opened it)
+                                // A switcher Back follows the same caller without creating a new visit.
                                 val switcherNavigateBack: () -> Unit = {
-                                    val target = switcherBackTarget
-                                    when {
-                                        target == null || target == currentViewMode -> Unit
-                                        target == AppViewMode.TERMINAL -> openTerminalFromSwitcher()
-                                        else -> {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = target
-                                        }
-                                    }
-                                    // after the page change, so the overview on screen isn't pictured as the page that was left
-                                    showPageOverview = false
+                                    if (showPageOverview) showPageOverview = false
+                                    else if (history.hasCaller || history.top.isSettings) onBackPressedDispatcher.onBackPressed()
                                 }
                                 // A pill tap (overview mode): open the overview, picturing the shown page first; again closes it
                                 val togglePageOverview: () -> Unit = {
@@ -716,6 +876,9 @@ class MainActivity : ComponentActivity() {
                                         showPageOverview = true
                                     }
                                 }
+                                // A two-finger tap anywhere (see dispatchTouchEvent): same as a tap on the pill
+                                val currentTogglePageOverview by rememberUpdatedState(togglePageOverview)
+                                LaunchedEffect(Unit) { twoFingerTaps.collect { currentTogglePageOverview() } }
                                 val openPageFromOverview: (String) -> Unit = { id ->
                                     val mode = when (id) {
                                         "chat" -> AppViewMode.CHAT
@@ -725,13 +888,14 @@ class MainActivity : ComponentActivity() {
                                         "files" -> AppViewMode.FILES
                                         "run" -> AppViewMode.RUN
                                         "private" -> AppViewMode.PRIVATE_SPACE
+                                        "network" -> AppViewMode.NETWORK
+                                        "teams" -> AppViewMode.TEAMS
                                         else -> null
                                     }
                                     when {
                                         id == "terminal" -> openTerminalFromSwitcher()
-                                        mode != null && mode != currentViewMode -> {
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = mode
+                                        mode != null && mode != history.activeMode -> {
+                                            nav.open(mode)
                                         }
                                     }
                                     showPageOverview = false // after the page change (see switcherNavigateBack)
@@ -739,7 +903,7 @@ class MainActivity : ComponentActivity() {
                                 val pageOverviewScope = rememberCoroutineScope()
                                 ai.picodev.ui.components.PageOverview(
                                     visible = showPageOverview,
-                                    currentViewMode = currentViewMode,
+                                    currentViewMode = history.activeMode,
                                     items = floatingSwitcherItems,
                                     layout = pageOverviewLayout,
                                     chatWorking = chatViewModel.isStreaming,
@@ -754,48 +918,55 @@ class MainActivity : ComponentActivity() {
                                     keepScroll = pageOverviewKeepScroll
                                 )
                                 ai.picodev.ui.components.FloatingSwitcherWidget(
-                                    currentViewMode = currentViewMode,
+                                    currentViewMode = history.activeMode,
                                     orientation = floatingSwitcherOrientation,
                                     items = floatingSwitcherItems,
                                     autoCollapseTimeoutSec = floatingSwitcherAutoCollapseSec,
                                     savedPosXRatio = floatingSwitcherPosX,
                                     savedPosYRatio = floatingSwitcherPosY,
                                     handleIcon = floatingSwitcherHandleIcon,
-                                    scale = floatingSwitcherScale,
+                                    appearance = switcherAppearance,
                                     tapOpensOverview = switcherTapOpensOverview,
                                     onOpenOverview = togglePageOverview,
+                                    positionLocked = switcherLocked,
+                                    onPositionLockedChange = { locked ->
+                                        lifecycleScope.launch { switcherPrefs.saveFloatingSwitcherLocked(locked) }
+                                    },
+                                    edgeHandleStyle = switcherEdgeHandle,
+                                    showLockButtonInPanel = switcherShowLockButton,
+                                    longPressLockEnabled = switcherLongPressLock,
+                                    longPressLockMs = switcherLongPressLockMs,
                                     // the chat stays composed (moved off-screen) under other screens: use it only when shown
                                     bottomAreaTopPx = {
-                                        if (currentViewMode == AppViewMode.CHAT) chatBottomAreaTop.value else null
+                                        if (visibleMode == AppViewMode.CHAT && switcherKeepAboveInput) chatBottomAreaTop.value else null
                                     },
                                     onNavigateToChat = {
-                                        previousViewMode = currentViewMode
-                                        currentViewMode = AppViewMode.CHAT
+                                        nav.open(AppViewMode.CHAT)
                                     },
                                     onNavigateToIde = {
-                                        previousViewMode = currentViewMode
-                                        currentViewMode = AppViewMode.IDE
+                                        nav.open(AppViewMode.IDE)
                                     },
                                     onNavigateToBrowser = {
-                                        previousViewMode = currentViewMode
-                                        currentViewMode = AppViewMode.BROWSER
+                                        nav.open(AppViewMode.BROWSER)
                                     },
                                     onNavigateToTerminal = openTerminalFromSwitcher,
                                     onNavigateToNotes = {
-                                        previousViewMode = currentViewMode
-                                        currentViewMode = AppViewMode.NOTES
+                                        nav.open(AppViewMode.NOTES)
                                     },
                                     onNavigateToFiles = {
-                                        previousViewMode = currentViewMode
-                                        currentViewMode = AppViewMode.FILES
+                                        nav.open(AppViewMode.FILES)
                                     },
                                     onNavigateToRun = {
-                                        previousViewMode = currentViewMode
-                                        currentViewMode = AppViewMode.RUN
+                                        nav.open(AppViewMode.RUN)
                                     },
                                     onNavigateToPrivateSpace = {
-                                        previousViewMode = currentViewMode
-                                        currentViewMode = AppViewMode.PRIVATE_SPACE
+                                        nav.open(AppViewMode.PRIVATE_SPACE)
+                                    },
+                                    onNavigateToNetwork = {
+                                        nav.open(AppViewMode.NETWORK)
+                                    },
+                                    onNavigateToTeams = {
+                                        nav.open(AppViewMode.TEAMS)
                                     },
                                     onNavigateBack = switcherNavigateBack,
                                     onPositionSaved = { x, y ->
@@ -807,18 +978,24 @@ class MainActivity : ComponentActivity() {
                                 if (overviewPillEnabled) {
                                     val overviewPillScope = rememberCoroutineScope()
                                     ai.picodev.ui.components.FloatingSwitcherWidget(
-                                        currentViewMode = currentViewMode,
+                                        currentViewMode = history.activeMode,
                                         orientation = floatingSwitcherOrientation,
                                         items = floatingSwitcherItems,
                                         autoCollapseTimeoutSec = 0,
                                         savedPosXRatio = overviewPillPosX,
                                         savedPosYRatio = overviewPillPosY,
                                         handleIconOverride = ai.picodev.ui.components.PageOverviewPillIcon,
-                                        scale = overviewPillScale,
+                                        appearance = ai.picodev.data.preferences.SwitcherAppearance(pillScale = overviewPillScale),
                                         tapOpensOverview = true,
                                         onOpenOverview = togglePageOverview,
+                                        positionLocked = switcherLocked,
+                                        onPositionLockedChange = { locked ->
+                                            lifecycleScope.launch { switcherPrefs.saveFloatingSwitcherLocked(locked) }
+                                        },
+                                        longPressLockEnabled = switcherLongPressLock,
+                                        longPressLockMs = switcherLongPressLockMs,
                                         bottomAreaTopPx = {
-                                            if (currentViewMode == AppViewMode.CHAT) chatBottomAreaTop.value else null
+                                            if (visibleMode == AppViewMode.CHAT && switcherKeepAboveInput) chatBottomAreaTop.value else null
                                         },
                                         // it never opens the icon panel
                                         onNavigateToChat = {},
@@ -836,15 +1013,14 @@ class MainActivity : ComponentActivity() {
                                         authPreferences = chatViewModel.authPreferences,
                                         onOpenTerminal = {
                                             showSwitcherToolsInstall = false
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.TERMINAL
+                                            nav.open(AppViewMode.TERMINAL)
                                         },
                                         onDismiss = { showSwitcherToolsInstall = false }
                                     )
                                 }
 
                                 // Commands running: the screen stays on, and on other screens a bubble shows them (tap → Run)
-                                ai.picodev.ui.run.RunBubbleHost(isRunScreen = currentViewMode == AppViewMode.RUN)
+                                ai.picodev.ui.run.RunBubbleHost(isRunScreen = visibleMode == AppViewMode.RUN)
 
                                 // the built-in video player, full screen (from chat videos, tapped paths and Files)
                                 ai.picodev.ui.components.FullscreenVideoHost()
@@ -861,23 +1037,20 @@ class MainActivity : ComponentActivity() {
                                             shareScope.launch {
                                                 when (val r = ai.picodev.data.files.IdeFileLauncher.open(path, name, size)) {
                                                     is ai.picodev.data.files.IdeFileLauncher.Outcome.Opened -> {
-                                                        previousViewMode = currentViewMode
-                                                        currentViewMode = AppViewMode.IDE
+                                                        nav.open(AppViewMode.IDE)
                                                     }
                                                     is ai.picodev.data.files.IdeFileLauncher.Outcome.Failed ->
                                                         ai.picodev.ui.components.AppToastHelper.showToast(r.message, ai.picodev.ui.components.ChatToastType.ERROR)
                                                     is ai.picodev.data.files.IdeFileLauncher.Outcome.NeedsConfirm -> {
                                                         ai.picodev.data.files.ExplorerNav.open("screen", path.substringBeforeLast('/'))
-                                                        previousViewMode = currentViewMode
-                                                        currentViewMode = AppViewMode.FILES
+                                                        nav.open(AppViewMode.FILES)
                                                     }
                                                 }
                                             }
                                         },
                                         onShowInFiles = { folder ->
                                             ai.picodev.data.files.ExplorerNav.open("screen", folder)
-                                            previousViewMode = currentViewMode
-                                            currentViewMode = AppViewMode.FILES
+                                            nav.open(AppViewMode.FILES)
                                         },
                                         onDismiss = { ai.picodev.data.files.IncomingShare.clear() }
                                     )
@@ -891,6 +1064,8 @@ class MainActivity : ComponentActivity() {
 
                                 // questions only the user may answer (Jarvis' looser approval modes, the AI reply language…)
                                 ai.picodev.ui.components.UserConfirmHost()
+                                // "Add to home screen" anywhere: the icon dialog first (Settings, chats, browser, mini apps)
+                                ai.picodev.ui.homescreen.ShortcutIconHost(fallback = true)
 
                                 // Real-time floating live diagnostics overlay (JVM Threads, OkHttp queues, connections, lag)
                                 if (isFloatingDiagnosticsEnabled) {
@@ -899,6 +1074,11 @@ class MainActivity : ComponentActivity() {
                                             chatViewModel.setFloatingDiagnosticsEnabled(false)
                                         }
                                     )
+                                }
+
+                                // Developer options → CPU & processes (nothing at all while it is off)
+                                if (ai.picodev.data.debug.PerfMeter.enabled) {
+                                    ai.picodev.ui.components.PerfMeterOverlay()
                                 }
 
                                 // Floating Network Inspector Bubble (In-app draggable bubble across all screens)
@@ -914,9 +1094,18 @@ class MainActivity : ComponentActivity() {
                                     prefs = chatViewModel.authPreferences,
                                     agentWorking = chatViewModel.isCurrentChatActivelyRunning,
                                     onOpenSettings = {
-                                        chatViewModel.requestViewMode("CHAT")
-                                        chatViewModel.requestSettingsSection("PETS")
+                                        nav.settings(SettingsSection.PETS)
                                     }
+                                )
+
+                                // another chat needs you or has finished: a small banner at the top
+                                ai.picodev.ui.attention.AttentionBanner()
+
+                                // the "Is Pico Dev being good to you?" ask (Settings → Donate): after a reply finishes, days
+                                // into using the app, at most twice in all; nothing at start-up
+                                ai.picodev.ui.donate.DonateAskHost(
+                                    prefs = chatViewModel.authPreferences,
+                                    working = chatViewModel.isCurrentChatActivelyRunning
                                 )
 
                                 // Global Network Inspector Dialog
@@ -926,28 +1115,139 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                // Centralized In-App Update Dialog
-                                pendingUpdateInfo?.let { updateInfo ->
-                                    ai.picodev.ui.updater.AppUpdateDialog(
-                                        updateInfo = updateInfo,
-                                        onDismiss = { pendingUpdateInfo = null }
-                                    )
+                                // The start-up notices, one at a time, a moment apart, never over another dialog (and never during
+                                // the first setup, which is on screen instead): the app's update, beta updates turned off, the
+                                // settings file rebuilt, the community language's update, then the ones for people who used the
+                                // app before the setup existed: the security review and the Terminal icon. Termux updates come last.
+                                // StartupGate holds the agy update question and menu tip until the queue is quiet.
+                                val noticeScope = rememberCoroutineScope()
+                                val prefsForNotices = chatViewModel.authPreferences
+                                val linuxPeriod = dueTermuxUpdatePeriod(prefsForNotices)
+                                var answeredPeriod by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+                                val linuxDue = linuxPeriod != null && linuxPeriod != answeredPeriod
+                                val linuxUpdate by TermuxSystemUpdate.state.collectAsState()
+                                var updateView by LocalUpdateView.current
+                                val securityReviewDone by prefsForNotices.hasCompletedSecurityReview.collectAsState(initial = true)
+                                val launcherQuestionDone by prefsForNotices.hasSeenTerminalLauncherOnboarding.collectAsState(initial = true)
+                                val savedLauncherStyle by prefsForNotices.terminalLauncherStyle.collectAsState(
+                                    initial = ai.picodev.data.preferences.TerminalLauncherManager.STYLE_PICOTERM
+                                )
+                                val gemmyIntroDone by prefsForNotices.hasSeenGemmyIntro.collectAsState(initial = true)
+                                // "Meet Gemmy" isn't asked after the setup any more (new users pick it on the setup's "Make it
+                                // yours" page). Someone from before who never answered it never saw Gemmy: it is marked as
+                                // answered with Gemmy off, so Settings → Pets' switch works for them (the pet needs both).
+                                LaunchedEffect(setupDone, gemmyIntroDone) {
+                                    if (setupDone && !gemmyIntroDone) {
+                                        prefsForNotices.setGemmyEnabled(false)
+                                        prefsForNotices.setHasSeenGemmyIntro(true)
+                                    }
                                 }
-
-                                // A newer version of the community language on screen (never together with the app's)
-                                if (languageUpdateTurn && pendingUpdateInfo == null) languageUpdateOffer?.let { offer ->
-                                    ai.picodev.ui.updater.LanguageUpdateDialog(
-                                        offer = offer,
-                                        onNotNow = { ai.picodev.i18n.LanguageUpdateCheck.notNow(this@MainActivity) },
-                                        onDone = { ai.picodev.i18n.LanguageUpdateCheck.clear() }
-                                    )
+                                // answered now (their saved flag follows a moment later)
+                                var answeredNotices by remember { mutableStateOf(emptySet<String>()) }
+                                val otherDialogOpen = showNetworkInspectorDialog || showSwitcherToolsInstall ||
+                                    incomingFiles != null || updateView == UpdateView.EXPANDED
+                                val dueNotice: String? = when {
+                                    !appUpdateCheckDone -> null
+                                    pendingUpdateInfo != null -> "update"
+                                    showBetaOffNotice -> "beta_off"
+                                    settingsResetNotice -> "settings_reset"
+                                    languageUpdateOffer != null -> "language"
+                                    !securityReviewDone && "security" !in answeredNotices -> "security"
+                                    !launcherQuestionDone && "terminal_icon" !in answeredNotices -> "terminal_icon"
+                                    linuxDue && !linuxUpdate.running -> "termux_update"
+                                    else -> null
                                 }
+                                var shownNotice by remember { mutableStateOf<String?>(null) }
+                                LaunchedEffect(dueNotice, otherDialogOpen) {
+                                    if (dueNotice == null || otherDialogOpen) {
+                                        shownNotice = null
+                                        return@LaunchedEffect
+                                    }
+                                    if (shownNotice != dueNotice) {
+                                        // a calm moment first (and after the one before closed: not the same dialog coming back)
+                                        shownNotice = null
+                                        kotlinx.coroutines.delay(if (dueNotice == "update") 300 else 700)
+                                        shownNotice = dueNotice
+                                    }
+                                }
+                                SideEffect {
+                                    ai.picodev.ui.onboarding.StartupGate.set(appUpdateCheckDone && dueNotice == null && shownNotice == null && !otherDialogOpen)
+                                }
+                                when (shownNotice) {
+                                    "termux_update" -> if (linuxDue && !linuxUpdate.running && !otherDialogOpen) {
+                                        TermuxUpdatePrompt(
+                                            prefsForNotices, reminder = true,
+                                            onStart = {
+                                                answeredPeriod = linuxPeriod
+                                                TermuxSystemUpdate.start(applicationContext, prefsForNotices)
+                                                updateView = UpdateView.EXPANDED
+                                            },
+                                            onDismiss = { answeredPeriod = linuxPeriod }
+                                        )
+                                    }
+                                    "update" -> pendingUpdateInfo?.let { updateInfo ->
+                                        ai.picodev.ui.updater.AppUpdateDialog(
+                                            updateInfo = updateInfo,
+                                            onDismiss = { pendingUpdateInfo = null }
+                                        )
+                                    }
+                                    // beta updates turned off by this stable version (once)
+                                    "beta_off" -> ai.picodev.ui.updater.BetaOffNoticeDialog(onDismiss = {
+                                        ai.picodev.data.updater.BetaUpdates.offNoticeShown(this@MainActivity)
+                                        showBetaOffNotice = false
+                                    })
+                                    // the settings file was damaged and rebuilt (once)
+                                    "settings_reset" -> ai.picodev.ui.components.SettingsResetNoticeDialog(onDismiss = {
+                                        prefsForNotices.dismissSettingsResetNotice()
+                                    })
+                                    // a newer version of the community language on screen
+                                    "language" -> languageUpdateOffer?.let { offer ->
+                                        ai.picodev.ui.updater.LanguageUpdateDialog(
+                                            offer = offer,
+                                            onNotNow = { ai.picodev.i18n.LanguageUpdateCheck.notNow(this@MainActivity) },
+                                            onDone = { ai.picodev.i18n.LanguageUpdateCheck.clear() }
+                                        )
+                                    }
+                                    "security" -> ai.picodev.ui.onboarding.SecurityReviewDialog(
+                                        onComplete = {
+                                            answeredNotices = answeredNotices + "security"
+                                            noticeScope.launch { prefsForNotices.setHasCompletedSecurityReview(true) }
+                                        }
+                                    )
+                                    // the separate Terminal icon became opt-in: asked again once, "hidden" preselected
+                                    "terminal_icon" -> ai.picodev.ui.onboarding.TerminalLauncherOnboardingDialog(
+                                        initialEnabled = remember { ai.picodev.data.preferences.TerminalLauncherManager.isLauncherEnabled(this@MainActivity) },
+                                        initialStyle = remember(savedLauncherStyle) {
+                                            ai.picodev.data.preferences.TerminalLauncherManager.getLauncherStyle(this@MainActivity, savedLauncherStyle)
+                                        },
+                                        onConfirm = { enabled, style ->
+                                            answeredNotices = answeredNotices + "terminal_icon"
+                                            noticeScope.launch {
+                                                prefsForNotices.setTerminalLauncherEnabled(enabled)
+                                                prefsForNotices.setTerminalLauncherStyle(style)
+                                                prefsForNotices.setHasSeenTerminalLauncherOnboarding(true)
+                                                ai.picodev.data.preferences.TerminalLauncherManager.applyLauncherSetting(this@MainActivity, enabled, style)
+                                            }
+                                        },
+                                        onDismiss = {
+                                            answeredNotices = answeredNotices + "terminal_icon"
+                                            noticeScope.launch { prefsForNotices.setHasSeenTerminalLauncherOnboarding(true) }
+                                        }
+                                    )
+                                    else -> Unit
+                                }
+                            }
                             }
                         }
                     }
+                    }
+                    ai.picodev.ui.vscreen.VScreenOverlay()
                 }
             }
+            }
         }
+        // Guards Android's copy/paste bar bug (crash in LocalFloatingToolbarPopup), see SafeActionModeLayout
+        ai.picodev.ui.components.SafeActionModeLayout.wrapContent(this)
     }
 
 
@@ -962,20 +1262,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (mainReady) ai.picodev.data.local.LocalServerManager.onChatVisible(applicationContext)
+    }
+
     override fun onResume() {
         super.onResume()
+        if (!mainReady) return
         instanceRef = java.lang.ref.WeakReference(this)
-        if (ai.picodev.ui.components.PermissionUtils.hasNotificationPermission(this)) {
-            ai.picodev.data.service.PicoDevService.start(this, fromForeground = true)
-            ai.picodev.data.local.LocalServerManager.autoStartOnAppLaunch(this)
+        // the app text size was changed in the floating chat's Settings: start again with it
+        if (ai.picodev.theme.AppFontScale.read(this) != appFontScaleSaved) {
+            recreate()
+            return
         }
+        ai.picodev.data.service.PicoDevService.startForChatScreen(this)
+        // the chroot's DNS: a network switch the callback missed while Pico Dev was in the background (no root call when unchanged)
+        val chroot = ai.picodev.data.local.chroot.ChrootManager
+        if (chroot.isActiveNow()) chroot.scope.launch { chroot.refreshDns(applicationContext) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!mainReady) {
+            // A launcher tap must not discard a pending file or share request.
+            if (intent.action != Intent.ACTION_MAIN) setIntent(intent)
+            return
+        }
         handleIncomingFileIntent(intent)
         handleJarvisIntent(intent)
         handleVoiceCallIntent(intent)
+        // the capture notification's tap: the Network page (also on a cold start, through the first page shown)
+        if (ai.picodev.ui.netcap.NetFloating.handleIntent(intent)) chatViewModel.requestViewMode("NETWORK")
+        if (ai.picodev.data.media.YouTubeMediaSessionManager.handleNotificationIntent(intent)) chatViewModel.requestViewMode("BROWSER")
         ai.picodev.data.homescreen.HomeRouter.handle(this, chatViewModel, intent)
     }
 
@@ -989,8 +1308,10 @@ class MainActivity : ComponentActivity() {
         if (!prefs.takeTerminalLauncherResetSync()) return
         val launcher = ai.picodev.data.preferences.TerminalLauncherManager
         if (!launcher.isLauncherEnabled(this)) return
-        launcher.applyLauncherSetting(this, enabled = false, style = launcher.getLauncherStyle(this))
+        val previousStyle = launcher.getLauncherStyle(this)
+        launcher.applyLauncherSetting(this, enabled = false, style = previousStyle)
         lifecycleScope.launch {
+            prefs.setTerminalLauncherStyle(previousStyle)
             prefs.setTerminalLauncherEnabled(false)
             prefs.setHasSeenTerminalLauncherOnboarding(false)
         }
@@ -1017,8 +1338,10 @@ class MainActivity : ComponentActivity() {
         ai.picodev.data.voice.VoiceCallLauncher.requestStart()
     }
 
+    private var incomingFileJob: kotlinx.coroutines.Job? = null
+
     /**
-     * Files opened with or shared to Pico Dev. Shared conversations (.picodev) import directly; everything else (one file,
+     * Files opened with or shared to PicoDev. Shared conversations (.picodev) import directly; everything else (one file,
      * many files, or plain text / code) asks first: open in the code editor, preview, or save to a folder.
      */
     private fun handleIncomingFileIntent(intent: Intent?) {
@@ -1039,44 +1362,49 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val items = uris.map { share.describe(this, it, intent.type) }
-        if (items.size == 1) {
-            val item = items.first()
-            val lower = item.name.lowercase()
-            if (lower.endsWith(".picodev")) {
-                chatViewModel.loadSharedConversationFromUri(this, item.uri!!, item.name)
-                return
+        incomingFileJob?.cancel()
+        incomingFileJob = lifecycleScope.launch {
+            val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                uris.map { share.describe(this@MainActivity, it, intent.type) }
             }
-            // a mini app package opened with / shared to "Pico Dev" instead of "Mini app installer": install it
-            if (lower.endsWith(".agapp") || intent.type == ai.picodev.data.miniapps.MiniAppSigning.MIME) {
-                val install = Intent(this, ai.picodev.ui.miniapps.MiniAppInstallActivity::class.java).setAction(Intent.ACTION_VIEW)
-                    .setDataAndType(item.uri, ai.picodev.data.miniapps.MiniAppSigning.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                // a private uri got here only from Pico Dev itself (checked above): the installer may open it too
-                if (ai.picodev.data.files.IncomingUriGuard.isPicoDevPrivate(this, item.uri!!)) ai.picodev.data.files.IncomingUriGuard.signOwn(this, install)
-                startActivity(install)
-                return
-            }
-            // exported trajectories can arrive without the .picodev name: peek at the header
-            val kind = item.kind
-            if (kind == ai.picodev.data.files.FileKind.DATA || kind == ai.picodev.data.files.FileKind.TEXT ||
-                kind == ai.picodev.data.files.FileKind.BINARY
-            ) {
-                val header = try {
-                    contentResolver.openInputStream(item.uri!!)?.bufferedReader(Charsets.UTF_8)?.use {
-                        val chars = CharArray(150)
-                        val read = it.read(chars, 0, 150)
-                        if (read > 0) String(chars, 0, read) else ""
-                    } ?: ""
-                } catch (_: Exception) {
-                    ""
+            if (items.size == 1) {
+                val item = items.first()
+                val lower = item.name.lowercase()
+                if (lower.endsWith(".picodev")) {
+                    chatViewModel.loadSharedConversationFromUri(this@MainActivity, item.uri!!, item.name)
+                    return@launch
                 }
-                if (header.contains("\"picodev_trajectory\"")) {
-                    chatViewModel.loadSharedConversationFromUri(this, item.uri!!, item.name)
-                    return
+                // a mini app package opened with / shared to "Pico Dev" instead of "Mini app installer": install it
+                if (lower.endsWith(".agapp") || intent.type == ai.picodev.data.miniapps.MiniAppSigning.MIME) {
+                    val install = Intent(this@MainActivity, ai.picodev.ui.miniapps.MiniAppInstallActivity::class.java).setAction(Intent.ACTION_VIEW)
+                        .setDataAndType(item.uri, ai.picodev.data.miniapps.MiniAppSigning.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    // a private uri got here only from Pico Dev itself (checked above): the installer may open it too
+                    if (ai.picodev.data.files.IncomingUriGuard.isPicoDevPrivate(this@MainActivity, item.uri!!)) ai.picodev.data.files.IncomingUriGuard.signOwn(this@MainActivity, install)
+                    startActivity(install)
+                    return@launch
+                }
+                // exported trajectories can arrive without the .picodev name: peek at the header
+                val kind = item.kind
+                if (kind == ai.picodev.data.files.FileKind.DATA || kind == ai.picodev.data.files.FileKind.TEXT ||
+                    kind == ai.picodev.data.files.FileKind.BINARY
+                ) {
+                    val header = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            contentResolver.openInputStream(item.uri!!)?.bufferedReader(Charsets.UTF_8)?.use {
+                                val chars = CharArray(150)
+                                val read = it.read(chars, 0, chars.size)
+                                if (read > 0) String(chars, 0, read) else ""
+                            }.orEmpty()
+                        }.getOrDefault("")
+                    }
+                    if (header.contains("\"picodev_trajectory\"")) {
+                        chatViewModel.loadSharedConversationFromUri(this@MainActivity, item.uri!!, item.name)
+                        return@launch
+                    }
                 }
             }
+            share.offer(items)
         }
-        share.offer(items)
     }
 
     /** "Open in code editor" from the share dialog. */

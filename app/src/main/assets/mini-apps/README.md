@@ -64,7 +64,7 @@ only renders. Everything else is native and gated by permissions the user grants
 
 An app can only use what it declares, and the user grants each declared permission (like Android). Undeclared or
 denied capabilities reject with a `DOMException` named `NotAllowedError`. The app's private `data/` folder,
-`localStorage`, `picodev.storage`, IndexedDB and the native UI need no permission.
+`localStorage`, `PicoDev.storage`, IndexedDB and the native UI need no permission.
 
 | Name | Declaration | Gives |
 |---|---|---|
@@ -94,7 +94,7 @@ denied capabilities reject with a `DOMException` named `NotAllowedError`. The ap
 - Each folder is its own permission (`storage:<path>`): the user can allow some folders and not others. The access
   comes from the manifest only, the user just allows or denies it: `read` (read, list), `write` (create, change,
   delete; no reading), `readwrite`.
-- `pick`: the app may call `picodev.fs.pickFolder()`; the user then chooses any folder in Pico Dev's file explorer and
+- `pick`: the app may call `PicoDev.fs.pickFolder()`; the user then chooses any folder in Pico Dev's file explorer and
   the app gets that access to it.
 - In the list form (`"permissions": ["storage"]`) storage is ignored: name the folders.
 - `"storage": true` (or `{"full": true, "access": "read"}`) asks for **all files**. That, a folder like `~/`, `/sdcard`,
@@ -110,14 +110,14 @@ Apps of one developer can share files, like Android apps with the same sharedUse
 permission prompt:
 
 ```js
-await picodev.fs.write('app:com.you.notes/inbox/todo.txt', 'from Tasks');
-const list = await picodev.fs.list('app:com.you.notes/inbox');
-const groups = (await picodev.fs.folders()).filter(f => f.source === 'shared'); // [{path: 'app:com.you.notes', app: {id, name}}]
+await PicoDev.fs.write('app:com.you.notes/inbox/todo.txt', 'from Tasks');
+const list = await PicoDev.fs.list('app:com.you.notes/inbox');
+const groups = (await PicoDev.fs.folders()).filter(f => f.source === 'shared'); // [{path: 'app:com.you.notes', app: {id, name}}]
 ```
 
 - Installed apps share only with installed apps signed with the **same key**: a package whose `shared_id` group already
   has an app signed by another key is not installed. Development apps share only with other development apps.
-- Only the `data/` folder is shared (`picodev.storage`, IndexedDB and cookies stay per app). Uninstalling an app deletes
+- Only the `data/` folder is shared (`PicoDev.storage`, IndexedDB and cookies stay per app). Uninstalling an app deletes
   its `data/` for the whole group.
 - The install screen and App info show which apps share data.
 
@@ -127,109 +127,109 @@ Widening a permission in the manifest (more hosts, ports or access) asks the use
 keeps the user's choice. Ignored or suspicious manifest entries are printed as warnings in the app's console.
 
 Ask for the least you need. Most apps need no network at all. States are `granted`, `denied` and `prompt`
-(the user hasn't decided yet: the first use or `picodev.permissions.request()` shows a native prompt).
+(the user hasn't decided yet: the first use or `PicoDev.permissions.request()` shows a native prompt).
 
 ## The Pico Dev API
 
 ```js
-picodev.app      // {id, name, version, origin}
-picodev.page     // {id, path, params, root, background}: params = the query string as an object; root = the first page; background = a background task
-picodev.ready    // Promise. Calls made earlier are queued, so awaiting is optional
-picodev.theme    // {dark, colors: {primary: '#rrggbb', ...}}, also live CSS variables --ag-*
-picodev.on(event, fn) / picodev.off(event, fn)
+PicoDev.app      // {id, name, version, origin}
+PicoDev.page     // {id, path, params, root, background}: params = the query string as an object; root = the first page; background = a background task
+PicoDev.ready    // Promise. Calls made earlier are queued, so awaiting is optional
+PicoDev.theme    // {dark, colors: {primary: '#rrggbb', ...}}, also live CSS variables --ag-*
+PicoDev.on(event, fn) / PicoDev.off(event, fn)
 //   'theme' (theme changed) · 'resume' / 'pause' (page shown/hidden) · 'storage' ({key}: another page changed a key)
 //   'permission' ({name, state})
 
 // Key-value storage: synchronous, JSON values, native, shared by every page of the app
-picodev.storage.get(key, fallback?) · set(key, value) · remove(key) · keys() · clear()
+PicoDev.storage.get(key, fallback?) · set(key, value) · remove(key) · keys() · clear()
 
 // Files: "data/..." = the app's private folder (always allowed); "~/..." or "/sdcard/..." need a granted storage folder
-await picodev.fs.read(path, {encoding: 'utf8' | 'base64'}?)   // string
-await picodev.fs.readJSON(path)
-await picodev.fs.write(path, stringOrArrayBufferOrUint8ArrayOrBlob, {append}?)
-await picodev.fs.writeJSON(path, value)
-await picodev.fs.list(path)      // [{name, path, type: 'file' | 'dir', size, mtime}]
-await picodev.fs.stat(path)      // {name, path, type, size, mtime} or null
-await picodev.fs.exists(path)
-await picodev.fs.mkdir(path) · delete(path, {recursive}?) · move(from, to)
-picodev.fs.url(path)             // URL for <img>, <video> or fetch, streamed natively
-await picodev.fs.pick({accept: 'image/*', multiple}?)   // native picker → [{name, path, size, type}], copied into data/imports/
-picodev.fs.url(path, {thumb: 320}) // a native JPEG thumbnail (photos, HEIC, video frames), cached: use it for grids
-await picodev.fs.pickFolder()        // Pico Dev's file explorer → {path, access} | null (needs "pick" in the manifest)
-await picodev.fs.folders()           // [{path, access, source: "own" | "shared" | "manifest" | "picked"}]
-await picodev.fs.forgetFolder(path?) // give back a picked folder
+await PicoDev.fs.read(path, {encoding: 'utf8' | 'base64'}?)   // string
+await PicoDev.fs.readJSON(path)
+await PicoDev.fs.write(path, stringOrArrayBufferOrUint8ArrayOrBlob, {append}?)
+await PicoDev.fs.writeJSON(path, value)
+await PicoDev.fs.list(path)      // [{name, path, type: 'file' | 'dir', size, mtime}]
+await PicoDev.fs.stat(path)      // {name, path, type, size, mtime} or null
+await PicoDev.fs.exists(path)
+await PicoDev.fs.mkdir(path) · delete(path, {recursive}?) · move(from, to)
+PicoDev.fs.url(path)             // URL for <img>, <video> or fetch, streamed natively
+await PicoDev.fs.pick({accept: 'image/*', multiple}?)   // native picker → [{name, path, size, type}], copied into data/imports/
+PicoDev.fs.url(path, {thumb: 320}) // a native JPEG thumbnail (photos, HEIC, video frames), cached: use it for grids
+await PicoDev.fs.pickFolder()        // Pico Dev's file explorer → {path, access} | null (needs "pick" in the manifest)
+await PicoDev.fs.folders()           // [{path, access, source: "own" | "shared" | "manifest" | "picked"}]
+await PicoDev.fs.forgetFolder(path?) // give back a picked folder
 
 // Permissions
-picodev.permissions.all()            // {name: state} for every declared permission
-picodev.permissions.query(name)      // 'granted' | 'denied' | 'prompt' | 'undeclared'
-await picodev.permissions.request(name)   // shows the native prompt → 'granted' | 'denied' | 'undeclared'
+PicoDev.permissions.all()            // {name: state} for every declared permission
+PicoDev.permissions.query(name)      // 'granted' | 'denied' | 'prompt' | 'undeclared'
+await PicoDev.permissions.request(name)   // shows the native prompt → 'granted' | 'denied' | 'undeclared'
 
 // Native UI
-picodev.ui.toast(text, {long}?)
-await picodev.ui.alert(msg | {title, message, ok})
-await picodev.ui.confirm(msg | {title, message, ok, cancel, destructive})   // boolean
-await picodev.ui.prompt(msg | {title, message, value, placeholder, ok, cancel})   // string or null
-await picodev.ui.sheet({title, items: [{id, label, icon?, destructive?}]})   // chosen id or null; icon = emoji
-await picodev.ui.pickDate({value?: 'YYYY-MM-DD', title?})   // string or null
-await picodev.ui.pickTime({value?: 'HH:MM'})                // string or null
-picodev.ui.viewMedia({items, index})  // native full-screen photo/video viewer: swipe, pinch/double-tap zoom, system video
+PicoDev.ui.toast(text, {long}?)
+await PicoDev.ui.alert(msg | {title, message, ok})
+await PicoDev.ui.confirm(msg | {title, message, ok, cancel, destructive})   // boolean
+await PicoDev.ui.prompt(msg | {title, message, value, placeholder, ok, cancel})   // string or null
+await PicoDev.ui.sheet({title, items: [{id, label, icon?, destructive?}]})   // chosen id or null; icon = emoji
+await PicoDev.ui.pickDate({value?: 'YYYY-MM-DD', title?})   // string or null
+await PicoDev.ui.pickTime({value?: 'HH:MM'})                // string or null
+PicoDev.ui.viewMedia({items, index})  // native full-screen photo/video viewer: swipe, pinch/double-tap zoom, system video
                                      // player, share. items: paths, https URLs or {src, type: 'image'|'video', title} → {index}
-picodev.ui.statusBar({color})        // any CSS color; icon contrast is automatic
+PicoDev.ui.statusBar({color})        // any CSS color; icon contrast is automatic
 
 // Device
-picodev.device.haptic(kind)          // 'light' | 'medium' | 'heavy' | 'selection' | 'success' | 'warning' | 'error'
-await picodev.device.share({title, text, url})
-await picodev.device.copy(text)
-await picodev.device.paste()         // needs `clipboard`
-picodev.device.openUrl(url)          // opens in the system browser
-await picodev.device.status()        // {network: {online, type, metered}, battery: {level, charging, saver}}
-picodev.on('network', n => {}) · picodev.on('battery', b => {})   // while the app is on screen, when they change
-await picodev.device.info()          // {manufacturer, model, android, sdk, dark, locale}
+PicoDev.device.haptic(kind)          // 'light' | 'medium' | 'heavy' | 'selection' | 'success' | 'warning' | 'error'
+await PicoDev.device.share({title, text, url})
+await PicoDev.device.copy(text)
+await PicoDev.device.paste()         // needs `clipboard`
+PicoDev.device.openUrl(url)          // opens in the system browser
+await PicoDev.device.status()        // {network: {online, type, metered}, battery: {level, charging, saver}}
+PicoDev.on('network', n => {}) · PicoDev.on('battery', b => {})   // while the app is on screen, when they change
+await PicoDev.device.info()          // {manufacturer, model, android, sdk, dark, locale}
 
 // Notifications (need `notifications`): see "Notifications" below
-await picodev.notify.show({id, title, body, ...})   // → {id}; same id updates in place
-await picodev.notify.channel({id, name, importance, sound, vibrate, lights, badge})
-await picodev.notify.active() · dismiss(id?) · deleteChannel(id)
-picodev.on('notification', e => {})  // {id, action: "tap" | "dismiss" | <button id>, reply?, queued?}
+await PicoDev.notify.show({id, title, body, ...})   // → {id}; same id updates in place
+await PicoDev.notify.channel({id, name, importance, sound, vibrate, lights, badge})
+await PicoDev.notify.active() · dismiss(id?) · deleteChannel(id)
+PicoDev.on('notification', e => {})  // {id, action: "tap" | "dismiss" | <button id>, reply?, queued?}
 // Reminders: kept natively, they fire with the app closed and survive restarts and reboots. Same id = replaced.
-await picodev.notify.schedule({id?, title, body, at?, delay?, repeat?, exact?, ...any notify.show option})   // → {id, at, repeat}
+await PicoDev.notify.schedule({id?, title, body, at?, delay?, repeat?, exact?, ...any notify.show option})   // → {id, at, repeat}
 //   at:     Date | epoch ms | "HH:MM" (next time of day) | "2026-12-24T18:00" (local)
 //   delay:  ms or "10m" / "2h" / "1d"
 //   repeat: "daily" | "weekly" | "weekdays" | "hourly" | "2h" | {every: "30m"} | {days: ["mon", "thu"], time?: "08:00"}
 //           plus optional until (Date/ms) and count (fire N times)
 //   exact:  default true (on time even in Doze); false lets Android batch it
-await picodev.notify.list()          // scheduled reminders: [{id, title, body, repeat, at}]
-await picodev.notify.cancel(id) · picodev.notify.cancelAll()   // cancel reminders (and the shown notification)
+await PicoDev.notify.list()          // scheduled reminders: [{id, title, body, repeat, at}]
+await PicoDev.notify.cancel(id) · PicoDev.notify.cancelAll()   // cancel reminders (and the shown notification)
 
 // Cookies: each app has a permanent cookie jar, sent automatically (fetch credentials: 'omit' turns it off)
-await picodev.cookies.list(url?)     // [{name, value, domain, path, expires, session, secure, httpOnly}]
-await picodev.cookies.get(url, name)
-await picodev.cookies.set({url, name, value, path?, domain?, expires?: Date|ms, maxAge?: s, secure?, httpOnly?})
-await picodev.cookies.import(url, "a=1; b=2", {days?})   // a "Cookie:" header the user pasted (e.g. a login)
-await picodev.cookies.delete({url?, name?, path?}) · picodev.cookies.clear(url?)
+await PicoDev.cookies.list(url?)     // [{name, value, domain, path, expires, session, secure, httpOnly}]
+await PicoDev.cookies.get(url, name)
+await PicoDev.cookies.set({url, name, value, path?, domain?, expires?: Date|ms, maxAge?: s, secure?, httpOnly?})
+await PicoDev.cookies.import(url, "a=1; b=2", {days?})   // a "Cookie:" header the user pasted (e.g. a login)
+await PicoDev.cookies.delete({url?, name?, path?}) · PicoDev.cookies.clear(url?)
 
 // Background tasks (need `background` + the manifest's background script). See "Background tasks".
-await picodev.background.register(name, {every: "1h"} | {delay: "10m"} | {at: "07:30", repeat: "daily"}, ...)
-await picodev.background.list() · cancel(name?) · run(name)
-picodev.background.on(name, async (task) => {...})   // in the background script
+await PicoDev.background.register(name, {every: "1h"} | {delay: "10m"} | {at: "07:30", repeat: "daily"}, ...)
+await PicoDev.background.list() · cancel(name?) · run(name)
+PicoDev.background.on(name, async (task) => {...})   // in the background script
 
 // Navigation: every page is a native screen (slide in, swipe or back to return)
-picodev.nav.push(path, params?)      // path relative to the app root, e.g. nav.push('item.html', {id: 7})
-picodev.nav.back()                   // close this page
-picodev.nav.close()                  // close the whole app
-picodev.onBack(fn)                   // fn() returns true if it handled back (close your own panel, go to the first tab)
+PicoDev.nav.push(path, params?)      // path relative to the app root, e.g. nav.push('item.html', {id: 7})
+PicoDev.nav.back()                   // close this page
+PicoDev.nav.close()                  // close the whole app
+PicoDev.onBack(fn)                   // fn() returns true if it handled back (close your own panel, go to the first tab)
 
 // Pico Dev MCP tools (need `mcp:<server>`)
-await picodev.mcp.list(server)       // tools[]
-await picodev.mcp.call(server, tool, args)
+await PicoDev.mcp.list(server)       // tools[]
+await PicoDev.mcp.call(server, tool, args)
 
 // Dev
-picodev.dev.console()                // native console panel: every log and error, plus a JS input
-picodev.dev.devtools()               // Eruda devtools: elements, network, storage
-picodev.reload()
+PicoDev.dev.console()                // native console panel: every log and error, plus a JS input
+PicoDev.dev.devtools()               // Eruda devtools: elements, network, storage
+PicoDev.reload()
 
 // Threads (see "Threads" below)
-picodev.thread.run(fn, args?) · map(items, fn) · pool(size) · cores
+PicoDev.thread.run(fn, args?) · map(items, fn) · pool(size) · cores
 ```
 
 ## Standard web APIs, routed natively
@@ -245,16 +245,16 @@ Write ordinary web code. These are handled natively behind the scenes:
   clearing the WebView's data.
 - **`indexedDB`** is native SQLite (the standard API, plus libraries like `idb`). Booleans are not valid IndexedDB
   keys, so index `0`/`1` instead.
-- **`alert()` / `confirm()` / `prompt()`** show native dialogs. In new code prefer `picodev.ui.*` (async, with titles).
+- **`alert()` / `confirm()` / `prompt()`** show native dialogs. In new code prefer `PicoDev.ui.*` (async, with titles).
 - **`<input type="file">`** opens the native picker.
 - **`console.*`**, uncaught errors and unhandled rejections go to the native console panel and the log file.
 - **`new Worker(...)`** (classic, `{type: 'module'}` or a `blob:` URL) works too: the SDK is put into every worker, so
-  `fetch`, XHR, `WebSocket`, `EventSource`, `indexedDB` (the same databases as the page) and `picodev.fs` / `mcp` /
+  `fetch`, XHR, `WebSocket`, `EventSource`, `indexedDB` (the same databases as the page) and `PicoDev.fs` / `mcp` /
   `notify` / `thread` work inside it, with the same permissions. `importScripts` and module `import` of your own files
   work. Not in workers: `localStorage` (no browser has it there) and the UI APIs. `SharedArrayBuffer` is not available
   (Android WebView doesn't support cross-origin isolation), so threads share data by messages, not memory.
 
-## Threads: `picodev.thread`
+## Threads: `PicoDev.thread`
 
 Heavy work (parsing, image processing, search, math) goes on other CPU cores, so the UI never stutters. Each thread is
 a real OS thread with its own V8 engine; a pool sized to the phone (cores − 1) is started on first use and reused.
@@ -262,20 +262,20 @@ a real OS thread with its own V8 engine; a pool sized to the phone (cores − 1)
 ```js
 // Runs on another core. The function is copied to the thread as source code:
 // it can't use variables from outside it, so pass everything in as arguments.
-const sum = await picodev.thread.run((a, b) => a + b, [2, 40]);
+const sum = await PicoDev.thread.run((a, b) => a + b, [2, 40]);
 
 // Spread a list over all cores; results come back in order
-const sizes = await picodev.thread.map(urls, async (url) => (await (await fetch(url)).arrayBuffer()).byteLength);
+const sizes = await PicoDev.thread.map(urls, async (url) => (await (await fetch(url)).arrayBuffer()).byteLength);
 
 // Your own pool (e.g. 2 threads for background work); close it when done
-const pool = picodev.thread.pool(2);
+const pool = PicoDev.thread.pool(2);
 await pool.run(fn, [args]);
 pool.close();
 
-picodev.thread.cores   // number of CPU cores
+PicoDev.thread.cores   // number of CPU cores
 ```
 
-Inside a thread the function may be `async` and may use `fetch`, `indexedDB` and `picodev.fs`. A thrown error rejects
+Inside a thread the function may be `async` and may use `fetch`, `indexedDB` and `PicoDev.fs`. A thrown error rejects
 the promise with the same name and message. Arguments and results are copied (structured clone); an `ArrayBuffer` or
 typed array returned is moved without copying. For a long-running thread with its own message protocol, use a normal
 `new Worker('worker.js')`.
@@ -284,11 +284,11 @@ typed array returned is moved without copying. For a long-running thread with it
 
 ```js
 // send: the user picks the app (mini apps that accept it, or "Other apps…" = Android's share sheet)
-await picodev.intent.send({ action: 'share', path: '/sdcard/DCIM/x.jpg', title: 'Sunset' });   // → {to}
-await picodev.intent.send({ action: 'share', text: 'Hello', url: 'https://example.com' });
+await PicoDev.intent.send({ action: 'share', path: '/sdcard/DCIM/x.jpg', title: 'Sunset' });   // → {to}
+await PicoDev.intent.send({ action: 'share', text: 'Hello', url: 'https://example.com' });
 // receive (declare "intents" in the manifest)
-picodev.on('intent', (it) => { /* {action, type, text?, url?, path?, title?, data?, from: {id, name}} */ });
-picodev.intent.current   // the last one received
+PicoDev.on('intent', (it) => { /* {action, type, text?, url?, path?, title?, data?, from: {id, name}} */ });
+PicoDev.intent.current   // the last one received
 ```
 A file goes along as a one-day read grant for that file only: copy it into your `data/` if you keep it. Android's
 share sheet has "Mini app" too: what's shared there arrives the same way (files copied into `data/inbox/`).
@@ -299,14 +299,14 @@ Links `picodev-miniapp://app/<id>/<path>?a=1` open the app and arrive as `{actio
 Native Android notifications, as an installed app has them. The same `id` updates a notification in place.
 
 ```js
-await picodev.notify.channel({ id: 'timer', name: 'Running timer', importance: 'low', sound: false });
-await picodev.notify.show({
+await PicoDev.notify.channel({ id: 'timer', name: 'Running timer', importance: 'low', sound: false });
+await PicoDev.notify.show({
   id: 'timer', channel: 'timer', ongoing: true, color: '#C62828',
   title: 'Focus', body: 'Ends at 14:25',
   countdown: endTime,                        // the system ticks it: no updates needed
   actions: [{ id: 'pause', title: 'Pause', open: false }, { id: 'skip', title: 'Skip', open: false }],
 });
-picodev.on('notification', (e) => { if (e.action === 'pause') pause(); });
+PicoDev.on('notification', (e) => { if (e.action === 'pause') pause(); });
 ```
 
 | Option | Meaning |
@@ -331,7 +331,7 @@ picodev.on('notification', (e) => { if (e.action === 'pause') pause(); });
 | `group`, `groupSummary` | Bundle the app's notifications together. Without a group each notification stands alone (never mixed with other apps') |
 | `number` | Badge count |
 | `timeout` | Remove after this many ms |
-| `actions` | Up to 3 buttons `{id, title, open?, reply?}`. `open: false` doesn't open the app: the event goes to the app if it is on screen, else to its background script (`picodev.background.on('notification', task => task.data)`), else when it opens. `reply: {placeholder}` adds a text box; the text comes as `e.reply` |
+| `actions` | Up to 3 buttons `{id, title, open?, reply?}`. `open: false` doesn't open the app: the event goes to the app if it is on screen, else to its background script (`PicoDev.background.on('notification', task => task.data)`), else when it opens. `reply: {placeholder}` adds a text box; the text comes as `e.reply` |
 | `tapAction` | Event action for a tap on the notification (default `"tap"`); a tap opens the app |
 
 Events: `{id, action, reply?, queued?}`. `action` is `"tap"`, `"dismiss"` (swiped away) or a button id. `queued: true`
@@ -346,16 +346,16 @@ Like a native app, a mini app can do work while it is closed: check something on
 2. In `background.js` (it runs in an invisible page with the full SDK: fetch, IndexedDB, localStorage, files,
    cookies, notifications; no UI, no dialogs):
    ```js
-   picodev.background.on('sync', async (task) => {      // task: {name, reason: "schedule"|"alarm"|"manual", runId}
+   PicoDev.background.on('sync', async (task) => {      // task: {name, reason: "schedule"|"alarm"|"manual", runId}
      const items = await (await fetch('https://api.example.com/new')).json();
-     if (items.length) await picodev.notify.show({ title: `${items.length} new`, tag: 'sync' });
+     if (items.length) await PicoDev.notify.show({ title: `${items.length} new`, tag: 'sync' });
    });
    ```
 3. From the app (calling it on every start is fine, the schedule is kept):
    ```js
-   await picodev.permissions.request('background');
-   await picodev.background.register('sync', { every: '1h', network: 'any' });   // flexible, battery friendly
-   await picodev.background.register('digest', { at: '07:30', repeat: 'daily' }); // exact time
+   await PicoDev.permissions.request('background');
+   await PicoDev.background.register('sync', { every: '1h', network: 'any' });   // flexible, battery friendly
+   await PicoDev.background.register('digest', { at: '07:30', repeat: 'daily' }); // exact time
    ```
    Options: `every` (≥ 15 min, periodic), `delay` (once), `at` + `repeat` (exact, same rules as reminders), and for
    `every`/`delay`: `network` (`"any"` or `"unmetered"`), `charging`, `batteryNotLow`.
@@ -446,8 +446,8 @@ color in kit components, set `--ag-accent` and `--ag-on-accent`.
 - **Hot reload:** saving any file in the app folder reloads every open page of the app within about 100 ms. Edits to
   only `.css` files hot-swap the stylesheets without a reload, so state is kept. Storage persists across reloads.
 - **Logs:** `~/.picodev/mini-apps/<app id>/console.log` (`tail -f` it while testing), or the native console
-  (`picodev.dev.console()`).
-- **Data:** `~/.picodev/mini-apps/<app id>/` holds `kv.db` (localStorage + picodev.storage, SQLite), `idb.db`
+  (`PicoDev.dev.console()`).
+- **Data:** `~/.picodev/mini-apps/<app id>/` holds `kv.db` (localStorage + PicoDev.storage, SQLite), `idb.db`
   (IndexedDB), `cookies.db` (the cookie jar) and `files/` (the app's `data/` folder). Reminders and background tasks
   are kept by Pico Dev itself (not in this folder) and survive reboots.
 
@@ -457,10 +457,10 @@ color in kit components, set `--ag-accent` and `--ag-on-accent`.
    small libraries into the app folder instead.
 2. **Use the theme variables** (or the UI kit) for every color, so the app matches Pico Dev in light and dark.
    Never hard-code white or black backgrounds.
-3. **Use `picodev.ui`** for dialogs, sheets, pickers and toasts, and `picodev.device.haptic` on important taps.
+3. **Use `PicoDev.ui`** for dialogs, sheets, pickers and toasts, and `PicoDev.device.haptic` on important taps.
    That's what makes it feel native.
-4. **Handle back:** register `picodev.onBack` to close in-page panels and to return to the first tab before the app
+4. **Handle back:** register `PicoDev.onBack` to close in-page panels and to return to the first tab before the app
    closes.
 5. **Declare the fewest permissions,** and handle `NotAllowedError` with a friendly message.
-6. **Test with `picodev.dev.console()`** or the log file. Fix every error before calling the app done.
+6. **Test with `PicoDev.dev.console()`** or the log file. Fix every error before calling the app done.
 7. **Keep `id` stable;** bump `version` when you change the app.

@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -30,8 +29,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"gemini-server/pkg/commands"
+	"gemini-server/pkg/procgroup"
 )
 
 // startTimeout: how long a cold `opencode serve` may take to answer (it is a ~250 MB Bun binary; a phone is slow).
@@ -39,24 +40,22 @@ const startTimeout = 45 * time.Second
 
 // Manager owns the OpenCode server process and serves /api/opencode/.
 type Manager struct {
+	commands     commands.Tracker
 	HomeDir      string
 	WorkspaceDir string
 	// BinPath is the --opencode-bin flag ("" = look it up).
 	BinPath string
 
 	mu        sync.Mutex
+	toolNames map[string]map[toolInputKey]string // session → pending input names, guarded by mu
 	cmd       *exec.Cmd
 	exited    chan struct{}
-	port      int
+	address   string
 	password  string
 	starting  chan struct{} // closed when the current start attempt is over
 	startErr  error
 	startedAt time.Time
 	logs      []string
-	// stopping keeps the exit watchdog from restarting a server that Stop/StopAll deliberately killed.
-	stopping bool
-	// lastRestart rate-limits the watchdog, so a binary that dies immediately cannot spin in a tight loop.
-	lastRestart time.Time
 
 	verMu      sync.Mutex
 	verBin     string
@@ -107,6 +106,10 @@ func (m *Manager) ResolveBinary() (string, error) {
 		"/usr/local/bin/opencode",
 		"/usr/bin/opencode",
 	)
+	if runtime.GOOS == "darwin" {
+		// Homebrew on Apple silicon; an editor started from the Dock often has it missing from PATH
+		candidates = append(candidates, "/opt/homebrew/bin/opencode")
+	}
 	for _, c := range candidates {
 		if !strings.Contains(c, "/") {
 			if p, err := exec.LookPath(c); err == nil {
@@ -179,6 +182,7 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 	} else {
 		cmd = exec.CommandContext(ctx, bin, args...)
 	}
+	procgroup.HideConsole(cmd)
 	env := make([]string, 0, len(os.Environ())+5)
 	if shim != "" {
 		env = append(env, "LD_AUDIT="+shim)
@@ -233,13 +237,28 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func freePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+// A browser sends cookies to every port on a host. Give the Android server a
+// separate loopback IP so its session cookie stays off other apps' localhost
+// services. Authentication is still required on that address.
+func freeAddress() (*net.TCPAddr, error) {
+	host := "127.0.0.1"
+	if runtime.GOOS == "android" {
+		var suffix [3]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, err
+		}
+		host = net.IPv4(127, 1+suffix[0]%254, suffix[1], suffix[2]).String()
+	}
+	l, err := net.Listen("tcp4", host+":0")
+	if err != nil && host != "127.0.0.1" {
+		// Some kernels configure only the primary loopback address.
+		l, err = net.Listen("tcp4", "127.0.0.1:0")
+	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
+	return l.Addr().(*net.TCPAddr), nil
 }
 
 // running reports a live process (caller holds mu).
@@ -266,7 +285,7 @@ func (m *Manager) addLog(line string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// the password is printed at start; it never leaves the bridge
-	if strings.Contains(line, "password") {
+	if strings.Contains(strings.ToLower(line), "password") || strings.Contains(line, "/auth/connect/") {
 		return
 	}
 	m.logs = append(m.logs, line)
@@ -327,57 +346,6 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	}
 }
 
-// AutoStart brings `opencode serve` up with the bridge itself when the binary is already installed. A missing binary
-// is normal before the user installs OpenCode from Settings; the next Ensure() starts it as soon as it exists.
-func (m *Manager) AutoStart() {
-	if m == nil {
-		return
-	}
-	if _, err := m.ResolveBinary(); err != nil {
-		log.Printf("[OpenCode] not starting with the bridge: %v", err)
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), startTimeout+10*time.Second)
-		defer cancel()
-		if err := m.Ensure(ctx); err != nil {
-			log.Printf("[OpenCode] auto-start failed: %v", err)
-		}
-	}()
-}
-
-// autoRestart is called when a running server exits on its own (never when Stop set stopping).
-func (m *Manager) autoRestart(stopping bool) {
-	m.mu.Lock()
-	if !stopping && time.Since(m.lastRestart) < 3*time.Second {
-		m.mu.Unlock()
-		m.addLog("OpenCode exited; auto-restart is on cooldown")
-		return
-	}
-	if !stopping {
-		m.lastRestart = time.Now()
-	}
-	m.mu.Unlock()
-	if stopping {
-		return
-	}
-	m.addLog("OpenCode exited unexpectedly; restarting it automatically")
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), startTimeout+10*time.Second)
-		defer cancel()
-		// The process may have died while the first start still held `starting`; retry once after it settles.
-		for attempt := 0; attempt < 2; attempt++ {
-			if err := m.Ensure(ctx); err == nil {
-				return
-			} else if ctx.Err() != nil {
-				m.addLog("OpenCode auto-restart gave up: " + err.Error())
-				return
-			}
-			time.Sleep(2 * time.Second)
-		}
-	}()
-}
-
 func (m *Manager) start() error {
 	bin, err := m.ResolveBinary()
 	if err != nil {
@@ -386,12 +354,12 @@ func (m *Manager) start() error {
 	if err := m.writeConfig(); err != nil {
 		return fmt.Errorf("writing the OpenCode config: %w", err)
 	}
-	port, err := freePort()
+	addr, err := freeAddress()
 	if err != nil {
 		return err
 	}
 	password := randomHex(24)
-	cmd, err := m.command(context.Background(), bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
+	cmd, err := m.command(context.Background(), bin, "serve", "--hostname", addr.IP.String(), "--port", fmt.Sprint(addr.Port))
 	if err != nil {
 		return err
 	}
@@ -401,11 +369,13 @@ func (m *Manager) start() error {
 	}
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Env,
+		// Modern OpenCode prefers OPENCODE_PASSWORD over its legacy name.
+		"OPENCODE_PASSWORD="+password,
 		"OPENCODE_SERVER_PASSWORD="+password,
 		"OPENCODE_CONFIG="+m.configPath(),
 		"OPENCODE_DISABLE_AUTOUPDATE=1",
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	procgroup.Setup(cmd)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -424,18 +394,13 @@ func (m *Manager) start() error {
 	}()
 	go func() {
 		_ = cmd.Wait()
-		// Capture the stop intent before waking Stop: Stop may reset its flag immediately after this wait returns,
-		// and a deliberate shutdown must never be treated as a crash.
-		m.mu.Lock()
-		stopping := m.stopping
-		m.mu.Unlock()
 		close(exited)
-		// The server must survive a crash on its own, not only on the next chat request.
-		m.autoRestart(stopping)
 	}()
 
 	m.mu.Lock()
-	m.cmd, m.exited, m.port, m.password, m.startedAt = cmd, exited, port, password, time.Now()
+	m.toolNames = nil
+	m.commands.Disconnect(true)
+	m.cmd, m.exited, m.address, m.password, m.startedAt = cmd, exited, addr.String(), password, time.Now()
 	m.mu.Unlock()
 
 	deadline := time.Now().Add(startTimeout)
@@ -446,12 +411,20 @@ func (m *Manager) start() error {
 			return fmt.Errorf("opencode exited while starting: %s", strings.Join(m.recentLogs(6), " | "))
 		default:
 		}
-		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/info", port), nil)
+		req, _ := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/info", nil)
 		req.SetBasicAuth("opencode", password)
 		if resp, err := client.Do(req); err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
+				// The web UI is part of serve even if the Browser action is never used.
+				// A build ignoring the password must not stay up on a shared device.
+				if !requiresAuthentication(context.Background(), "http://"+addr.String()) {
+					m.Stop()
+					return errors.New("could not confirm that OpenCode requires authentication")
+				}
+				// what its sessions wait for and how their runs end, for the app's notifications (attention.go)
+				go m.watchEvents(addr.String(), password, exited)
 				return nil
 			}
 		}
@@ -464,27 +437,17 @@ func (m *Manager) start() error {
 // Stop ends the server and everything it started (shells, MCP servers).
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	if m.stopping {
-		m.mu.Unlock()
-		return
-	}
-	m.stopping = true
 	cmd, exited := m.cmd, m.exited
 	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		m.stopping = false
-		m.mu.Unlock()
-	}()
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
 	pgid := cmd.Process.Pid
-	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	procgroup.Terminate(pgid, false)
 	select {
 	case <-exited:
 	case <-time.After(3 * time.Second):
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		procgroup.Terminate(pgid, true)
 		<-exited
 	}
 }
@@ -495,7 +458,7 @@ func (m *Manager) StopAll() { m.Stop() }
 func (m *Manager) target() (*url.URL, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", m.port)}, m.password
+	return &url.URL{Scheme: "http", Host: m.address}, m.password
 }
 
 // Call makes one request to the OpenCode API (path starts with /api/), starting the server if needed.
@@ -540,6 +503,7 @@ func (m *Manager) Call(ctx context.Context, method, path string, body interface{
 //	GET  /api/opencode/status             installed? version, binary, server running, recent log lines
 //	POST /api/opencode/start              start the server (no-op when running)
 //	POST /api/opencode/restart            restart the server (reloads providers and config)
+//	POST /api/opencode/web                one-time browser sign-in for the managed server
 //	GET|POST /api/opencode/custom-providers, PUT|DELETE /api/opencode/custom-providers/{id}
 //	POST /api/opencode/oauth-callback {"url"}    finishes a browser sign-in that came back to 127.0.0.1 (server mode)
 //	GET  /api/opencode/credentials       saved accounts per provider (active or not), without their secrets
@@ -550,10 +514,14 @@ func (m *Manager) Call(ctx context.Context, method, path string, body interface{
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/opencode")
 	switch {
+	case path == "/commands" && r.Method == http.MethodGet:
+		m.commands.ServeHTTP(w, r)
 	case path == "/x" || strings.HasPrefix(path, "/x/"):
 		m.proxy(w, r, strings.TrimPrefix(path, "/x"))
 	case path == "/status" && r.Method == http.MethodGet:
 		m.handleStatus(w, r)
+	case path == "/web" && r.Method == http.MethodPost:
+		m.handleWeb(w, r)
 	case path == "/start" && r.Method == http.MethodPost:
 		if err := m.Ensure(r.Context()); err != nil {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
@@ -571,6 +539,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.handleOAuthCallback(w, r)
 	case path == "/credentials" && r.Method == http.MethodGet:
 		m.handleCredentials(w, r)
+	case path == "/crew":
+		m.handleCrew(w, r)
 	case path == "/mcp" || strings.HasPrefix(path, "/mcp/"):
 		m.handleMcp(w, r, strings.Trim(strings.TrimPrefix(path, "/mcp"), "/"))
 	case path == "/cli/job" || strings.HasPrefix(path, "/cli/"):
@@ -621,6 +591,9 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 		return
 	}
 	base, password := m.target()
+	// the app's chat screen asks for previews of big tool outputs in a message list (messages_preview.go): the
+	// parameter is the bridge's, OpenCode never sees it
+	previews := r.Method == http.MethodGet && messageListPath.MatchString(rest) && r.URL.Query().Get("picodev_preview") == "1"
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = base.Scheme
@@ -628,6 +601,13 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 			pr.Out.URL.Path = "/api" + rest
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = base.Host
+			if previews {
+				q := pr.Out.URL.Query()
+				q.Del("picodev_preview")
+				pr.Out.URL.RawQuery = q.Encode()
+				// a plain answer, so it can be cut
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 			// none of the bridge's own headers (its secret token header included) reach OpenCode
 			for name := range pr.Out.Header {
 				ln := strings.ToLower(name)
@@ -638,6 +618,12 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 			pr.Out.SetBasicAuth("opencode", password)
 		},
 		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			if previews {
+				return previewResponse(resp)
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, context.Canceled) {
 				return

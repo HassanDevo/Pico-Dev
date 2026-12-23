@@ -1,9 +1,9 @@
 # Notifications
 
-`picodev.notify` posts real Android notifications, with what an installed app gets: the app's own channels in
+`PicoDev.notify` posts real Android notifications, with what an installed app gets: the app's own channels in
 Android settings, accent colors, big text / picture / inbox / chat styles, progress bars, countdowns and stopwatches
 the system ticks by itself, ongoing notifications, up to three buttons and an inline reply box. Taps, buttons, replies
-and swipe-aways come back to the app as `notification` events. Reminders (`picodev.notify.schedule`) are kept
+and swipe-aways come back to the app as `notification` events. Reminders (`PicoDev.notify.schedule`) are kept
 natively: they fire with the app closed and survive restarts and reboots. Showing, scheduling and creating channels
 need the `notifications` permission.
 
@@ -12,8 +12,8 @@ need the `notifications` permission.
 ```
 
 ```js
-if (await picodev.permissions.request('notifications') === 'granted') {
-  await picodev.notify.show({ id: 'hello', title: 'Hello', body: 'From a mini app' });
+if (await PicoDev.permissions.request('notifications') === 'granted') {
+  await PicoDev.notify.show({ id: 'hello', title: 'Hello', body: 'From a mini app' });
 }
 ```
 
@@ -100,9 +100,9 @@ Without `channel`, notifications use one of Pico Dev's three shared channels: "M
 notification settings under "Mini app: <name>", where the user can tune each one.
 
 ```js
-await picodev.notify.channel({ id: 'timer', name: 'Running timer', importance: 'default', sound: false, vibrate: false });
-await picodev.notify.channel({ id: 'messages', name: 'Messages', importance: 'high', vibrate: [0, 120, 80, 120], lights: '#6750A4' });
-await picodev.notify.show({ id: 'timer', channel: 'timer', ongoing: true, title: 'Focus', countdown: Date.now() + 25 * 60_000 });
+await PicoDev.notify.channel({ id: 'timer', name: 'Running timer', importance: 'default', sound: false, vibrate: false });
+await PicoDev.notify.channel({ id: 'messages', name: 'Messages', importance: 'high', vibrate: [0, 120, 80, 120], lights: '#6750A4' });
+await PicoDev.notify.show({ id: 'timer', channel: 'timer', ongoing: true, title: 'Focus', countdown: Date.now() + 25 * 60_000 });
 ```
 
 | Option | Type | Default | Meaning |
@@ -122,7 +122,7 @@ vibration can't be changed. To change them, use a new channel id (and `deleteCha
 ## Events
 
 ```js
-picodev.on('notification', (e) => {
+PicoDev.on('notification', (e) => {
   // e = {id, action, reply?, queued?}
   if (e.id === 'timer' && e.action === 'pause') pauseTimer();
   if (e.action === 'reply') sendMessage(e.reply);
@@ -152,25 +152,25 @@ Register the listener when the page starts, so queued events find it.
 
 ## Reminders
 
-`picodev.notify.schedule()` keeps a notification to show later, natively. No app code runs when it fires: the
+`PicoDev.notify.schedule()` keeps a notification to show later, natively. No app code runs when it fires: the
 notification is shown exactly as described by its options. Reminders survive app restarts, Pico Dev restarts and
 reboots, and are re-planned after time or time-zone changes. Scheduling the same `id` again replaces the reminder.
 
 ```js
 // in 10 minutes
-await picodev.notify.schedule({ id: 'tea', title: 'Tea is ready', delay: '10m' });
+await PicoDev.notify.schedule({ id: 'tea', title: 'Tea is ready', delay: '10m' });
 
 // every day at 07:00
-await picodev.notify.schedule({ id: 'morning', title: 'Good morning', body: 'Plan your day', at: '07:00', repeat: 'daily' });
+await PicoDev.notify.schedule({ id: 'morning', title: 'Good morning', body: 'Plan your day', at: '07:00', repeat: 'daily' });
 
 // Monday and Thursday at 08:00, until the end of the year
-await picodev.notify.schedule({
+await PicoDev.notify.schedule({
   id: 'gym', title: 'Gym', at: '08:00',
   repeat: { days: ['mon', 'thu'], until: new Date('2026-12-31T23:59') },
 });
 
 // a one-off at a local date and time, with a button and a color
-await picodev.notify.schedule({
+await PicoDev.notify.schedule({
   id: 'party', title: 'Party', body: 'Leave in 30 minutes', at: '2026-12-24T18:00',
   color: '#C62828', actions: [{ id: 'snooze', title: 'Snooze', open: false }],
 });

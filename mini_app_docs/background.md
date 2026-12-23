@@ -8,7 +8,7 @@ per app per day, 60 seconds each, one at a time across all apps. Background task
 script and the `background` permission.
 
 For a notification at a fixed time with no code to run, use a reminder instead
-([`picodev.notify.schedule`](notifications.md#reminders)): it needs no background permission and has no daily limit.
+([`PicoDev.notify.schedule`](notifications.md#reminders)): it needs no background permission and has no daily limit.
 
 ## Setup
 
@@ -27,9 +27,9 @@ For a notification at a fixed time with no code to run, use a reminder instead
 2. In `background.js`, register a handler for each task, at the top level of the script:
 
    ```js
-   picodev.background.on('sync', async (task) => {
+   PicoDev.background.on('sync', async (task) => {
      const items = await (await fetch('https://api.example.com/new')).json();
-     if (items.length) await picodev.notify.show({ id: 'sync', title: `${items.length} new items` });
+     if (items.length) await PicoDev.notify.show({ id: 'sync', title: `${items.length} new items` });
    });
    ```
 
@@ -37,8 +37,8 @@ For a notification at a fixed time with no code to run, use a reminder instead
    task keeps its timing.
 
    ```js
-   if (await picodev.permissions.request('background') === 'granted') {
-     await picodev.background.register('sync', { every: '1h', network: 'any' });
+   if (await PicoDev.permissions.request('background') === 'granted') {
+     await PicoDev.background.register('sync', { every: '1h', network: 'any' });
    }
    ```
 
@@ -74,10 +74,10 @@ Conditions, for `every` and `delay` only (an `at` task runs at its time regardle
 | `batteryNotLow` | boolean | `false` | Wait while the battery is low |
 
 ```js
-await picodev.background.register('rain-check', { every: '1h', network: 'any' });
-await picodev.background.register('digest', { at: '07:30', repeat: 'daily' });
-await picodev.background.register('cleanup', { delay: '10m' });
-await picodev.background.register('backup', { every: '1d', network: 'unmetered', charging: true });
+await PicoDev.background.register('rain-check', { every: '1h', network: 'any' });
+await PicoDev.background.register('digest', { at: '07:30', repeat: 'daily' });
+await PicoDev.background.register('cleanup', { delay: '10m' });
+await PicoDev.background.register('backup', { every: '1d', network: 'unmetered', charging: true });
 ```
 
 Registering a task name again replaces its options. Re-registering an `every` task with the same kind of schedule
@@ -87,12 +87,12 @@ starts its delay over.
 ## The handler
 
 ```js
-picodev.background.on('hn-digest', async (task) => {
+PicoDev.background.on('hn-digest', async (task) => {
   // task = {name, reason, runId, data}
   const [topId] = await (await fetch('https://hacker-news.firebaseio.com/v0/topstories.json')).json();
   if (localStorage.getItem('hn.top') === String(topId)) return;
   localStorage.setItem('hn.top', String(topId));
-  await picodev.notify.show({ id: 'hn', title: 'New #1 on Hacker News' });
+  await PicoDev.notify.show({ id: 'hn', title: 'New #1 on Hacker News' });
   console.log(`hn-digest (${task.reason}): ${topId}`);
 });
 ```
@@ -120,7 +120,7 @@ background script with the task name `notification` (when the app has a backgrou
 permission). The event is in `task.data`:
 
 ```js
-picodev.background.on('notification', async (task) => {
+PicoDev.background.on('notification', async (task) => {
   const e = task.data;                     // {id, action, reply?}
   if (e.id === 'timer' && e.action === 'pause') await pauseTimerFromStoredState();
   if (e.reply) localStorage.setItem('lastReply', e.reply);
@@ -140,16 +140,16 @@ same permissions as the app's pages.
 
 | Works | Doesn't |
 |---|---|
-| `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` | Dialogs: `picodev.ui.alert/confirm/prompt/sheet/pickDate/pickTime/viewMedia` reject with `NotSupportedError` |
-| `localStorage`, `sessionStorage`, `picodev.storage`, IndexedDB | `picodev.fs.pick`, `picodev.fs.pickFolder` (`NotSupportedError`) |
-| `picodev.fs` (read and write), `picodev.cookies` | `picodev.nav.push`, `picodev.device.share`, `picodev.device.openUrl`, `picodev.intent.send` (`NotSupportedError`) |
-| `picodev.notify` (show, schedule, …) | `picodev.permissions.request` shows no prompt; it returns the current state |
-| `picodev.mcp`, `picodev.thread`, Web Workers | `picodev.ui.toast` and `picodev.ui.statusBar` do nothing |
-| `picodev.background.register/list/cancel/run` | `alert()` returns at once, `confirm()` returns `false` and `prompt()` returns `null`, with a warning in the console |
-| `picodev.device.copy/info/status`, `console.*` | `resume`, `pause`, `network`, `battery` events are not sent |
+| `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` | Dialogs: `PicoDev.ui.alert/confirm/prompt/sheet/pickDate/pickTime/viewMedia` reject with `NotSupportedError` |
+| `localStorage`, `sessionStorage`, `PicoDev.storage`, IndexedDB | `PicoDev.fs.pick`, `PicoDev.fs.pickFolder` (`NotSupportedError`) |
+| `PicoDev.fs` (read and write), `PicoDev.cookies` | `PicoDev.nav.push`, `PicoDev.device.share`, `PicoDev.device.openUrl`, `PicoDev.intent.send` (`NotSupportedError`) |
+| `PicoDev.notify` (show, schedule, …) | `PicoDev.permissions.request` shows no prompt; it returns the current state |
+| `PicoDev.mcp`, `PicoDev.thread`, Web Workers | `PicoDev.ui.toast` and `PicoDev.ui.statusBar` do nothing |
+| `PicoDev.background.register/list/cancel/run` | `alert()` returns at once, `confirm()` returns `false` and `prompt()` returns `null`, with a warning in the console |
+| `PicoDev.device.copy/info/status`, `console.*` | `resume`, `pause`, `network`, `battery` events are not sent |
 
-`localStorage` and `picodev.storage` changes made here reach open pages of the app as `storage` events, as usual.
-`picodev.page.background` and `picodev.background.isBackground` are `true`.
+`localStorage` and `PicoDev.storage` changes made here reach open pages of the app as `storage` events, as usual.
+`PicoDev.page.background` and `PicoDev.background.isBackground` are `true`.
 
 ## Limits
 
@@ -176,7 +176,7 @@ stops all scheduled work until Pico Dev is opened again.
 
 ## Seeing what happened
 
-- `picodev.background.list()` returns each task with its `lastRun`.
+- `PicoDev.background.list()` returns each task with its `lastRun`.
 - App info → Background lists the tasks, their last run (time, status, duration, error), how many of the 48 daily
   runs were used, and a "Run now" button.
 - Every run writes a line to the app's console log, like `Background task "sync" (schedule) finished in 812 ms`

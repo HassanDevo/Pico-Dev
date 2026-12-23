@@ -1,5 +1,6 @@
 package ai.picodev.ui.files
 
+import ai.picodev.ui.components.AppModalBottomSheet
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,6 +38,13 @@ import ai.picodev.data.daemon.ProjectItem
 import ai.picodev.data.files.*
 import kotlinx.coroutines.launch
 import ai.picodev.i18n.L
+import ai.picodev.ui.components.mergedIntoRow
+import ai.picodev.ui.components.toggleRowSemantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 
 // ---------------- places ----------------
 
@@ -63,11 +71,29 @@ internal fun PlacesSheet(
     recent: List<String>,
     currentPath: String,
     onPick: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // this side's starred files and folders, newest first
+    favorites: List<FavoriteItem> = emptyList(),
+    onPickFavorite: (FavoriteItem) -> Unit = {},
+    onRemoveFavorite: (FavoriteItem) -> Unit = {}
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentPadding = PaddingValues(bottom = 28.dp)) {
             item { Text(L.files.explorerDialogs.places, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 10.dp, bottom = 8.dp)) }
+            if (favorites.isNotEmpty()) {
+                item { SectionLabel(L.files.explorerDialogs.favorites) }
+                items(favorites, key = { "f" + it.path }) { f ->
+                    PlaceRow(
+                        if (f.isDir) Icons.Outlined.Folder else Icons.Outlined.InsertDriveFile, f.name, f.path, currentPath == f.path,
+                        trailing = {
+                            IconButton(onClick = { onRemoveFavorite(f) }) {
+                                Icon(Icons.Outlined.Star, L.files.explorerDialogs.removeFromFavorites, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    ) { onPickFavorite(f) }
+                }
+                item { SectionLabel(L.files.explorerDialogs.places) }
+            }
             if (roots.isEmpty()) {
                 item { Text(L.files.explorerDialogs.loadingPlaces, modifier = Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
@@ -92,7 +118,16 @@ internal fun PlacesSheet(
 }
 
 @Composable
-private fun PlaceRow(icon: ImageVector, name: String, path: String, active: Boolean, total: Long = 0, free: Long = 0, onClick: () -> Unit) {
+private fun PlaceRow(
+    icon: ImageVector,
+    name: String,
+    path: String,
+    active: Boolean,
+    total: Long = 0,
+    free: Long = 0,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -125,6 +160,7 @@ private fun PlaceRow(icon: ImageVector, name: String, path: String, active: Bool
                 Text(path, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
             }
         }
+        trailing?.invoke()
     }
 }
 
@@ -159,9 +195,11 @@ internal fun EntryActionsSheet(
     onViewArchive: () -> Unit,
     onCopyPath: () -> Unit,
     onDetails: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -191,6 +229,13 @@ internal fun EntryActionsSheet(
                 QuickAction(Icons.Outlined.Delete, L.common.delete, tint = MaterialTheme.colorScheme.error, onClick = onDelete)
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            if (onToggleFavorite != null) {
+                if (isFavorite) {
+                    SheetRow(Icons.Outlined.Star, L.files.explorerDialogs.removeFromFavorites, tint = MaterialTheme.colorScheme.primary, onClick = onToggleFavorite)
+                } else {
+                    SheetRow(Icons.Outlined.StarBorder, L.files.explorerDialogs.addToFavorites, onClick = onToggleFavorite)
+                }
+            }
             if (entry.isDir) {
                 if (caps.openFolderInIde) SheetRow(Icons.Outlined.Code, L.files.explorerDialogs.openFolderInIde, L.files.explorerDialogs.useItAsTheActiveProject, tint = MaterialTheme.colorScheme.primary, onClick = onOpenFolderInIde)
             } else {
@@ -279,7 +324,7 @@ internal fun OpenWithSheet(
     val options = remember(entry, ideAvailable, contentIsText, allowPreview) { openOptionsFor(entry, ideAvailable, contentIsText, allowPreview) }
     val ext = FileKinds.extOf(entry.name)
     var remember by remember { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 EntryIcon(entry, 44.dp, thumbnails = true)
@@ -328,10 +373,10 @@ internal fun OpenWithSheet(
             }
             if (ext.isNotBlank()) {
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { remember = !remember }.padding(vertical = 4.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { remember = !remember }.semantics { role = Role.Checkbox; toggleableState = ToggleableState(remember) }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Checkbox(checked = remember, onCheckedChange = { remember = it })
+                    Checkbox(checked = remember, onCheckedChange = { remember = it }, modifier = Modifier.mergedIntoRow())
                     Text(L.files.explorerDialogs.alwaysOpenExtFilesThisWay(ext), fontSize = 13.5.sp)
                 }
             }
@@ -378,10 +423,10 @@ internal fun DeleteConfirmDialog(entries: List<ExplorerEntry>, onConfirm: () -> 
                 Text(L.files.explorerDialogs.thisIsPermanentDeletedFilesCannot, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
                 if (needsAck) {
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { ack = !ack },
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { ack = !ack }.semantics { role = Role.Checkbox; toggleableState = ToggleableState(ack) },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(checked = ack, onCheckedChange = { ack = it }, colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.error))
+                        Checkbox(checked = ack, onCheckedChange = { ack = it }, colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.error), modifier = Modifier.mergedIntoRow())
                         Text(L.files.explorerDialogs.iUnderstandDeletePermanently, fontSize = 13.5.sp)
                     }
                 }
@@ -465,20 +510,7 @@ internal fun NameDialog(
     )
 }
 
-// ---------------- create menu + new project ----------------
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun CreateSheet(allowProject: Boolean, onFolder: () -> Unit, onFile: () -> Unit, onProject: () -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 28.dp)) {
-            Text(L.common.create, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 10.dp, bottom = 8.dp))
-            SheetRow(Icons.Outlined.CreateNewFolder, L.files.explorerDialogs.folder, tint = MaterialTheme.colorScheme.primary, onClick = onFolder)
-            SheetRow(Icons.Outlined.NoteAdd, L.common.file, L.files.explorerDialogs.emptyFileAnyExtension, tint = MaterialTheme.colorScheme.primary, onClick = onFile)
-            if (allowProject) SheetRow(Icons.Outlined.RocketLaunch, L.files.explorerDialogs.projectFromTemplate, L.files.explorerDialogs.pythonNodeJsWebKotlinC, tint = MaterialTheme.colorScheme.primary, onClick = onProject)
-        }
-    }
-}
+// ---------------- new project ----------------
 
 @Composable
 internal fun NewProjectDialog(onCreate: suspend (name: String, template: String) -> String?, onDismiss: () -> Unit) {
@@ -528,7 +560,7 @@ internal fun DetailsSheet(entry: ExplorerEntry, onCopyPath: (String) -> Unit, on
     LaunchedEffect(entry.path, reload) {
         ExplorerSource.of(side).stat(entry.path).onSuccess { stat = it }.onFailure { error = it.message }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 EntryIcon(entry, 56.dp, thumbnails = true, corner = 16.dp)
@@ -558,17 +590,18 @@ internal fun DetailsSheet(entry: ExplorerEntry, onCopyPath: (String) -> Unit, on
                 if (s.symlinkTarget.isNotBlank()) DetailRow(L.files.explorerDialogs.linksTo, s.symlinkTarget, mono = true)
                 // the bridge's machine only (Android storage has no Unix permissions to change)
                 if (!s.isDir && side == ExplorerSide.BRIDGE) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val onToggleExecutable: (Boolean) -> Unit = { on ->
+                        scope.launch {
+                            FileExplorerApi.chmod(entry.path, if (on) "755" else "644")
+                            reload++
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).toggleRowSemantics(s.executable, onToggleExecutable), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(L.files.explorerDialogs.executable, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Text(L.files.explorerDialogs.letsScriptsAndProgramsRunChmod, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(checked = s.executable, onCheckedChange = { on ->
-                            scope.launch {
-                                FileExplorerApi.chmod(entry.path, if (on) "755" else "644")
-                                reload++
-                            }
-                        })
+                        Switch(checked = s.executable, onCheckedChange = onToggleExecutable, modifier = Modifier.mergedIntoRow())
                     }
                 }
             }
@@ -637,7 +670,7 @@ internal fun ArchiveSheet(entry: ExplorerEntry, onExtractHere: () -> Unit, onExt
     LaunchedEffect(entry.path) {
         ExplorerSource.of(side).archiveEntries(entry.path).onSuccess { entries = it.first; truncated = it.second }.onFailure { error = it.message }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 EntryIcon(entry, 44.dp, thumbnails = false)
@@ -692,7 +725,7 @@ internal fun ArchiveSheet(entry: ExplorerEntry, onExtractHere: () -> Unit, onExt
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ViewOptionsSheet(settings: ExplorerSettings, onChange: ((ExplorerSettings) -> ExplorerSettings) -> Unit, onForgetChoices: () -> Unit, rememberedCount: Int, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppModalBottomSheet(onDismissRequest = onDismiss, sheetState = ai.picodev.ui.components.rememberSheetStateFullUnderTalkBack()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(L.files.explorerDialogs.sortView, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Text(L.files.explorerDialogs.sortBy, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
@@ -722,12 +755,12 @@ internal fun ViewOptionsSheet(settings: ExplorerSettings, onChange: ((ExplorerSe
 
 @Composable
 private fun SwitchRow(title: String, checked: Boolean, subtitle: String? = null, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onChange(!checked) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onChange(!checked) }.semantics { role = Role.Switch; toggleableState = ToggleableState(checked) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 15.sp)
             if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.mergedIntoRow())
     }
 }
 

@@ -1,37 +1,36 @@
 # Pico Dev
 
-A native Android (Kotlin + Jetpack Compose) rebuild of the Pico Dev beta app, branded as
-**Pico Dev** with the logo supplied by the user.
+Pico Dev is a native Android (Kotlin + Jetpack Compose) coding workspace: AI agents, a Linux
+terminal, an editor, a browser, mini apps and a desktop companion, all in one app.
 
 ## What this project is
 
-- Complete Kotlin/Compose source tree, released as **Pico Dev 1.0.0** (version code 1).
-- Where the upstream source depends on git submodules or a Go toolchain that are not present
-  here, the already-compiled artefacts are preserved from the reference beta so the app stays
-  functional.
+- Complete Kotlin/Compose source tree, released as **Pico Dev 3.0.0** (version code 174).
+- The Termux terminal and am sources are vendored in this tree: no Git submodules are needed.
+- The Go IDE bridge and the Network Interceptor engine are built by Gradle; a Go toolchain
+  (1.26.12 or newer) is part of the build environment.
 - `applicationId` is `ai.picodev` (10 characters, matching the Termux relocation assumption).
-- Kotlin package names intentionally remain `ai.picodev.*`: they are internal namespaces and
-  keeping them preserves the original working code byte-for-byte where possible.
+- Kotlin package names are `ai.picodev.*`, the same internal namespace as earlier Pico Dev
+  releases, so saved data, mini apps and the PC bridge keep working.
 
 ## Build
 
 ```sh
 cd "Pico Dev"
-gradle :app:assembleDebug --no-daemon
+./gradlew :app:assembleDebug --no-daemon
 ```
 
-Output: `app/build/outputs/apk/debug/picoDev-debug.apk` (packaged as `PicoDev-v1.0.0.apk`)
+Output: `app/build/outputs/apk/debug/picoDev-debug.apk` (packaged as `PicoDev-v3.0.0.apk`)
 
-The debug build is signed with the standard Android debug key. The release signing block
+The debug build is signed with the bundled debug key (`app/debug.keystore`). The release signing block
 still expects a release keystore and is not used for local builds.
 
 A cloud build is also available through `.github/workflows/build-debug.yml` on GitHub Actions.
 
 ## Branding
 
-The supplied logo is stored at `docs/readme/icon.png` and `docs/readme/icon.svg`; it is used
-by the README and the documentation site. The source tree is self-contained and does not bundle
-the upstream project.
+Pico Dev's logo is stored at `docs/readme/icon.png` and `docs/readme/icon.svg`; the README, the
+launcher icons and the documentation site use it. The source tree is self-contained.
 
 ## Status
 

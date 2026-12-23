@@ -1,5 +1,6 @@
 package ai.picodev.ui.codex
 
+import ai.picodev.ui.settings.components.*
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Hub
@@ -63,11 +65,14 @@ import ai.picodev.ui.claude.ClaudeCard
 import ai.picodev.ui.components.CodexAccent
 import kotlinx.coroutines.launch
 import ai.picodev.i18n.L
+import ai.picodev.ui.settings.SettingsSection
+import ai.picodev.ui.settings.search.searchableSetting
 
 /** The pages of Settings → Codex (each opens from the Codex row list). */
 enum class CodexSettingsPage(private val titleText: () -> String, private val subtitleText: () -> String) {
     ACCOUNT({ L.common.accountCli }, { L.codex.settings.signInWithChatgptInstallUpdate }),
     USAGE({ L.codex.settings.usageLimits }, { L.codex.settings.howMuchOfYourPlansLimits }),
+    PROVIDERS({ L.settings.agents.provider }, { L.codex.providers.customProvidersSubtitle }),
     PERMISSIONS({ L.common.permissions }, { L.codex.settings.whatCodexAsksBeforeActingIn }),
     MCP({ L.common.mcpServers }, { L.codex.settings.toolsCodexCanCallPresetsAnd }),
     PLUGINS({ L.common.plugins }, { L.codex.settings.installPluginsFromCodexCatalogOr }),
@@ -75,40 +80,6 @@ enum class CodexSettingsPage(private val titleText: () -> String, private val su
 ;
     val title: String get() = titleText()
     val subtitle: String get() = subtitleText()
-}
-
-/** Settings → Codex: one row per page, each with its current state. */
-@Composable
-fun CodexSettingsGroup(backend: CodexChatBackend, cardBg: Color, onOpen: (CodexSettingsPage) -> Unit) {
-    val state by backend.state.collectAsState()
-    val account by backend.account.collectAsState()
-    val limits by backend.rateLimits.collectAsState()
-    val mode by backend.prefs.permissionMode.collectAsState()
-    var mcp by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(Unit) {
-        backend.refreshStatus()
-        backend.mcpServerNames().onSuccess { mcp = it.size }
-    }
-    fun row(page: CodexSettingsPage, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String? = null, valueColor: Color? = null) =
-        ai.picodev.ui.settings.SettingsRowItem(icon, CodexAccent, page.title, value, valueColor) { onOpen(page) }
-    val ready = state == CodexState.READY
-    ai.picodev.ui.settings.SettingsRowList(
-        cardBg = cardBg,
-        groups = listOf(
-            listOf(
-                row(CodexSettingsPage.ACCOUNT, Icons.Outlined.AccountCircle,
-                    if (account != null) account?.plan?.replaceFirstChar { it.uppercase() }?.let { "$it plan" } ?: L.common.signedIn else state.label,
-                    if (ready) CodexAccent else MaterialTheme.colorScheme.error),
-                row(CodexSettingsPage.USAGE, Icons.Outlined.DataUsage, limits?.primary?.let { "${it.usedPercent.toInt()}% used" })
-            ),
-            listOf(
-                row(CodexSettingsPage.PERMISSIONS, Icons.Outlined.Tune, codexModeLabel(mode)),
-                row(CodexSettingsPage.MCP, Icons.Outlined.Hub, mcp?.takeIf { it > 0 }?.let { "$it servers" }),
-                row(CodexSettingsPage.PLUGINS, Icons.Outlined.Extension),
-                row(CodexSettingsPage.SKILLS, Icons.Outlined.Psychology)
-            )
-        )
-    )
 }
 
 /** One page of Settings → Codex. */
@@ -127,12 +98,16 @@ fun CodexSettingsScreen(
         CodexPluginsPage(backend)
         return
     }
+    if (page == CodexSettingsPage.PROVIDERS) {
+        CodexProvidersPage(backend)
+        return
+    }
     if (page == CodexSettingsPage.SKILLS) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ai.picodev.ui.settings.AgentSkillsPanel(ai.picodev.domain.model.AgentKind.CODEX, CodexAccent)
+            ai.picodev.ui.settings.AgentSkillsPanel(ai.picodev.domain.model.AgentKind.CODEX)
         }
         return
     }
@@ -141,6 +116,7 @@ fun CodexSettingsScreen(
     val state by backend.state.collectAsState()
     val status by backend.status.collectAsState()
     val account by backend.account.collectAsState()
+    val providers by backend.providers.collectAsState()
     val limits by backend.rateLimits.collectAsState()
     val login by backend.login.collectAsState()
     val mode by backend.prefs.permissionMode.collectAsState()
@@ -155,23 +131,27 @@ fun CodexSettingsScreen(
         backend.refreshStatus()
         loading = false
     }
-    LaunchedEffect(Unit) {
+    if (page == CodexSettingsPage.ACCOUNT && ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(Unit) {
         backend.refreshCliJob()
         reload()
     }
-    LaunchedEffect(jobRunning) { if (!jobRunning && job != null) reload() }
+    if (page == CodexSettingsPage.ACCOUNT && ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(jobRunning) { if (!jobRunning && job != null) reload() }
 
     fun open(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (page == CodexSettingsPage.ACCOUNT) ai.picodev.ui.settings.agents.AgentTarget(L.common.codex)
         // ---- CLI (install, update, restart)
-        if (page == CodexSettingsPage.ACCOUNT) ClaudeCard {
+        if (page == CodexSettingsPage.ACCOUNT) ClaudeCard(Modifier.searchableSetting(
+            SettingsSection.CODEX_PAGE, L.codex.settings.codexCli, hint = L.codex.settings.restartingEndsRepliesThatAreRunning,
+            keywords = "install update restart version", page = "ACCOUNT"
+        )) {
             Text(L.codex.settings.codexCli, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Text(
-                listOfNotNull(status?.version?.let { L.codex.settings.codexValue(it) }, if (status?.running == true) "running" else if (status?.installed == true) L.codex.settings.startsWhenNeeded else null)
+                listOfNotNull(status?.version?.let { L.codex.settings.codexValue(it) }, if (status?.running == true) L.common.running else if (status?.installed == true) L.codex.settings.startsWhenNeeded else null)
                     .joinToString(" · ").ifBlank { state.label },
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
             )
@@ -194,7 +174,7 @@ fun CodexSettingsScreen(
                         onClick = { backend.startCliJob("install") },
                         enabled = !jobRunning,
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = CodexAccent, contentColor = Color.White)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text(if (jobRunning) L.common.installing else L.codex.settings.installCodex) }
                 } else {
                     OutlinedButton(onClick = { backend.startCliJob("update") }, enabled = !jobRunning, shape = RoundedCornerShape(12.dp)) {
@@ -221,24 +201,7 @@ fun CodexSettingsScreen(
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = CodexAccent)
                 }
             }
-            job?.let { j ->
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    (if (j.kind == "update") L.common.update else L.common.install) + ": " + when {
-                        j.running -> "running…"
-                        j.exit_code == 0 -> "done"
-                        else -> "failed"
-                    },
-                    fontSize = 12.sp,
-                    color = if (!j.running && j.exit_code != 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
-                Text(
-                    j.log.trim().lines().takeLast(14).joinToString("\n"),
-                    fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)).padding(8.dp)
-                )
-            }
+            job?.let { j -> ai.picodev.ui.settings.agents.AgentJob(j.kind, j.running, j.exit_code, j.log) }
             Text(
                 L.codex.settings.restartingEndsRepliesThatAreRunning,
                 fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.padding(top = 8.dp)
@@ -251,6 +214,8 @@ fun CodexSettingsScreen(
 
         // ---- account
         if (page == CodexSettingsPage.ACCOUNT) ClaudeCard {
+            val apiKeyAuth = account?.isApiKey == true
+            val usingCustomApi = account == null && state.isReadyViaApi(null, providers.any { it.models.isNotEmpty() })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ai.picodev.ui.agents.AgentMark(AgentKind.CODEX, size = 40.dp)
                 Spacer(Modifier.width(12.dp))
@@ -258,11 +223,17 @@ fun CodexSettingsScreen(
                     Text(L.common.codex, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
                         when {
-                            account != null -> listOfNotNull(account?.email, account?.plan?.replaceFirstChar { it.uppercase() }?.let { "$it plan" }).joinToString(" · ").ifBlank { L.common.signedIn }
+                            apiKeyAuth -> L.codex.settings.openaiApiKey
+                            account != null -> listOfNotNull(account?.email, account?.plan?.replaceFirstChar { it.uppercase() }?.let { L.settings.agents.plan(it) }).joinToString(" · ").ifBlank { L.common.signedIn }
+                            usingCustomApi -> L.common.notSignedInCustomApiConfigured
                             else -> state.label
                         },
                         fontSize = 12.sp,
-                        color = if (state == CodexState.READY) CodexAccent else MaterialTheme.colorScheme.error
+                        color = when {
+                            usingCustomApi -> MaterialTheme.colorScheme.onSurfaceVariant
+                            state == CodexState.READY -> CodexAccent
+                            else -> MaterialTheme.colorScheme.error
+                        }
                     )
                 }
                 if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -285,7 +256,7 @@ fun CodexSettingsScreen(
                         Button(
                             onClick = { open(l.url) },
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CodexAccent, contentColor = Color.White)
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
                         ) { Text(L.codex.settings.openSignInPage) }
                         Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { backend.cancelLogin() }) { Text(L.common.cancel) }
@@ -293,7 +264,7 @@ fun CodexSettingsScreen(
                     Text(l.url, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                 }
-                state == CodexState.SIGNED_OUT -> {
+                state == CodexState.SIGNED_OUT || usingCustomApi || (state == CodexState.READY && apiKeyAuth) -> {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         L.codex.settings.signInWithTheChatgptAccount,
@@ -301,11 +272,19 @@ fun CodexSettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val signInModifier = if (apiKeyAuth) Modifier.searchableSetting(
+                            SettingsSection.CODEX_PAGE, L.codex.settings.switchToChatgpt,
+                            keywords = "login subscription switch account api key", page = "ACCOUNT"
+                        ) else Modifier.searchableSetting(
+                            SettingsSection.CODEX_PAGE, L.codex.settings.signInWithChatgpt,
+                            keywords = "login subscription account", page = "ACCOUNT"
+                        )
                         Button(
+                            modifier = signInModifier,
                             onClick = { backend.startLogin(deviceCode = remote) },
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = CodexAccent, contentColor = Color.White)
-                        ) { Text(L.codex.settings.signInWithChatgpt) }
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
+                        ) { Text(if (apiKeyAuth) L.codex.settings.switchToChatgpt else L.codex.settings.signInWithChatgpt) }
                         Spacer(Modifier.width(8.dp))
                         if (!remote) TextButton(onClick = { backend.startLogin(deviceCode = true) }) { Text(L.codex.settings.useACode) }
                     }
@@ -316,23 +295,38 @@ fun CodexSettingsScreen(
                         modifier = Modifier.padding(top = 6.dp)
                     )
                 }
-                account != null -> {
-                    Spacer(Modifier.height(8.dp))
-                    var confirmSignOut by remember { mutableStateOf(false) }
-                    OutlinedButton(onClick = { confirmSignOut = true }, shape = RoundedCornerShape(12.dp)) { Text(L.common.signOut) }
-                    if (confirmSignOut) {
-                        ai.picodev.ui.agents.ConfirmSignOutDialog(
-                            AgentKind.CODEX.label(), account?.email,
-                            onConfirm = { backend.logout() }, onDismiss = { confirmSignOut = false }
-                        )
-                    }
+            }
+            if (l == null && account != null && state != CodexState.SIGNED_OUT) {
+                Spacer(Modifier.height(8.dp))
+                var confirmSignOut by remember { mutableStateOf(false) }
+                OutlinedButton(onClick = { confirmSignOut = true }, shape = RoundedCornerShape(12.dp)) { Text(L.common.signOut) }
+                if (confirmSignOut) {
+                    ai.picodev.ui.agents.ConfirmSignOutDialog(
+                        AgentKind.CODEX.label(), account?.email,
+                        onConfirm = { backend.logout() }, onDismiss = { confirmSignOut = false }
+                    )
                 }
             }
+        }
+        if (page == CodexSettingsPage.ACCOUNT && status?.installed == true) {
+            ai.picodev.ui.agents.AgentUninstallCard(
+                agentName = L.common.codex,
+                jobRunning = jobRunning,
+                uninstalling = jobRunning && job?.kind == "uninstall",
+                loadInfo = { backend.uninstallInfo() },
+                onConfirmUninstall = { deleteData -> backend.startCliJob("uninstall", deleteData) },
+                modifier = Modifier.searchableSetting(
+                    SettingsSection.CODEX_PAGE,
+                    L.codex.settings.uninstallCodex,
+                    keywords = "uninstall remove delete free storage",
+                    page = "ACCOUNT"
+                )
+            )
         }
 
         // ---- usage
         if (page == CodexSettingsPage.USAGE) {
-            LaunchedEffect(Unit) { backend.refreshRateLimits() }
+            if (page == CodexSettingsPage.ACCOUNT && ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(Unit) { backend.refreshRateLimits() }
             ClaudeCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -361,7 +355,10 @@ fun CodexSettingsScreen(
         }
 
         // ---- approvals for new chats
-        if (page == CodexSettingsPage.PERMISSIONS) ClaudeCard {
+        if (page == CodexSettingsPage.PERMISSIONS) ClaudeCard(Modifier.searchableSetting(
+            SettingsSection.CODEX_PAGE, L.common.approvals, hint = L.codex.settings.whatCodexAsksBeforeActingEach,
+            keywords = "permission mode sandbox ask auto", page = "PERMISSIONS"
+        )) {
             Text(L.common.approvals, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Text(L.codex.settings.whatCodexAsksBeforeActingEach,
                 fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
@@ -386,10 +383,10 @@ private fun LimitRow(w: CodexLimitWindow) {
     val used = (w.usedPercent / 100.0).coerceIn(0.0, 1.0).toFloat()
     val window = w.windowMinutes?.let { m ->
         when {
-            m >= 60 * 24 * 7 && m % (60 * 24) == 0L -> "${m / (60 * 24)}-day limit"
-            m >= 60 * 24 -> "${m / (60 * 24)}-day limit"
-            m >= 60 -> "${m / 60}-hour limit"
-            else -> "$m-minute limit"
+            m >= 60 * 24 * 7 && m % (60 * 24) == 0L -> L.settings.agents.dayLimit(m / (60 * 24))
+            m >= 60 * 24 -> L.settings.agents.dayLimit(m / (60 * 24))
+            m >= 60 -> L.settings.agents.hourLimit(m / 60)
+            else -> L.settings.agents.minuteLimit(m)
         }
     } ?: L.codex.settings.limit
     val resets = w.resetsAt?.let { s ->
@@ -401,7 +398,7 @@ private fun LimitRow(w: CodexLimitWindow) {
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(window, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        Text("${w.usedPercent.toInt()}% used", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        Text(L.settings.agents.percent(w.usedPercent.toInt()), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
     }
     Spacer(Modifier.height(4.dp))
     LinearProgressIndicator(

@@ -27,17 +27,9 @@ object TermuxRelocation {
 
     /**
      * The release app's package name. A rootfs or backup made by it holds /data/data/ai.picodev paths instead of
-     * com.termux ones; a debug install (ai.antidev) rewrites those paths too ([relocateTree] with releasePaths).
+     * com.termux ones; the debug build (also ai.picodev) rewrites those paths too ([relocateTree] with releasePaths).
      */
     private const val RELEASE_PACKAGE = "ai.picodev"
-
-    /**
-     * The package the bundled rootfs was built for. Its scripts (login's shebang) and ELF RUNPATHs still contain
-     * /data/data/ai.antigem/..., which this app cannot traverse: exec failed with "Permission denied" and the linker
-     * could not find libandroid-support.so. It is 10 bytes, like the other sources, so paths are rewritten in place.
-     */
-    private const val LEGACY_PACKAGE = "ai.antigem"
-    private val TERMUX_BYTES = TERMUX_PACKAGE.toByteArray(Charsets.US_ASCII)
 
     /** Zip-based files keep CRCs and dex files a checksum: rewriting bytes in them would corrupt them, so they are skipped. */
     private val SKIPPED_EXTENSIONS = setOf("apk", "jar", "zip", "aar", "whl", "dex", "jmod")
@@ -82,9 +74,10 @@ object TermuxRelocation {
         pathsOnly: Boolean = false,
         releasePaths: Boolean = false
     ): Stats {
-        val patterns = sourcePatterns(newPackage, releasePaths)
+        val old = TERMUX_PACKAGE.toByteArray(Charsets.US_ASCII)
         val new = newPackage.toByteArray(Charsets.US_ASCII)
-        require(patterns.all { it.size == new.size }) { "$newPackage must have the length of every source package" }
+        require(old.size == new.size) { "$newPackage must have the length of $TERMUX_PACKAGE" }
+        val release = if (releasePaths && newPackage != RELEASE_PACKAGE) RELEASE_PACKAGE.toByteArray(Charsets.US_ASCII) else null
         val stats = Stats()
         if (!root.exists()) return stats
         val dirs = ArrayDeque<File>().apply { add(root) }
@@ -96,11 +89,11 @@ object TermuxRelocation {
             for (f in children) {
                 val mode = try { Os.lstat(f.absolutePath).st_mode } catch (_: Exception) { continue }
                 when {
-                    OsConstants.S_ISLNK(mode) -> if (relink(f, newPackage, pathsOnly, releasePaths)) stats.links++
+                    OsConstants.S_ISLNK(mode) -> if (relink(f, newPackage, pathsOnly, release != null)) stats.links++
                     OsConstants.S_ISDIR(mode) -> dirs.add(f)
                     OsConstants.S_ISREG(mode) -> {
                         stats.files++
-                        if (patchFile(f, mode, patterns, new, pathsOnly)) stats.patchedFiles++
+                        if (patchFile(f, mode, old, new, pathsOnly, release)) stats.patchedFiles++
                         if (stats.files % 500 == 0) onProgress?.invoke(stats.files)
                     }
                 }
@@ -111,8 +104,7 @@ object TermuxRelocation {
 
     private fun relink(link: File, newPackage: String, pathsOnly: Boolean, releasePaths: Boolean): Boolean {
         val target = try { Os.readlink(link.absolutePath) } catch (_: Exception) { return false }
-        val patterns = sourcePatterns(newPackage, releasePaths)
-        if (patterns.none { target.contains(String(it, Charsets.US_ASCII)) }) return false
+        if (!target.contains(TERMUX_PACKAGE) && !(releasePaths && target.contains(RELEASE_PACKAGE))) return false
         val newTarget = String(rewrite(target.toByteArray(Charsets.UTF_8), newPackage, pathsOnly, releasePaths), Charsets.UTF_8)
         if (newTarget == target) return false
         return try {
@@ -125,10 +117,10 @@ object TermuxRelocation {
         }
     }
 
-    private fun patchFile(file: File, mode: Int, patterns: List<ByteArray>, new: ByteArray, pathsOnly: Boolean): Boolean {
+    private fun patchFile(file: File, mode: Int, old: ByteArray, new: ByteArray, pathsOnly: Boolean, release: ByteArray?): Boolean {
         if (file.extension.lowercase() in SKIPPED_EXTENSIONS) return false
         return try {
-            val offsets = findAll(file, patterns, pathsOnly)
+            val offsets = findAll(file, old, pathsOnly, release)
             if (offsets.isEmpty()) return false
             val perms = mode and 0xFFF
             val ownerWritable = (perms and 0x80) != 0 // S_IWUSR
@@ -151,38 +143,25 @@ object TermuxRelocation {
     }
 
     /**
-     * Every package name baked into a bootstrap that has to become [newPackage]: Termux packages, the rootfs built
-     * for the old app, and (for a debug install) the release app. All are 10 bytes, so rewriting never moves bytes.
-     */
-    private fun sourcePatterns(newPackage: String, releasePaths: Boolean): List<ByteArray> =
-        ArrayList<ByteArray>(3).apply {
-            add(TERMUX_BYTES)
-            add(LEGACY_PACKAGE.toByteArray(Charsets.US_ASCII))
-            if (releasePaths && newPackage != RELEASE_PACKAGE) add(RELEASE_PACKAGE.toByteArray(Charsets.US_ASCII))
-        }
-
-    /**
-     * [bytes] with every source package name replaced by [newPackage], except "com.termux" followed by a
-     * [KEPT_SUFFIXES] entry and, with [pathsOnly], matches not right after a "/".
+     * [bytes] with every "com.termux" replaced by [newPackage], except those followed by a [KEPT_SUFFIXES] entry and,
+     * with [pathsOnly], those not right after a "/". With [releasePaths] (and [newPackage] not the release one), every
+     * "ai.picodev" right after a "/" too.
      */
     internal fun rewrite(bytes: ByteArray, newPackage: String, pathsOnly: Boolean = false, releasePaths: Boolean = false): ByteArray {
+        val old = TERMUX_PACKAGE.toByteArray(Charsets.US_ASCII)
         val new = newPackage.toByteArray(Charsets.US_ASCII)
-        val sources = sourcePatterns(newPackage, releasePaths)
-        require(sources.all { it.size == new.size }) { "$newPackage must have the length of every source package" }
+        val release = if (releasePaths && newPackage != RELEASE_PACKAGE) RELEASE_PACKAGE.toByteArray(Charsets.US_ASCII) else null
         val out = bytes.copyOf()
         var i = 0
-        while (i <= out.size - new.size) {
-            var matched = false
-            for (source in sources) {
-                if (!matchesAt(out, i, source)) continue
+        while (i <= out.size - old.size) {
+            if (matchesAt(out, i, old)) {
                 val inPath = !pathsOnly || (i > 0 && out[i - 1] == SLASH)
-                val kept = source.contentEquals(TERMUX_BYTES) && keptAt(out, i + new.size, out.size)
-                if (inPath && !kept) System.arraycopy(new, 0, out, i, new.size)
-                i += new.size
-                matched = true
-                break
-            }
-            if (!matched) i++
+                if (inPath && !keptAt(out, i + old.size, out.size)) System.arraycopy(new, 0, out, i, new.size)
+                i += old.size
+            } else if (release != null && matchesAt(out, i, release)) {
+                if (i > 0 && out[i - 1] == SLASH) System.arraycopy(new, 0, out, i, new.size)
+                i += release.size
+            } else i++
         }
         return out
     }
@@ -196,19 +175,17 @@ object TermuxRelocation {
     private fun keptAt(buf: ByteArray, at: Int, len: Int): Boolean =
         KEPT_SUFFIXES.any { s -> at + s.size <= len && matchesAt(buf, at, s) }
 
-    internal fun findAll(file: File, pattern: ByteArray, pathsOnly: Boolean = false, pathPattern: ByteArray? = null): List<Long> =
-        findAll(file, listOfNotNull(pattern, pathPattern), pathsOnly)
-
     /**
-     * Offsets of every [patterns] match in [file] that is to be rewritten (only "com.termux" honours
-     * [KEPT_SUFFIXES]), read in chunks; the patterns are 10 bytes and cannot overlap themselves. With [pathsOnly],
-     * only matches right after a "/" count (the home folder holds the user's own files).
+     * Offsets of every [pattern] in [file] that is to be rewritten (not followed by a [KEPT_SUFFIXES] entry), read in
+     * chunks; "com.termux" cannot overlap itself, so matches never do. [pathPattern] (as long as [pattern], and not
+     * overlapping it either: "ai.picodev"), when given, is found in the same pass, only right after a "/".
      */
-    internal fun findAll(file: File, patterns: List<ByteArray>, pathsOnly: Boolean = false): List<Long> {
-        require(patterns.isNotEmpty()) { "no patterns to find" }
+    internal fun findAll(file: File, pattern: ByteArray, pathsOnly: Boolean = false, pathPattern: ByteArray? = null): List<Long> {
         val result = ArrayList<Long>()
-        val n = patterns.first().size
-        require(patterns.all { it.size == n }) { "the patterns must have the same length" }
+        val n = pattern.size
+        val first = pattern[0]
+        require(pathPattern == null || pathPattern.size == n) { "the patterns must have the same length" }
+        val pathFirst: Byte = pathPattern?.get(0) ?: 0
         val buf = ByteArray(CHUNK + n - 1 + LOOKAHEAD)
         RandomAccessFile(file, "r").use { raf ->
             var base = 0L // file offset of buf[0]
@@ -222,17 +199,14 @@ object TermuxRelocation {
                 val last = if (eof) len - n else len - n - LOOKAHEAD
                 var i = 0
                 while (i <= last) {
-                    var matched = false
-                    for (pattern in patterns) {
-                        if (buf[i] != pattern[0] || !matchesAt(buf, i, pattern)) continue
+                    if (buf[i] == first && matchesAt(buf, i, pattern)) {
                         val inPath = !pathsOnly || (if (i > 0) buf[i - 1] else before) == SLASH
-                        val kept = pattern.contentEquals(TERMUX_BYTES) && keptAt(buf, i + n, len)
-                        if (inPath && !kept) result.add(base + i)
+                        if (inPath && !keptAt(buf, i + n, len)) result.add(base + i)
                         i += n
-                        matched = true
-                        break
-                    }
-                    if (!matched) i++
+                    } else if (pathPattern != null && buf[i] == pathFirst && matchesAt(buf, i, pathPattern)) {
+                        if ((if (i > 0) buf[i - 1] else before) == SLASH) result.add(base + i)
+                        i += n
+                    } else i++
                 }
                 if (eof) break
                 // the bytes not scanned yet (at most n-1+LOOKAHEAD) move to the start of the buffer
@@ -305,7 +279,7 @@ object TermuxRelocation {
     /**
      * termux-am's am.apk (the Java code of the `am` command) built for this app: Termux's one sends intents as
      * com.termux, which Android refuses here, so termux-open, termux-wake-lock, termux-setup-storage and the
-     * Termux:API commands failed. Ours (assets/bin/am.apk, built from the termux-am submodule by
+     * Termux:API commands failed. Ours (assets/bin/am.apk, built from the vendored termux-am source by
      * termux-am-build/build.gradle.kts) sends them as this app. Termux's is diverted to am.apk.distrib, where
      * termux-am updates go too.
      */
@@ -370,10 +344,8 @@ object TermuxRelocation {
         val pb = ProcessBuilder(args).redirectErrorStream(true)
         pb.environment().apply {
             put("PREFIX", prefix)
-            put("LD_LIBRARY_PATH", "$prefix/lib")
-            put("PATH", "$prefix/bin:/system/bin")
-            put("HOME", File(File(prefix).parentFile, "home").absolutePath)
             put("TMPDIR", "$prefix/tmp")
+            put("PATH", "$prefix/bin:/system/bin")
             remove("LD_PRELOAD")
         }
         val proc = pb.start()
@@ -390,15 +362,27 @@ object TermuxRelocation {
     } catch (_: Exception) { false }
 
     /** Writes [file] only when its content differs: via a temporary file and a rename, so a symlink there is replaced, never written through. */
-    internal fun writeIfChanged(file: File, content: String, executable: Boolean) {
+    internal fun writeIfChanged(
+        file: File,
+        content: String,
+        executable: Boolean,
+        preservePermissions: Boolean = false
+    ) {
         if (file.isFile && file.readText() == content) return
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, ".${file.name}.tmp")
-        tmp.writeText(content)
-        try { Os.chmod(tmp.absolutePath, if (executable) 0x1ED else 0x1A4) } catch (_: Exception) {} // 0755 / 0644
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
+        val parent = file.parentFile
+        parent?.mkdirs()
+        val mode = if (preservePermissions && file.isFile) {
+            Os.stat(file.absolutePath).st_mode and 0x1FF
+        } else {
+            if (executable) 0x1ED else 0x1A4 // 0755 / 0644
+        }
+        val tmp = File.createTempFile(".${file.name}.", ".tmp", parent)
+        try {
+            tmp.writeText(content)
+            Os.chmod(tmp.absolutePath, mode)
+            Os.rename(tmp.absolutePath, file.absolutePath)
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -445,7 +429,7 @@ object TermuxRelocation {
             |    if [ ! -d "${'$'}work/pkg/data/data/${'$'}OLD" ] && ! grep -rqF "${'$'}OLD" "${'$'}work/pkg" 2>/dev/null; then
             |        rm -rf "${'$'}work"; return 0
             |    fi
-            |    echo "picodev: adapting ${'$'}{1##*/} for ${'$'}NEW"
+            |    echo "Pico Dev: adapting ${'$'}{1##*/} for ${'$'}NEW"
             |    if [ -d "${'$'}work/pkg/data/data/${'$'}OLD" ]; then
             |        mv "${'$'}work/pkg/data/data/${'$'}OLD" "${'$'}work/pkg/data/data/${'$'}NEW" || { rm -rf "${'$'}work"; return 1; }
             |    fi
@@ -489,7 +473,7 @@ object TermuxRelocation {
             |    if [ "${'$'}APT_MODE" = 1 ]; then
             |        case "${'$'}deb" in */cache/apt/archives/*) ;; *) continue ;; esac
             |    fi
-            |    relocate_deb "${'$'}deb" || { echo "picodev: could not adapt ${'$'}deb" >&2; fail=1; }
+            |    relocate_deb "${'$'}deb" || { echo "Pico Dev: could not adapt ${'$'}deb" >&2; fail=1; }
             |done
             |exit ${'$'}fail
             |""".trimMargin()

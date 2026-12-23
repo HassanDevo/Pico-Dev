@@ -1,13 +1,22 @@
 package ai.picodev.ui.claude
 
+import ai.picodev.ui.components.AgentControlMenu
+import ai.picodev.ui.components.ContextDropdown
+import ai.picodev.ui.components.ContextMeter
+import ai.picodev.ui.components.ContextTokenRow
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import ai.picodev.ui.models.ModelPickerPanel
+import ai.picodev.ui.models.ModelResults
+import ai.picodev.ui.models.ModelUsage
+import ai.picodev.ui.models.QuotaControls
+import ai.picodev.ui.models.QuotaModel
+import ai.picodev.ui.models.selectedModelRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +52,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -61,6 +69,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,7 +78,6 @@ import ai.picodev.data.agent.claude.ClaudeAccountManager
 import ai.picodev.data.agent.claude.ClaudeChatBackend
 import ai.picodev.data.agent.claude.contextLabel
 import ai.picodev.data.agent.claude.thinkingLabel
-import ai.picodev.data.agent.claude.ClaudePreferences
 import ai.picodev.data.agent.claude.ClaudeQuotaGroups
 import ai.picodev.theme.QuotaAmber
 import ai.picodev.theme.QuotaGreen
@@ -76,18 +85,20 @@ import ai.picodev.theme.QuotaRed
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.domain.model.ModelGroupPrefs
 import ai.picodev.domain.model.QuotaAgent
-import ai.picodev.ui.agents.AgentSheetHeader
-import ai.picodev.ui.agents.SegmentedSelector
 import ai.picodev.ui.agents.SheetSectionLabel
 import ai.picodev.ui.components.ClaudeAccent
 import kotlinx.coroutines.delay
 import ai.picodev.i18n.L
+import ai.picodev.ui.components.mergedIntoRow
+import ai.picodev.ui.components.toggleRowSemantics
+import ai.picodev.ui.components.LocalTalkBackOn
+import ai.picodev.ui.components.a11yMinTouchTarget
 
-/** Provider chips of the Claude model sheet besides "@provider": every model, and the Claude plan's own. */
+/** Provider chips of the Claude model menu besides "@provider": every model, and the Claude plan's own. */
 private const val FILTER_ALL = "all"
 private const val FILTER_PLAN = "claude"
 
-/** Accent of the model sheet's n-th plan group: Claude's own for "All models", then one hue per model limit. */
+/** Accent of the model menu's n-th plan group: Claude's own for "All models", then one hue per model limit. */
 private fun claudeGroupColor(index: Int): Color = when (index) {
     0 -> ClaudeAccent
     1 -> Color(0xFF8E6CEF)
@@ -102,14 +113,14 @@ private fun compactTokens(n: Long): String = when {
 }
 
 /**
- * Claude chat controls shown above the input: permission mode, effort, thinking, and the live indicators
+ * Claude composer controls: permission mode, effort, thinking, and the live indicators
  * (prompt-cache timer, context window, plan usage).
  */
 @Composable
 fun ClaudeControlsStrip(
     backend: ClaudeChatBackend,
-    prefs: ClaudePreferences,
-    modifier: Modifier = Modifier,
+    account: ClaudeAccountManager,
+    onOpenContext: () -> Unit,
     /** Subagents this chat started (and theirs), newest first: the agents chip, shown once there is one. */
     subagents: List<ai.picodev.domain.model.Conversation> = emptyList(),
     /** Opens a subagent's chat (Back returns here). */
@@ -133,9 +144,6 @@ fun ClaudeControlsStrip(
     // a custom provider's model has none of Claude's model options
     val custom = ClaudeChatBackend.providerOf(selectedModel).isNotEmpty()
     val info = if (custom) null else modelInfos.find { it.value == selectedModel } ?: modelInfos.firstOrNull()
-    var modeMenu by remember { mutableStateOf(false) }
-    var effortMenu by remember { mutableStateOf(false) }
-    var showContext by remember { mutableStateOf(false) }
     var showCache by remember { mutableStateOf(false) }
 
     // re-evaluate the cache timer every 30 s
@@ -147,99 +155,79 @@ fun ClaudeControlsStrip(
         }
     }
 
-    Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val running = subagents.count { it.isRunning }
+    AgentControlMenu(
+        AgentKind.CLAUDE,
+        indicator = when {
+            mode != "default" -> permissionModeColor(mode)
+            running > 0 -> ai.picodev.theme.AppColors.success
+            !thinking -> ClaudeAccent
+            else -> null
+        },
+        status = listOfNotNull(
+            permissionModeLabel(mode),
+            if (running > 0) L.claude.chatControls.runningRunning(running) else null,
+            if (!thinking) L.claude.chatControls.noThinking else null
+        ).joinToString()
     ) {
-        // permission mode
-        ControlChip(
-            text = permissionModeLabel(mode),
-            icon = permissionModeIcon(mode),
-            color = permissionModeColor(mode),
-            highlighted = mode != "default",
-            onClick = { modeMenu = true }
+        val autoSupported = !custom && info?.supportsAutoMode != false
+        val modes = ClaudeChatBackend.PERMISSION_MODES.filter { (id, _) -> id != "auto" || autoSupported }
+        Choice(
+            L.common.permissions, permissionModeIcon(mode), permissionModeLabel(mode), permissionModeColor(mode),
+            options = modes.map { it.first }, selected = mode,
+            label = { id -> modes.first { it.first == id }.second }, select = backend::setPermissionMode
         )
-
-        // effort
         val levels = info?.supportedEffortLevels.orEmpty()
         if (levels.isNotEmpty()) {
-            ControlChip(
-                // "Default" shows the level the process really runs when the CLI reported it
-                text = "Effort · ${effortLabel(effort)}" + if (effort == null && appliedEffort != null) " (${effortLabel(appliedEffort)})" else "",
-                icon = Icons.Outlined.Speed,
-                color = if (effort != null) ClaudeAccent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                highlighted = effort != null,
-                onClick = { effortMenu = true }
+            val applied = if (effort == null && appliedEffort != null) " (${effortLabel(appliedEffort)})" else ""
+            Choice(
+                L.claude.chatControls.effort, Icons.Outlined.Speed, effortLabel(effort) + applied, ClaudeAccent,
+                options = listOf<String?>(null) + levels, selected = effort,
+                label = ::effortLabel, select = { backend.setEffort(it) }
             )
         }
-
-        // this chat's subagents: how many are working now; tap for the list
-        if (subagents.isNotEmpty()) SubagentsChip(subagents, onOpenSubagent)
-
-        // thinking
-        ControlChip(
-            text = if (thinking) L.common.thinking else L.claude.chatControls.noThinking,
-            icon = Icons.Outlined.Lightbulb,
-            color = if (thinking) ClaudeAccent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-            highlighted = thinking,
-            onClick = { backend.setThinking(!thinking) }
-        )
-
-        // prompt cache
+        Toggle(L.common.thinking, Icons.Outlined.Lightbulb, thinking) { backend.setThinking(it) }
+        if (subagents.isNotEmpty()) {
+            Section(
+                L.claude.chatControls.subagents, Icons.AutoMirrored.Filled.CallSplit,
+                "$running / ${subagents.size}",
+                if (running > 0) ai.picodev.theme.AppColors.success else MaterialTheme.colorScheme.onSurfaceVariant
+            ) {
+                SubagentsMenuHeader(subagents.size, running)
+                subagentTree(subagents).forEach { row ->
+                    SubagentTreeRow(row) { choose { onOpenSubagent(row.conv.id) } }
+                }
+            }
+        }
         cache?.let { c ->
             val left = c.anchorMs + c.ttlMs - now
             val warm = !c.compacted && c.ttlMs > 0 && left > 0
-            ControlChip(
-                text = if (warm) L.claude.chatControls.cacheValueM(((left + 59_999) / 60_000)) else L.claude.chatControls.cacheCold,
-                icon = Icons.Outlined.Timer,
-                color = if (warm) QuotaGreen else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                onClick = { showCache = true }
-            )
+            Action(
+                L.claude.chatControls.promptCache, Icons.Outlined.Timer,
+                if (warm) L.claude.chatControls.cacheValueM((left + 59_999) / 60_000) else L.claude.chatControls.cacheCold,
+                if (warm) QuotaGreen else MaterialTheme.colorScheme.onSurfaceVariant
+            ) { showCache = true }
         }
-
-
-        // context window
         context?.let { ctx ->
             val pct = ctx.percentage
-            ControlChip(
-                text = "Context ${pct.toInt()}%",
-                icon = Icons.Outlined.DataUsage,
-                color = usageColor(pct / 100.0),
-                onClick = { showContext = true }
-            )
+            Action(L.local.chatUi.context, Icons.Outlined.DataUsage, "${pct.toInt()}%", usageColor(pct / 100.0)) {
+                onOpenContext()
+            }
         }
-
-        // plan usage (live), only for Claude's own models
+        val planUsage by account.usage.collectAsState()
+        val groups = remember(planUsage, limits) { ClaudeQuotaGroups.groups(planUsage, limits) }
+        if (!custom) QuotaControls(QuotaAgent.CLAUDE, groups, ClaudeAccent) {
+            val options = modelInfos.map { it.value to it.displayName.ifBlank { it.value } }.ifEmpty {
+                backend.availableModels.value.filter { ClaudeChatBackend.providerOf(it.id).isEmpty() }
+                    .map { it.id to it.displayName }
+            }
+            options.map { (id, name) -> QuotaModel(id, name, ClaudeQuotaGroups.autoGroup(id, name, groups)) }
+        }
         limits["five_hour"]?.takeIf { !custom }?.let { w ->
-            ControlChip(text = "5h ${(w.utilization * 100).toInt()}%", icon = Icons.Outlined.Bolt, color = usageColor(w.utilization))
+            Action(L.claude.chatControls.usage, Icons.Outlined.Bolt, "5h · ${(w.utilization * 100).toInt()}%", usageColor(w.utilization))
         }
     }
 
-    if (modeMenu) {
-        val autoSupported = !custom && info?.supportsAutoMode != false
-        ClaudePermissionModeSheet(
-            current = mode,
-            modes = ClaudeChatBackend.PERMISSION_MODES.filter { (value, _) -> value != "auto" || autoSupported },
-            note = if (autoSupported) {
-                L.claude.chatControls.autoAsksOnlyForRiskyActions
-            } else {
-                L.claude.chatControls.thisModelHasNoAutoMode
-            },
-            onSelect = { backend.setPermissionMode(it) },
-            onDismiss = { modeMenu = false }
-        )
-    }
-    if (effortMenu) {
-        ClaudeEffortSheet(
-            levels = info?.supportedEffortLevels.orEmpty(),
-            current = effort,
-            onSelect = { backend.setEffort(it) },
-            onDismiss = { effortMenu = false }
-        )
-    }
-
-    if (showContext) ClaudeContextDialog(backend) { showContext = false }
 
     if (showCache) {
         val c = cache
@@ -252,7 +240,7 @@ fun ClaudeControlsStrip(
                     when {
                         c == null -> L.claude.chatControls.noCacheInformationYet
                         c.compacted -> L.claude.chatControls.theConversationWasCompactedSoYour
-                        left > 0 -> L.claude.chatControls.cacheWarmAboutValueMinLeft((left + 59_999) / 60_000, if (c.ttlMs >= 3_600_000) "1-hour" else "5-minute")
+                        left > 0 -> L.claude.chatControls.cacheWarmAboutValueMinLeft((left + 59_999) / 60_000, if (c.ttlMs >= 3_600_000) L.claude.chatControls.oneHour else L.claude.chatControls.fiveMinute)
                         else -> L.claude.chatControls.thePromptCacheHasLikelyExpired(compactTokens(c.recacheTokens))
                     },
                     fontSize = 13.5.sp
@@ -263,21 +251,20 @@ fun ClaudeControlsStrip(
     }
 }
 
-/** Model picker for Claude chats: CLI models, effort per model, thinking, fast mode, plan usage. */
+/** Claude plan usage and models, alongside configured API providers. */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun ClaudeModelSheet(
+fun ClaudeModelPicker(
     backend: ClaudeChatBackend,
     account: ClaudeAccountManager,
+    apiModelsOnly: Boolean,
     onDismiss: () -> Unit
 ) {
+    val confirmChoice = ai.picodev.ui.components.rememberChatConfirmation()
     val models by backend.modelInfos.collectAsState()
     val fallback by backend.availableModels.collectAsState()
     val selected by backend.selectedModelId.collectAsState()
-    val active by backend.activeModel.collectAsState()
-    val effort by backend.effort.collectAsState()
-    val thinking by backend.thinkingEnabled.collectAsState()
-    val fast by backend.fastModeState.collectAsState()
+    val isRunning by backend.isCurrentChatActivelyRunning.collectAsState()
     val refreshingModels by backend.isRefreshingModels.collectAsState()
     val refreshingUsage by account.isRefreshingUsage.collectAsState()
     val refreshing = refreshingModels
@@ -290,10 +277,10 @@ fun ClaudeModelSheet(
     val context = androidx.compose.ui.platform.LocalContext.current
     remember { ModelGroupPrefs.init(context) }
     val groupOverrides by ModelGroupPrefs.overrides(QuotaAgent.CLAUDE).collectAsState()
-    val pillWindow by ModelGroupPrefs.pillWindow(QuotaAgent.CLAUDE).collectAsState()
-    var editingGroups by remember { mutableStateOf(false) }
+    val search = rememberTextFieldState()
+    val query = search.text.toString()
     // the provider chip last picked; null until one is picked (the Claude plan is shown then)
-    var providerFilter by remember { mutableStateOf<String?>(null) }
+    var providerFilter by remember { mutableStateOf(backend.pickerProvider()) }
     // plan limits as groups: "All models" (5h + 7d) and one per model with its own weekly share (Fable)
     val quotaGroups = remember(usage, liveLimits) { ClaudeQuotaGroups.groups(usage, liveLimits) }
 
@@ -304,255 +291,201 @@ fun ClaudeModelSheet(
         backend.refreshProviders()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.background,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    // Claude's own models need the Claude login; the providers' models only their key
+    val signedOut = accountState == ai.picodev.data.agent.claude.ClaudeStatus.SIGNED_OUT
+    val allRows = when {
+        signedOut || apiModelsOnly -> emptyList()
+        models.isNotEmpty() -> models.map { Triple(it.value, it.displayName.ifBlank { it.value }, it.description) }
+        else -> fallback.filter { ClaudeChatBackend.providerOf(it.id).isEmpty() }.map { Triple(it.id, it.displayName, it.description) }
+    }
+    val customSections = providers.filter { it.models.isNotEmpty() }
+    val customCount = customSections.sumOf { it.models.size }
+
+    // provider chips once a custom provider has models: All, the Claude plan, then each provider. The last one
+    // picked comes back; one that is gone falls back to the Claude plan (All while signed out of Claude)
+    val chips = if (customSections.isEmpty()) emptyList() else buildList {
+        add(ai.picodev.ui.models.ProviderChip(FILTER_ALL, L.models.providerFilter.all, allRows.size + customCount))
+        if (!apiModelsOnly) add(ai.picodev.ui.models.ProviderChip(FILTER_PLAN, L.common.claude, allRows.size, ClaudeChatBackend.providerOf(selected).isEmpty()))
+        customSections.forEach { p ->
+            add(ai.picodev.ui.models.ProviderChip("@${p.id}", p.name, p.models.size, ClaudeChatBackend.providerOf(selected) == p.id))
+        }
+    }
+    val shownFilter = when {
+        chips.isEmpty() -> FILTER_ALL
+        chips.any { it.key == providerFilter } -> providerFilter!!
+        signedOut || apiModelsOnly -> FILTER_ALL
+        else -> FILTER_PLAN
+    }
+    // the Claude plan's models and its usage (5h / 7d, groups) show under All and Claude only
+    val showPlan = !apiModelsOnly && (shownFilter == FILTER_ALL || shownFilter == FILTER_PLAN)
+    val shownCustom = when (shownFilter) {
+        FILTER_ALL -> customSections
+        FILTER_PLAN -> emptyList()
+        else -> customSections.filter { "@${it.id}" == shownFilter }
+    }
+
+    ModelPickerPanel(
+        agent = AgentKind.CLAUDE, search = search,
+        detail = when {
+            allRows.size + customCount > 0 -> L.models.quotaGroupUi.countModels(allRows.size + customCount)
+            refreshing -> L.claude.chatControls.loadingModels
+            else -> L.claude.chatControls.noModelsLoaded
+        },
+        refreshing = refreshingModels || refreshingUsage,
+        onRefresh = {
+            // models and the plan limits shown above them (5h / 7d), then the sign-in: Claude lists its models
+            // signed out too, so without it an expired login still showed them as usable
+            backend.refreshInfo(force = true)
+            account.refreshUsage(force = true, recheckSignIn = true)
+        }
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 22.dp).navigationBarsPadding()
+        val term = query.trim()
+        val rows = allRows.filter { (id, name, desc) ->
+            term.isEmpty() || id.contains(term, true) || name.contains(term, true) || desc.contains(term, true)
+        }
+        val matches = shownCustom.mapNotNull { provider ->
+            val found = provider.models.filter { m ->
+                term.isEmpty() || provider.name.contains(term, true) || m.id.contains(term, true) || m.name?.contains(term, true) == true
+            }
+            if (found.isEmpty()) null else provider to found
+        }
+        val filters: (@Composable () -> Unit)? = if (chips.isEmpty()) null else ({
+            ai.picodev.ui.models.ProviderFilterRow(chips, shownFilter, ClaudeAccent, Modifier.padding(bottom = 8.dp)) {
+                providerFilter = it
+                backend.setPickerProvider(it)
+            }
+        })
+        val planGroups = quotaGroups.takeIf { rows.isNotEmpty() }.orEmpty()
+        val includePlan = showPlan && (term.isEmpty() || rows.isNotEmpty())
+        val byGroup = rows.groupBy { (value, name, _) ->
+            ClaudeQuotaGroups.groupOf(value, name, planGroups, groupOverrides)?.id
+        }
+        val planSections = if (!includePlan) emptyList() else if (planGroups.isEmpty()) {
+            listOf(null to rows)
+        } else {
+            planGroups.mapNotNull { group ->
+                byGroup[group.id]?.let { group to it }
+            } + listOfNotNull(byGroup[null]?.let { null to it })
+        }
+        val planIds = planSections.map { (_, list) -> list.map { it.first } }
+        val customIds = matches.map { (provider, list) -> list.map { "@${provider.id}/${it.id}" } }
+        val selectedRow = selectedModelRow(planIds + customIds) { it == selected }
+        val plan = quotaGroups.firstOrNull { it.id == ClaudeQuotaGroups.ALL }
+        val usageSummary = plan?.takeIf { showPlan && !signedOut }?.let {
+            ModelUsage(L.common.claude + " · " + it.title, it.headerWindows)
+        }
+
+        @Composable
+        fun ModelRow(
+            value: String,
+            name: String,
+            desc: String,
+            warnDesc: Boolean = false,
+            accent: Color = ClaudeAccent
         ) {
-            // Claude's own models need the Claude login; the providers' models only their key
-            val signedOut = accountState == ai.picodev.data.agent.claude.ClaudeStatus.SIGNED_OUT
-            val rows = when {
-                signedOut -> emptyList()
-                models.isNotEmpty() -> models.map { Triple(it.value, it.displayName.ifBlank { it.value }, it.description) }
-                else -> fallback.filter { ClaudeChatBackend.providerOf(it.id).isEmpty() }.map { Triple(it.id, it.displayName, it.description) }
-            }
-            val customSections = providers.filter { it.models.isNotEmpty() }
-            val customCount = customSections.sumOf { it.models.size }
-
-            // provider chips once a custom provider has models: All, the Claude plan, then each provider
-            val chips = if (customSections.isEmpty()) emptyList() else buildList {
-                add(ai.picodev.ui.models.ProviderChip(FILTER_ALL, L.models.providerFilter.all, rows.size + customCount))
-                add(ai.picodev.ui.models.ProviderChip(FILTER_PLAN, L.common.claude, rows.size, ClaudeChatBackend.providerOf(selected).isEmpty()))
-                customSections.forEach { p ->
-                    add(ai.picodev.ui.models.ProviderChip("@${p.id}", p.name, p.models.size, ClaudeChatBackend.providerOf(selected) == p.id))
-                }
-            }
-            val shownFilter = when {
-                chips.isEmpty() -> FILTER_ALL
-                chips.any { it.key == providerFilter } -> providerFilter!!
-                signedOut -> FILTER_ALL
-                else -> FILTER_PLAN
-            }
-            // the Claude plan's models and its usage (5h / 7d, groups) show under All and Claude only
-            val showPlan = shownFilter == FILTER_ALL || shownFilter == FILTER_PLAN
-            val shownCustom = when (shownFilter) {
-                FILTER_ALL -> customSections
-                FILTER_PLAN -> emptyList()
-                else -> customSections.filter { "@${it.id}" == shownFilter }
-            }
-
-            AgentSheetHeader(
-                AgentKind.CLAUDE,
-                L.common.selectModel,
-                when {
-                    rows.size + customCount > 0 -> "${rows.size + customCount} models"
-                    refreshing -> L.claude.chatControls.loadingModels
-                    else -> L.claude.chatControls.noModelsLoaded
-                },
-                refreshing = refreshingModels || refreshingUsage,
-                onRefresh = {
-                    // models and the plan limits shown above them (5h / 7d), then the sign-in: Claude lists its models
-                    // signed out too, so without it an expired login still showed them as usable
-                    backend.refreshInfo(force = true)
-                    account.refreshUsage(force = true, recheckSignIn = true)
-                },
-                actions = if (quotaGroups.size > 1 && rows.isNotEmpty() && showPlan) {
-                    { ai.picodev.ui.models.EditGroupsAction(editingGroups, ClaudeAccent) { editingGroups = !editingGroups } }
-                } else null
-            )
-            active?.let {
-                Text(
-                    L.claude.chatControls.thisChatIsRunningValue(it),
-                    fontSize = 11.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                    modifier = Modifier.padding(start = 48.dp)
-                )
-            }
-
-            if (chips.isNotEmpty()) {
-                ai.picodev.ui.models.ProviderFilterRow(chips, shownFilter, ClaudeAccent, Modifier.padding(top = 10.dp)) {
-                    providerFilter = it
-                    if (it != FILTER_ALL && it != FILTER_PLAN) editingGroups = false
-                }
-            }
-
-            // plan limits sit on each group's header below; here: which one the chat's model pill shows
-            val planGroups = quotaGroups.takeIf { rows.isNotEmpty() }.orEmpty()
-            if (showPlan) when {
-                editingGroups -> ai.picodev.ui.models.EditGroupsBanner(ClaudeAccent) { editingGroups = false }
-                planGroups.any { it.fiveHour != null } ->
-                    ai.picodev.ui.models.PillWindowRow(pillWindow, ClaudeAccent) { ModelGroupPrefs.setPillWindow(QuotaAgent.CLAUDE, it) }
-            }
-
-            @Composable
-            fun ModelRow(
-                value: String,
-                name: String,
-                desc: String,
-                warnDesc: Boolean = false,
-                accent: Color = ClaudeAccent,
-                groupControl: (@Composable () -> Unit)? = null
-            ) {
-                val isSel = value == selected
-                Surface(
-                    onClick = {
+            val isSel = value == selected
+            Surface(
+                onClick = {
+                    if (isRunning) {
+                        android.widget.Toast.makeText(
+                            context,
+                            L.models.modelSelectorBottom.waitForReply,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
                         backend.selectModel(value)
+                        confirmChoice()
                         onDismiss()
-                    },
-                    enabled = groupControl == null,
-                    shape = RoundedCornerShape(14.dp),
-                    color = cardColor,
-                    border = BorderStroke(if (isSel) 1.5.dp else 1.dp, if (isSel) accent.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(name, fontWeight = if (isSel) FontWeight.Bold else FontWeight.SemiBold, fontSize = 14.sp)
-                                if (desc.isNotBlank()) {
-                                    Text(
-                                        desc, fontSize = 12.sp, lineHeight = 16.sp,
-                                        color = if (warnDesc) ai.picodev.theme.QuotaAmber else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                    )
-                                }
-                            }
-                            if (isSel && groupControl == null) {
-                                Spacer(Modifier.width(8.dp))
-                                ai.picodev.ui.models.ActiveModelBadge(accent)
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                color = if (isSel) accent.copy(alpha = .11f) else Color.Transparent,
+                border = if (isSel) BorderStroke(1.dp, accent.copy(alpha = .32f)) else null,
+                // TalkBack: "Selected" / "Not selected"
+                modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)
+                    .semantics { this.selected = isSel }
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(name, fontWeight = if (isSel) FontWeight.Bold else FontWeight.SemiBold, fontSize = 14.sp)
+                            if (desc.isNotBlank()) {
+                                Text(
+                                    desc, fontSize = 12.sp, lineHeight = 16.sp,
+                                    color = if (warnDesc) ai.picodev.theme.QuotaAmber else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                )
                             }
                         }
-                        if (groupControl != null) {
-                            Spacer(Modifier.height(10.dp))
-                            groupControl()
+                        if (isSel) {
+                            Spacer(Modifier.width(8.dp))
+                            ai.picodev.ui.models.ActiveModelBadge(accent)
                         }
                     }
                 }
             }
+        }
 
-            if (showPlan) {
-            if (planGroups.isEmpty() || signedOut) {
-                SheetSectionLabel(if (customSections.isEmpty()) L.claude.chatControls.model else L.common.claude, trailing = if (customSections.isEmpty()) null else L.claude.chatControls.yourClaudePlan)
+        ModelResults(selectedRow, query, shownFilter, filters, usageSummary) {
+            if (term.isNotEmpty() && (!showPlan || rows.isEmpty()) && matches.isEmpty()) {
+                item { ai.picodev.ui.models.NoModelMatches() }
             }
-            if (signedOut) {
-                Text(
-                    L.claude.chatControls.signInToClaudeCodeSettings,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-            } else if (rows.isEmpty()) {
-                Surface(shape = RoundedCornerShape(14.dp), color = cardColor, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(18.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (refreshing) {
-                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = ClaudeAccent)
-                            Spacer(Modifier.height(10.dp))
-                            Text(L.claude.chatControls.loadingClaudesModels, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(L.claude.chatControls.claudeCodeIsStartingToList, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                        } else {
-                            Text(L.claude.chatControls.noModelsLoaded2, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(
-                                modelsError ?: L.claude.chatControls.claudeCodeHasNotListedIts,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            TextButton(onClick = { backend.refreshInfo(force = true) }) { Text(L.common.tryAgain, color = ClaudeAccent) }
-                        }
-                    }
-                }
-            }
-            if (planGroups.isEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rows.forEach { (value, name, desc) -> ModelRow(value, name, desc) }
-                }
-            } else {
-                // one section per plan limit: its 5h / 7d share left on top, then the models that count against it
-                val byGroup = rows.groupBy { (value, name, _) -> ClaudeQuotaGroups.groupOf(value, name, planGroups, groupOverrides)?.id }
-                planGroups.forEachIndexed { i, g ->
-                    val groupRows = byGroup[g.id].orEmpty()
-                    if (groupRows.isEmpty()) return@forEachIndexed
-                    val accent = claudeGroupColor(i)
-                    ai.picodev.ui.models.QuotaGroupHeader(g.title, accent, groupRows.size, g.headerWindows)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        groupRows.forEach { (value, name, desc) ->
-                            ModelRow(
-                                value, name, desc,
-                                accent = accent,
-                                groupControl = if (editingGroups) {
-                                    {
-                                        ai.picodev.ui.models.GroupMoveButton(
-                                            current = g,
-                                            automatic = ClaudeQuotaGroups.autoGroup(value, name, planGroups),
-                                            isMoved = groupOverrides[value]?.let { id -> planGroups.any { it.id == id } } == true,
-                                            groups = planGroups,
-                                            accent = accent,
-                                            onPick = { ModelGroupPrefs.setGroup(QuotaAgent.CLAUDE, value, it) }
-                                        )
-                                    }
-                                } else null
-                            )
-                        }
-                    }
-                }
-            }
-
-            }
-
-            // one section per custom provider (Settings → Claude Code → Custom providers), or the picked one
-            shownCustom.forEach { p ->
-                SheetSectionLabel(p.name, trailing = L.claude.chatControls.customProvider)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    p.models.forEach { m ->
-                        val ctxLabel = m.contextLabel(p)
-                        ModelRow(
-                            "@${p.id}/${m.id}",
-                            m.name?.takeIf { it.isNotBlank() } ?: m.id,
-                            listOfNotNull(m.id.takeIf { !m.name.isNullOrBlank() }, ctxLabel ?: L.claude.chatControls.contextUnknown, m.thinkingLabel(p)).joinToString(" · "),
-                            warnDesc = ctxLabel == null
+            planSections.forEach { (group, groupRows) ->
+                val accent = if (group == null) ClaudeAccent else claudeGroupColor(planGroups.indexOf(group))
+                item {
+                    if (group != null) {
+                        // The plan's 5h and 7d allowance is already shown above search results.
+                        val extra = if (group.id == ClaudeQuotaGroups.ALL) emptyList() else group.weekly.take(1)
+                        ai.picodev.ui.models.QuotaGroupHeader(group.title, accent, groupRows.size, extra)
+                    } else {
+                        SheetSectionLabel(
+                            if (customSections.isEmpty()) L.claude.chatControls.model else L.common.claude,
+                            trailing = if (customSections.isEmpty()) null else L.claude.chatControls.yourClaudePlan
                         )
                     }
-                }
-            }
-
-            val info = models.find { it.value == selected }
-            val levels = info?.supportedEffortLevels.orEmpty()
-            if (levels.isNotEmpty()) {
-                SheetSectionLabel(L.claude.chatControls.effort, trailing = L.claude.chatControls.howHardClaudeWorksOnEach)
-                SegmentedSelector(
-                    options = (listOf<String?>(null) + levels).map { it to effortLabel(it).replace("Extra high", "X-high") },
-                    selected = effort,
-                    accent = ClaudeAccent,
-                    onSelect = { backend.setEffort(it) }
-                )
-            }
-
-            SheetSectionLabel(L.common.reasoning)
-            Surface(shape = RoundedCornerShape(14.dp), color = cardColor, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Lightbulb, null, tint = if (thinking) ClaudeAccent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                            Text(L.common.thinking, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(L.claude.chatControls.reasonBeforeAnsweringShownAsA, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
-                        }
-                        Switch(checked = thinking, onCheckedChange = { backend.setThinking(it) }, colors = SwitchDefaults.colors(checkedTrackColor = ClaudeAccent))
-                    }
-                    if (info?.supportsFastMode == true) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                        Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Bolt, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(L.claude.chatControls.fastModeValue(fast.replaceFirstChar { it.uppercase() }), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text(L.claude.chatControls.sendFastInTheChatTo, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                    if (signedOut) {
+                        Text(
+                            L.claude.chatControls.signInToClaudeCodeSettings,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    } else if (rows.isEmpty()) {
+                        Surface(shape = RoundedCornerShape(14.dp), color = cardColor, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(18.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (refreshing) {
+                                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = ClaudeAccent)
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(L.claude.chatControls.loadingClaudesModels, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(L.claude.chatControls.claudeCodeIsStartingToList, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                } else {
+                                    Text(L.claude.chatControls.noModelsLoaded2, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(
+                                        modelsError ?: L.claude.chatControls.claudeCodeHasNotListedIts,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    TextButton(onClick = { backend.refreshInfo(force = true) }) { Text(L.common.tryAgain, color = ClaudeAccent) }
+                                }
                             }
                         }
                     }
+                }
+                items(groupRows, key = { "plan:${it.first}" }) { (value, name, desc) ->
+                    ModelRow(value, name, desc, accent = accent)
+                }
+            }
+            matches.forEach { (p, found) ->
+                item { SheetSectionLabel(p.name, trailing = L.claude.chatControls.customProvider) }
+                items(found, key = { "@${p.id}/${it.id}" }) { m ->
+                    val ctxLabel = m.contextLabel(p)
+                    ModelRow(
+                        "@${p.id}/${m.id}",
+                        m.name?.takeIf { it.isNotBlank() } ?: m.id,
+                        listOfNotNull(m.id.takeIf { !m.name.isNullOrBlank() },
+                            ctxLabel ?: L.claude.chatControls.contextUnknown).joinToString(" · "),
+                        warnDesc = ctxLabel == null
+                    )
                 }
             }
         }
@@ -561,39 +494,27 @@ fun ClaudeModelSheet(
 
 /** Context window usage of the open chat (the `/context` command). */
 @Composable
-fun ClaudeContextDialog(backend: ClaudeChatBackend, onDismiss: () -> Unit) {
-    val ctx by backend.contextUsage.collectAsState()
-    LaunchedEffect(Unit) { backend.refreshContextUsage() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(L.claude.chatControls.contextWindow, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val c = ctx
-                if (c == null) {
-                    Text(L.claude.chatControls.contextUsageShowsOnceThisChat, fontSize = 13.sp)
-                } else {
-                    Text(L.claude.chatControls.compacttokensOfCompacttokens2TokensUsed(compactTokens(c.totalTokens), compactTokens(c.maxTokens), c.percentage.toInt()), fontSize = 13.sp)
-                    UsageBar(L.claude.chatControls.used, c.percentage / 100.0, null)
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    c.categories.forEach { cat ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(cat.name, fontSize = 12.5.sp)
-                            Text(compactTokens(cat.tokens), fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                        }
-                    }
-                    Text(
-                        L.claude.chatControls.sendCompactToSummarizeTheConversation,
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
+fun ClaudeContextDropdown(expanded: Boolean, backend: ClaudeChatBackend, onDismiss: () -> Unit) {
+    ContextDropdown(expanded, onDismiss, onRefresh = { backend.refreshContextUsage() }) {
+        val ctx by backend.contextUsage.collectAsState()
+        LaunchedEffect(backend) { backend.refreshContextUsage() }
+        val c = ctx
+        if (c == null) {
+            Text(L.claude.chatControls.contextUsageShowsOnceThisChat, fontSize = 13.sp)
+        } else {
+            ContextMeter(
+                L.claude.chatControls.compacttokensOfCompacttokens2TokensUsed(
+                    compactTokens(c.totalTokens), compactTokens(c.maxTokens), c.percentage.toInt()
+                ), c.percentage / 100.0
+            )
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            c.categories.forEach { category ->
+                ContextTokenRow(category.name, compactTokens(category.tokens))
             }
-        },
-        confirmButton = { TextButton(onClick = { backend.refreshContextUsage() }) { Text(L.common.refresh) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(L.common.close) } }
-    )
+            Text(L.claude.chatControls.sendCompactToSummarizeTheConversation, fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
 }
 
 /** Plan limits and this chat's cost (the `/usage` command). */
@@ -752,52 +673,6 @@ fun ReadOnlySubagentNote(agentType: String?, modifier: Modifier = Modifier) {
 }
 
 
-/**
- * "2 agents" with a green dot while some of this chat's subagents work, "0 agents" with a white dot when none does.
- * Tapping lists them all; picking one opens its (read-only) chat.
- */
-@Composable
-private fun SubagentsChip(subagents: List<ai.picodev.domain.model.Conversation>, onOpen: (String) -> Unit) {
-    val running = subagents.count { it.isRunning }
-    val green = ai.picodev.theme.AppColors.success
-    val color = if (running > 0) green else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Surface(
-            modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable { open = true },
-            shape = RoundedCornerShape(14.dp),
-            color = if (running > 0) green.copy(alpha = 0.14f) else MaterialTheme.colorScheme.background,
-            border = BorderStroke(1.dp, if (running > 0) green.copy(alpha = 0.45f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-        ) {
-            Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                        .background(if (running > 0) green else Color.White)
-                        .border(0.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f), androidx.compose.foundation.shape.CircleShape)
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(if (running == 1) "1 agent" else L.claude.chatControls.runningAgents(running), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1)
-            }
-        }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            shape = RoundedCornerShape(16.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier.widthIn(min = 270.dp, max = 340.dp)
-        ) {
-            SubagentsMenuHeader(subagents.size, running)
-            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-            Spacer(Modifier.height(4.dp))
-            subagentTree(subagents).forEach { row ->
-                SubagentTreeRow(row) { open = false; onOpen(row.conv.id) }
-            }
-            Spacer(Modifier.height(4.dp))
-        }
-    }
-}
-
 /** One row of the subagents tree: the subagent, how deep it is, and how many it started itself. */
 private data class SubagentTreeItem(val conv: ai.picodev.domain.model.Conversation, val depth: Int, val children: Int)
 
@@ -863,6 +738,7 @@ private fun SubagentTreeRow(row: SubagentTreeItem, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
+            .a11yMinTouchTarget(LocalTalkBackOn.current)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             // the tree's guide lines: one per level above this row

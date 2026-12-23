@@ -1,5 +1,9 @@
 # Pico Dev — feature inventory
 
+> **3.0.0 note:** this inventory was made for Pico Dev 1.0.0. The 3.0.0 port adds the v3 modules
+> (Teams, pets, mini apps, Network Interceptor, virtual screen, desktop, DeepSeek Harness, EGM and more);
+> see `README.md` and `CHANGELOG.md` for the current feature set.
+
 Generated from the checked-in Kotlin source. The UI is Jetpack Compose: every
 `@Composable` function is a screen, dialog, sheet, card, widget or reusable UI piece.
 
@@ -173,9 +177,9 @@ Generated from the checked-in Kotlin source. The UI is Jetpack Compose: every
 
 ## Manifest components
 
-- activity-alias: .AntiTermAlias
+- activity-alias: .PicoTermAlias
 - activity-alias: .ClassicTermAlias
-- activity: .AntiTermAlias
+- activity: .PicoTermAlias
 - activity: .ClassicTermAlias
 - activity: .MainActivity
 - activity: .TerminalActivity

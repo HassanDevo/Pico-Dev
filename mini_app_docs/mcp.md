@@ -1,7 +1,7 @@
-# MCP tools: picodev.mcp
+# MCP tools: PicoDev.mcp
 
 Pico Dev has built-in MCP tool servers (notes, themes, the browser, the terminal, Android automation, …) that its AI
-agents use. A mini app can call the same tools with `picodev.mcp`, for example to read and create notes in Pico Dev's
+agents use. A mini app can call the same tools with `PicoDev.mcp`, for example to read and create notes in Pico Dev's
 Notes, or to switch the theme. Each server is its own permission, declared in the manifest and granted by the user.
 Calls run inside Pico Dev (no network, no local port).
 
@@ -39,14 +39,14 @@ parts of your phone"). Ask only for what the app needs.
 
 | Method | Returns | Meaning |
 |---|---|---|
-| `picodev.mcp.list(server)` | `Promise<tool[]>` | The server's tools: `[{name, description, inputSchema, …}]` as in MCP `tools/list` |
-| `picodev.mcp.call(server, tool, args?)` | `Promise<result>` | Calls one tool with `args` (an object, default `{}`). Resolves with the MCP `tools/call` result, usually `{content: [{type: 'text', text}], isError?}` |
+| `PicoDev.mcp.list(server)` | `Promise<tool[]>` | The server's tools: `[{name, description, inputSchema, …}]` as in MCP `tools/list` |
+| `PicoDev.mcp.call(server, tool, args?)` | `Promise<result>` | Calls one tool with `args` (an object, default `{}`). Resolves with the MCP `tools/call` result, usually `{content: [{type: 'text', text}], isError?}` |
 
 ```js
-const tools = await picodev.mcp.list('notes_mcp');
+const tools = await PicoDev.mcp.list('notes_mcp');
 console.log(tools.map((t) => t.name));   // ['notes_list', 'notes_get', 'notes_create', …]
 
-const r = await picodev.mcp.call('notes_mcp', 'notes_create', { title: 'Groceries', items: ['Milk', 'Eggs'] });
+const r = await PicoDev.mcp.call('notes_mcp', 'notes_create', { title: 'Groceries', items: ['Milk', 'Eggs'] });
 const text = (r.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
 if (r.isError) throw new Error(text);
 ```
@@ -69,7 +69,7 @@ if (r.isError) throw new Error(text);
 Request the permission first, and handle a denial:
 
 ```js
-if (await picodev.permissions.request('mcp:notes_mcp') !== 'granted') {
-  picodev.ui.toast('Allow "Pico Dev tools: notes_mcp" to sync with Notes');
+if (await PicoDev.permissions.request('mcp:notes_mcp') !== 'granted') {
+  PicoDev.ui.toast('Allow "Pico Dev tools: notes_mcp" to sync with Notes');
 }
 ```

@@ -42,6 +42,22 @@ class OpenCodeTranscriptTest {
     private fun JsonObject.type() = this["type"]!!.jsonPrimitive.content
 
     @Test
+    fun currentTurnModelDoesNotReuseThePreviousRepliesModel() {
+        val prompt = OpenCodeJson.parseToJsonElement(
+            """{"id":"msg_a3","type":"user","text":"next prompt","time":{"created":1003}}"""
+        ).jsonObject
+        val transcript = OpenCodeTranscript("ses_a")
+        transcript.loadHistory(miniHistory + prompt, active = true)
+        assertNull(transcript.currentTurnModel())
+
+        val reply = OpenCodeJson.parseToJsonElement(
+            """{"id":"msg_a4","type":"assistant","model":{"id":"new","providerID":"p"},"time":{"created":1004}}"""
+        ).jsonObject
+        transcript.loadHistory(miniHistory + prompt + reply, active = true)
+        assertEquals("p/new", transcript.currentTurnModel())
+    }
+
+    @Test
     fun liveEventsBuildTheTurn() {
         needsRecording()
         val t = OpenCodeTranscript(sessionId)
@@ -193,7 +209,7 @@ class OpenCodeTranscriptTest {
             "metadata":{"answers":[["Grid"],["Search","Filters"]]}}"""))
         val done = t.toChatMessages("ses_t").last().toolCalls.single()
         assertEquals("SUCCESS", done.status)
-        assertEquals("• Which layout should the page use?: Grid\n• Which extras?: Search, Filters", done.output)
+        assertEquals("\"Which layout should the page use?\"=\"Grid\", \"Which extras?\"=\"Search, Filters\"", done.output)
         assertEquals(2, done.questionnaire!!.questions.size)
     }
 
@@ -300,11 +316,117 @@ class OpenCodeTranscriptTest {
     }
 
     @Test
+    fun streamingDeltaClearsWaitingNotice() {
+        val t = OpenCodeTranscript("ses_n")
+        t.apply("session.execution.started", obj("""{"sessionID":"ses_n"}"""))
+        t.apply("session.step.started", obj("""{"sessionID":"ses_n","assistantMessageID":"msg_a","model":{"id":"m","providerID":"p"}}"""))
+        t.setNotice("Waiting for the model to answer… 25 s")
+        assertNotNull(t.retryNotice)
+        t.apply("session.reasoning.delta", obj("""{"sessionID":"ses_n","assistantMessageID":"msg_a","ordinal":0,"delta":"thinking"}"""))
+        assertNull(t.retryNotice)
+        t.setNotice("Waiting for the model to answer… 25 s")
+        t.apply("session.text.delta", obj("""{"sessionID":"ses_n","assistantMessageID":"msg_a","ordinal":0,"delta":"hi"}"""))
+        assertNull(t.retryNotice)
+    }
+
+    @Test
     fun promptBeforeFindsTheQuestionOfAReply() {
         val t = OpenCodeTranscript("ses_m")
         t.loadHistory(miniHistory, active = false)
         val msgs = t.toChatMessages("ses_m")
         assertEquals("msg_a1", t.promptBefore(msgs[1].id)?.id)
+    }
+
+    @Test
+    fun previewOmittedOrCutToolImagesBecomePlaceholdersUntilFullMessageArrives() {
+        val t = OpenCodeTranscript("ses_img")
+        val previewMsg = obj(
+            """{
+                "id":"msg_img_1",
+                "type":"assistant",
+                "time":{"created":1000,"completed":1005},
+                "content":[
+                    {
+                        "type":"tool",
+                        "id":"call_1",
+                        "name":"execute",
+                        "picodev_full_size":42000,
+                        "state":{
+                            "status":"completed",
+                            "content":[
+                                {"type":"text","text":"screenshot taken"},
+                                {"type":"file","mime":"image/jpeg","uri":""}
+                            ]
+                        }
+                    },
+                    {
+                        "type":"tool",
+                        "id":"call_2",
+                        "name":"execute",
+                        "picodev_full_size":42000,
+                        "state":{
+                            "status":"completed",
+                            "content":[
+                                {"type":"text","text":"older bridge cut"},
+                                {"type":"file","mime":"image/jpeg","uri":"data:image/jpeg;base64,/9j/4AAQ\n⋯ 40.0 KB more ⋯\n/9k="}
+                            ]
+                        }
+                    }
+                ]
+            }"""
+        )
+        t.loadHistory(listOf(previewMsg), active = false)
+        val tools = t.toChatMessages("ses_img").single().toolCalls
+        assertEquals(2, tools.size)
+        for (tool in tools) {
+            assertTrue(tool.detailPending)
+            val img = tool.images.single()
+            assertEquals("image_2", img.name)
+            assertEquals("image/jpeg", img.mimeType)
+            assertNull(img.localUri)
+            assertNull(img.base64)
+        }
+
+        val fullMsg = obj(
+            """{
+                "id":"msg_img_1",
+                "type":"assistant",
+                "time":{"created":1000,"completed":1005},
+                "content":[
+                    {
+                        "type":"tool",
+                        "id":"call_1",
+                        "name":"execute",
+                        "state":{
+                            "status":"completed",
+                            "content":[
+                                {"type":"text","text":"screenshot taken"},
+                                {"type":"file","mime":"image/jpeg","uri":"data:image/jpeg;base64,/9j/4AAQSkZJRg=="}
+                            ]
+                        }
+                    },
+                    {
+                        "type":"tool",
+                        "id":"call_2",
+                        "name":"execute",
+                        "state":{
+                            "status":"completed",
+                            "content":[
+                                {"type":"text","text":"older bridge cut"},
+                                {"type":"file","mime":"image/jpeg","uri":"data:image/jpeg;base64,/9j/4AAQSkZJRg=="}
+                            ]
+                        }
+                    }
+                ]
+            }"""
+        )
+        assertTrue(t.applyFullMessage(fullMsg))
+        val hydrated = t.toChatMessages("ses_img").single().toolCalls
+        for (tool in hydrated) {
+            assertFalse(tool.detailPending)
+            val img = tool.images.single()
+            assertTrue(!img.localUri.isNullOrBlank() || img.base64 == "/9j/4AAQSkZJRg==")
+        }
     }
 
     private fun obj(json: String) = OpenCodeJson.parseToJsonElement(json).jsonObject

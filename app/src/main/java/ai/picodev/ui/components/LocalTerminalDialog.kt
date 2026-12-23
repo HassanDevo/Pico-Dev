@@ -1,5 +1,6 @@
 package ai.picodev.ui.components
 
+import ai.picodev.theme.terminalWallpaper
 import android.content.Context
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -34,12 +35,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -48,8 +52,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
+import ai.picodev.data.local.ExtraKeySpec
 import ai.picodev.data.local.LocalPtySession
 import ai.picodev.data.local.LocalTerminalManager
+import ai.picodev.data.local.TerminalExtraKeys
 import ai.picodev.data.preferences.AuthPreferences
 import ai.picodev.theme.*
 import com.termux.terminal.KeyHandler
@@ -94,11 +100,7 @@ internal fun showTerminalKeyboard(tv: TerminalView) {
 }
 
 @Composable
-fun LocalTerminalDialog(
-    onDismiss: () -> Unit,
-    /** The sessions drawer's gear; null = no gear (no settings screen where this terminal runs). */
-    onOpenSettings: (() -> Unit)? = null
-) {
+fun LocalTerminalDialog(onDismiss: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -106,7 +108,47 @@ fun LocalTerminalDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        LocalTerminalContent(onClose = onDismiss, onOpenSettings = onOpenSettings)
+        LocalTerminalContent(onClose = onDismiss)
+    }
+}
+
+@Composable
+private fun BoxScope.DraggableSessionPill(content: @Composable () -> Unit) {
+    // The terminal already excludes the navigation bar and keyboard. Keep all movement
+    // inside the remaining area below the status bar, including after a window resize.
+    BoxWithConstraints(
+        Modifier.matchParentSize()
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+            .padding(top = 8.dp, end = 10.dp)
+    ) {
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        var x by remember { mutableFloatStateOf(0f) }
+        var y by remember { mutableFloatStateOf(0f) }
+        val minX = -(constraints.maxWidth - pillSize.width).coerceAtLeast(0).toFloat()
+        val maxY = (constraints.maxHeight - pillSize.height).coerceAtLeast(0).toFloat()
+        val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .onSizeChanged { pillSize = it }
+                .offset {
+                    IntOffset(x.coerceIn(minX, 0f).roundToInt(), y.coerceIn(0f, maxY).roundToInt())
+                }
+                .pointerInput(minX, maxY, direction) {
+                    detectDragGestures { change, delta ->
+                        change.consume()
+                        // Start at the displayed position so reversing a drag at an edge works immediately.
+                        x = (x.coerceIn(minX, 0f) + delta.x * direction).coerceIn(minX, 0f)
+                        y = (y.coerceIn(0f, maxY) + delta.y).coerceIn(0f, maxY)
+                    }
+                },
+            shape = RoundedCornerShape(20.dp),
+            color = ai.picodev.theme.AppColors.editorPanel.copy(alpha = 0.95f),
+            border = BorderStroke(1.dp, ai.picodev.theme.AppColors.editorText.copy(alpha = 0.22f)),
+            shadowElevation = 8.dp,
+            content = content
+        )
     }
 }
 
@@ -116,7 +158,7 @@ fun LocalTerminalContent(
     onClose: () -> Unit,
     customSession: LocalPtySession? = null,
     showFloatingPill: Boolean = true,
-    backgroundColor: Color = ai.picodev.theme.AppColors.terminalBg,
+    backgroundColor: Color = ai.picodev.theme.ThemeTerminal.bg,
     isMaximized: Boolean = true,
     onToggleMaximize: (() -> Unit)? = null,
     onDragDelta: ((Float) -> Unit)? = null,
@@ -129,8 +171,8 @@ fun LocalTerminalContent(
     showKeyboardOnOpen: Boolean = true,
     /** Whether this terminal is the screen shown now (hidden screens stay composed): a hidden one closes its sessions drawer. */
     isVisible: Boolean = true,
-    /** The sessions drawer's gear: show Settings → Terminal; null = no gear. */
-    onOpenSettings: (() -> Unit)? = null
+    /** Something drawn over this terminal (the IDE's sidebar): TalkBack can't reach the terminal meanwhile. */
+    coveredForA11y: Boolean = false
 ) {
     val context = LocalContext.current
 
@@ -141,16 +183,19 @@ fun LocalTerminalContent(
 
     var hasEverHadSessions by remember { mutableStateOf(false) }
 
-    // Ensure sessions are restored from remote tmux or created
-    LaunchedEffect(customSession) {
+    // A retained caller behind Settings must not start a shell on recreation.
+    // Once explicitly opened, let a restore already in flight finish under a cover.
+    var opened by remember(customSession) { mutableStateOf(false) }
+    if (isVisible || opened) LaunchedEffect(customSession) {
+        opened = true
         if (customSession == null && sessions.isEmpty()) {
             LocalTerminalManager.getOrCreateOrRestoreSessions(context)
         }
     }
 
     // Auto close terminal dialog ONLY when all sessions are closed by the user
-    LaunchedEffect(sessions, customSession) {
-        if (customSession == null) {
+    LaunchedEffect(sessions, customSession, isVisible) {
+        if (customSession == null && isVisible) {
             if (sessions.isNotEmpty()) {
                 hasEverHadSessions = true
             } else if (hasEverHadSessions && !isSyncingTmux) {
@@ -159,9 +204,28 @@ fun LocalTerminalContent(
         }
     }
 
-    val activeSession = customSession
+    var currentTerminalView by remember { mutableStateOf<TerminalView?>(null) }
+
+    val wantedSession = customSession
         ?: sessions.find { it.id == activeSessionId }
         ?: sessions.firstOrNull()
+    // Another session (a new one, a switch, a closed one, the IDE's run again) replaces the terminal view. If Compose
+    // removes the view while it has the keyboard focus, Android hands the focus to the window in the middle of the
+    // frame's apply, Compose measures (and composes the extra keys) right then and crashes ("pending composition has
+    // not been applied"). So the old view gives up the focus first and the other session shows one frame later.
+    var shownSession by remember { mutableStateOf(wantedSession) }
+    LaunchedEffect(wantedSession) {
+        if (wantedSession === shownSession) return@LaunchedEffect
+        if (wantedSession?.id != shownSession?.id) {
+            // this view goes away: not focusable, so a hardware keyboard's focus can't land on it again either
+            currentTerminalView?.let {
+                it.isFocusable = false
+                it.clearFocus()
+            }
+        }
+        shownSession = wantedSession
+    }
+    val activeSession = shownSession
 
     if (activeSession == null) {
         // the first session is usually ready in well under a second: a spinner flashed for that moment makes the open
@@ -188,7 +252,7 @@ fun LocalTerminalContent(
                 )
                 Text(
                     text = L.components.localTerminal.restoringActiveTerminalSessions,
-                    color = Color.LightGray,
+                    color = ai.picodev.theme.ThemeTerminal.on(Color.LightGray, 0.7f),
                     fontSize = 13.sp
                 )
             }
@@ -199,13 +263,15 @@ fun LocalTerminalContent(
     val view = androidx.compose.ui.platform.LocalView.current
 
     val isDialog = (view.parent as? androidx.compose.ui.window.DialogWindowProvider) != null
-    DisposableEffect(Unit) {
+    // the bars' icons: white on a dark terminal, dark on a light one
+    val terminalIsLight = ai.picodev.theme.ThemeTerminal.isLight
+    DisposableEffect(terminalIsLight) {
         val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
             ?: (view.context as? android.app.Activity)?.window
         if (window != null) {
             if (isDialog) {
-                androidx.core.view.WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
-                androidx.core.view.WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = false
+                androidx.core.view.WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = terminalIsLight
+                androidx.core.view.WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = terminalIsLight
             }
             window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
@@ -228,10 +294,24 @@ fun LocalTerminalContent(
         mutableIntStateOf((initialFontSizeSp * density.density).roundToInt().coerceIn(16, 60))
     }
 
-    var currentTerminalView by remember { mutableStateOf<TerminalView?>(null) }
     // a theme change repaints the terminal in its new colors
     val terminalThemeVersion = ai.picodev.theme.ThemeTerminal.version
     LaunchedEffect(terminalThemeVersion) { currentTerminalView?.onScreenUpdated() }
+    // custom font (~/.termux/font.ttf) for interactive Termux terminals (Term mode & TerminalActivity)
+    val terminalTypeface = if (customSession == null) ai.picodev.theme.CustomFonts.terminalFace else android.graphics.Typeface.MONOSPACE
+    LaunchedEffect(terminalTypeface) { currentTerminalView?.setTypeface(terminalTypeface) }
+    val terminalLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(terminalLifecycleOwner, isVisible, customSession) {
+        if (!isVisible || customSession != null) return@DisposableEffect onDispose {}
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                ai.picodev.theme.ThemeTerminal.refreshIfChangedAsync(context)
+            }
+        }
+        terminalLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { terminalLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val canTakeFocus by androidx.compose.runtime.rememberUpdatedState(isVisible)
     val focusCoordinator = LocalAppFocusCoordinator.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
@@ -241,7 +321,7 @@ fun LocalTerminalContent(
             mode = focusScreenMode,
             onRequestFocus = {
                 val tv = currentTerminalView
-                if (tv != null) {
+                if (tv != null && canTakeFocus) {
                     tv.requestFocus()
                     val imm = tv.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
                     imm?.showSoftInput(tv, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
@@ -267,6 +347,7 @@ fun LocalTerminalContent(
     }
     var ctrlState by remember { mutableStateOf(ModifierState.OFF) }
     var altState by remember { mutableStateOf(ModifierState.OFF) }
+    var shiftState by remember { mutableStateOf(ModifierState.OFF) }
     var isTabsMenuExpanded by remember { mutableStateOf(false) }
     var sessionToClose by remember { mutableStateOf<LocalPtySession?>(null) }
 
@@ -277,10 +358,30 @@ fun LocalTerminalContent(
     val isDrawerShown by remember(drawerState) { derivedStateOf { drawerState.isShown } }
     LaunchedEffect(isVisible) { if (!isVisible) drawerState.snapClosed() }
     androidx.activity.compose.BackHandler(enabled = isVisible && isDrawerShown) { drawerState.close() }
+    // TalkBack: the terminal (a native View) is out of reach while the drawer or a panel covers it, or it's hidden
+    HideFromTalkBackWhile(currentTerminalView, isDrawerShown || !isVisible || coveredForA11y)
+    // TalkBack's "Read terminal output": the whole output as selectable text
+    var a11yTranscript by remember { mutableStateOf<String?>(null) }
+    // bigger extra keys while TalkBack is on
+    val talkBackOn = rememberTalkBackOn()
     val sessionPillEnabled by authPreferences.terminalSessionPillEnabled
         .collectAsState(initial = authPreferences.getTerminalSessionPillEnabledSync())
     val drawerSwipeArea by authPreferences.terminalDrawerSwipeArea
         .collectAsState(initial = authPreferences.getTerminalDrawerSwipeAreaSync())
+    val drawerSwipeHint by authPreferences.terminalDrawerSwipeHint
+        .collectAsState(initial = authPreferences.getTerminalDrawerSwipeHintSync())
+    // Settings → Terminal → Extra keys (Termux's format; empty = the default two rows)
+    val extraKeysJson by authPreferences.terminalExtraKeys
+        .collectAsState(initial = authPreferences.getTerminalExtraKeysSync())
+    val extraKeyRows = remember(extraKeysJson) { TerminalExtraKeys.parseOrDefault(extraKeysJson) }
+    // CTRL + a key: new / next / previous / rename session, sessions drawer (Settings → Terminal → Extra keys)
+    val shortcutsJson by authPreferences.terminalSessionShortcuts
+        .collectAsState(initial = authPreferences.getTerminalSessionShortcutsSync())
+    val sessionShortcuts by rememberUpdatedState(
+        remember(shortcutsJson) { TerminalExtraKeys.shortcutIndex(TerminalExtraKeys.parseShortcuts(shortcutsJson)) }
+    )
+    // the session the rename shortcut asked a new name for
+    var renamingSession by remember { mutableStateOf<LocalPtySession?>(null) }
     val charBasedInput by authPreferences.terminalCharBasedInput
         .collectAsState(initial = authPreferences.getTerminalCharBasedInputSync())
     // the keyboard reads the input mode when it connects: reconnect it when the setting changes
@@ -308,7 +409,7 @@ fun LocalTerminalContent(
         toolbarInput = androidx.compose.ui.text.input.TextFieldValue("")
     }
     // Like Termux: the box takes the typing when swiped to, the terminal again when swiped back
-    LaunchedEffect(toolbarPager) {
+    if (isVisible) LaunchedEffect(toolbarPager) {
         androidx.compose.runtime.snapshotFlow { toolbarPager.settledPage }
             .drop(1)
             .collect { page ->
@@ -334,9 +435,6 @@ fun LocalTerminalContent(
         }
     }
 
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-
     LaunchedEffect(savedCursorStyle, savedBufferSize) {
         LocalTerminalManager.updatePreferences(savedCursorStyle, savedBufferSize)
         currentTerminalView?.currentSession?.emulator?.setCursorStyle()
@@ -357,10 +455,12 @@ fun LocalTerminalContent(
         var handled = false
         val ctrl = ctrlState != ModifierState.OFF
         val alt = altState != ModifierState.OFF
+        val shift = shiftState != ModifierState.OFF
         if (termView != null && keyCode != 0) {
             var keyMod = 0
             if (ctrl) keyMod = keyMod or KeyHandler.KEYMOD_CTRL
             if (alt) keyMod = keyMod or KeyHandler.KEYMOD_ALT
+            if (shift) keyMod = keyMod or KeyHandler.KEYMOD_SHIFT
             handled = termView.handleKeyCode(keyCode, keyMod)
         }
 
@@ -373,7 +473,82 @@ fun LocalTerminalContent(
         if (altState == ModifierState.ONE_SHOT) {
             altState = ModifierState.OFF
         }
+        if (shiftState == ModifierState.ONE_SHOT) {
+            shiftState = ModifierState.OFF
+        }
         termView?.requestFocus()
+    }
+
+    // A text key ("|", "~", "ls -la"): typed as if from the keyboard, so CTRL / ALT apply (CTRL + "d" is ^D), SHIFT
+    // makes letters capitals
+    fun sendTextKey(text: String) {
+        val currentPty = customSession ?: LocalTerminalManager.sessions.value.find { it.id == LocalTerminalManager.activeSessionId.value } ?: activeSession
+        if (currentPty.isExited.value) return
+        val typed = if (shiftState != ModifierState.OFF) text.uppercase() else text
+        val tv = currentTerminalView
+        if (tv != null) {
+            val ctrl = ctrlState != ModifierState.OFF
+            val alt = altState != ModifierState.OFF
+            typed.codePoints().forEach { cp -> tv.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, cp, ctrl, alt) }
+        } else {
+            currentPty.write(typed)
+        }
+        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
+        if (altState == ModifierState.ONE_SHOT) altState = ModifierState.OFF
+        if (shiftState == ModifierState.ONE_SHOT) shiftState = ModifierState.OFF
+        tv?.requestFocus()
+    }
+
+    // A CTRL shortcut ([codePoint] is its key): true when it was one
+    fun runSessionShortcut(ctx: Context, codePoint: Int): Boolean {
+        val action = sessionShortcuts[Character.toLowerCase(codePoint)] ?: return false
+        when (action) {
+            "create" -> LocalTerminalManager.createNewSession(ctx)
+            "next" -> LocalTerminalManager.selectNextSession(ctx)
+            "previous" -> LocalTerminalManager.selectPreviousSession(ctx)
+            "rename" -> renamingSession = LocalTerminalManager.sessions.value.find { it.id == LocalTerminalManager.activeSessionId.value }
+            "drawer" -> if (hasSessionsDrawer) {
+                if (drawerState.isShown) drawerState.close() else drawerState.open()
+            }
+            else -> return false
+        }
+        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
+        return true
+    }
+
+    // One key of the extra-keys bar (or what a swipe up on it sends)
+    fun pressExtraKey(spec: ExtraKeySpec) {
+        // Termux's macros: keys separated by spaces, CTRL / ALT / SHIFT apply to the next one ("CTRL d", "ESC : w q ENTER")
+        if (spec.macro) {
+            spec.key.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.forEach { token ->
+                when (val k = TerminalExtraKeys.normalize(token)) {
+                    "CTRL" -> ctrlState = ModifierState.ONE_SHOT
+                    "ALT" -> altState = ModifierState.ONE_SHOT
+                    "SHIFT" -> shiftState = ModifierState.ONE_SHOT
+                    else -> pressExtraKey(ExtraKeySpec(k))
+                }
+            }
+            return
+        }
+        when (val key = spec.key) {
+            "CTRL" -> ctrlState = if (ctrlState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF
+            "ALT" -> altState = if (altState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF
+            "SHIFT" -> shiftState = if (shiftState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF
+            "DRAWER" -> if (hasSessionsDrawer) {
+                if (drawerState.isShown) drawerState.close() else drawerState.open()
+            }
+            "KEYBOARD" -> toggleKeyboard()
+            "PASTE" -> {
+                val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.primaryClip
+                val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+                val currentPty = customSession ?: LocalTerminalManager.sessions.value.find { it.id == LocalTerminalManager.activeSessionId.value } ?: activeSession
+                if (!text.isNullOrEmpty() && !currentPty.isExited.value) currentPty.paste(text)
+            }
+            else -> {
+                val code = TerminalExtraKeys.codeOf(key)
+                if (code != null) sendKeyToTerminal(code.first, code.second) else sendTextKey(key)
+            }
+        }
     }
 
     DisposableEffect(activeSession, currentTerminalView) {
@@ -447,7 +622,7 @@ fun LocalTerminalContent(
                                         .width(36.dp)
                                         .height(4.dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(Color.White.copy(alpha = 0.35f))
+                                        .background(ai.picodev.theme.ThemeTerminal.on(Color.White.copy(alpha = 0.35f)))
                                 )
                             }
                         }
@@ -470,7 +645,7 @@ fun LocalTerminalContent(
                                 text = activeTitle,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = ai.picodev.theme.ThemeTerminal.on(Color.White),
                                 maxLines = 1,
                                 modifier = Modifier.weight(1f)
                             )
@@ -478,12 +653,12 @@ fun LocalTerminalContent(
                             if (onToggleMaximize != null) {
                                 IconButton(
                                     onClick = onToggleMaximize,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(30.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isMaximized) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                                         contentDescription = if (isMaximized) L.components.localTerminal.minimizeRestore else L.components.localTerminal.maximize,
-                                        tint = Color.LightGray,
+                                        tint = ai.picodev.theme.ThemeTerminal.on(Color.LightGray, 0.7f),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -493,7 +668,7 @@ fun LocalTerminalContent(
                             if (onRetry != null) {
                                 IconButton(
                                     onClick = onRetry,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(30.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
@@ -507,19 +682,19 @@ fun LocalTerminalContent(
 
                             IconButton(
                                 onClick = onClose,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(30.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = L.common.close,
-                                    tint = Color.White,
+                                    tint = ai.picodev.theme.ThemeTerminal.on(Color.White),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
                 }
-                HorizontalDivider(color = ai.picodev.theme.AppColors.editorText.copy(alpha = 0.1f), thickness = 0.5.dp)
+                HorizontalDivider(color = if (ai.picodev.theme.ThemeTerminal.useAppTheme) ai.picodev.theme.ThemeTerminal.on(ai.picodev.theme.AppColors.editorText.copy(alpha = 0.1f)) else Color.White.copy(alpha = 0.1f), thickness = 0.5.dp)
             }
 
             // NATIVE TERMUX TERMINAL VIEW (Full Screen, spans from the very top pixel)
@@ -530,11 +705,13 @@ fun LocalTerminalContent(
                     // swipe right from the left edge: the sessions drawer (before the padding: the real screen edge)
                     .then(
                         if (hasSessionsDrawer) {
-                            Modifier.terminalDrawerEdgeSwipe(drawerState, drawerSwipeArea, statusBarHeightPx.toFloat())
+                            Modifier.terminalDrawerEdgeSwipe(drawerState, drawerSwipeArea, statusBarHeightPx.toFloat(), showMarker = drawerSwipeHint)
                         } else Modifier
                     )
                     .clipToBounds()
-                    .background(backgroundColor)
+                    // the theme's wallpaper (or the user's picture) behind the terminal's text, more faded than in the
+                    // chat; plain for a run's terminal and when Settings → Terminal turns it off (TEST, see ThemeExtras)
+                    .then(if (customSession == null && ai.picodev.theme.ThemeTerminal.useAppTheme) Modifier.terminalWallpaper(backgroundColor) else Modifier.background(backgroundColor))
                     .padding(horizontal = 4.dp)
             ) {
                 key(activeSession.id) {
@@ -542,9 +719,19 @@ fun LocalTerminalContent(
                         factory = { ctx ->
                             TerminalView(ctx, null).apply {
                                 setTopPadding(if (customSession != null) 0 else statusBarHeightPx)
+                                setTypeface(terminalTypeface)
                                 setTextSize(terminalTextSize)
                                 isFocusable = true
                                 isFocusableInTouchMode = true
+                                addReadOutputA11yAction { a11yTranscript = it }
+                                // the sessions drawer only opens by an edge swipe, which TalkBack can't do: an action for it
+                                // in TalkBack's actions menu (nothing changes on screen or for touch)
+                                if (hasSessionsDrawer) {
+                                    androidx.core.view.ViewCompat.addAccessibilityAction(this, L.components.a11y.openTerminalSessions) { _, _ ->
+                                        drawerState.open()
+                                        true
+                                    }
+                                }
 
                                 val createClient: () -> TerminalViewClient = {
                                     object : TerminalViewClient {
@@ -612,23 +799,13 @@ fun LocalTerminalContent(
                                             }
                                             val isCtrl = e.isCtrlPressed || ctrlState != ModifierState.OFF
                                             if (isCtrl) {
-                                                when (keyCode) {
-                                                    KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> {
-                                                        LocalTerminalManager.selectPreviousSession(ctx)
-                                                        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
-                                                        return true
-                                                    }
-                                                    KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> {
-                                                        LocalTerminalManager.selectNextSession(ctx)
-                                                        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
-                                                        return true
-                                                    }
-                                                    KeyEvent.KEYCODE_T -> {
-                                                        LocalTerminalManager.createNewSession(ctx)
-                                                        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
-                                                        return true
-                                                    }
+                                                // the key's own character (the number pad's digits too), without Ctrl
+                                                val cp = if (keyCode in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9) {
+                                                    '0'.code + (keyCode - KeyEvent.KEYCODE_NUMPAD_0)
+                                                } else {
+                                                    e.getUnicodeChar(0)
                                                 }
+                                                if (cp > 0 && runSessionShortcut(ctx, cp)) return true
                                             }
                                             return false
                                         }
@@ -646,25 +823,7 @@ fun LocalTerminalContent(
                                                     return true
                                                 }
                                             }
-                                            if (ctrlDown) {
-                                                when (codePoint.toChar()) {
-                                                    '1' -> {
-                                                        LocalTerminalManager.selectPreviousSession(ctx)
-                                                        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
-                                                        return true
-                                                    }
-                                                    '2' -> {
-                                                        LocalTerminalManager.selectNextSession(ctx)
-                                                        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
-                                                        return true
-                                                    }
-                                                    't', 'T' -> {
-                                                        LocalTerminalManager.createNewSession(ctx)
-                                                        if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
-                                                        return true
-                                                    }
-                                                }
-                                            }
+                                            if (ctrlDown && runSessionShortcut(ctx, codePoint)) return true
                                             return false
                                         }
                                         override fun readControlKey(): Boolean {
@@ -728,6 +887,7 @@ fun LocalTerminalContent(
                                 activeSession.terminalSession.emulator?.setCursorStyle()
                                 currentTerminalView = this
                                 if (showKeyboardOnOpen) post {
+                                    if (!canTakeFocus || !isAttachedToWindow) return@post
                                     if (hasWindowFocus()) {
                                         requestFocus()
                                         val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -740,7 +900,7 @@ fun LocalTerminalContent(
                                             override fun onWindowFocusChanged(hasFocus: Boolean) {
                                                 if (!hasFocus) return
                                                 tv.viewTreeObserver.removeOnWindowFocusChangeListener(this)
-                                                tv.post { showTerminalKeyboard(tv) }
+                                                tv.post { if (canTakeFocus && tv.isAttachedToWindow) showTerminalKeyboard(tv) }
                                             }
                                         })
                                     }
@@ -749,6 +909,7 @@ fun LocalTerminalContent(
                         },
                         update = { tv ->
                             tv.setTopPadding(if (customSession != null) 0 else statusBarHeightPx)
+                            tv.setTypeface(terminalTypeface)
                             tv.setTextSize(terminalTextSize)
                             if (tv.currentSession != activeSession.terminalSession) {
                                 tv.attachSession(activeSession.terminalSession)
@@ -797,7 +958,8 @@ fun LocalTerminalContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 3.dp)
-                    .height(70.dp), // two rows of keys: 34dp + 2dp + 34dp
+                    // rows of 34dp (48dp under TalkBack) with 2dp between them
+                    .height(((if (talkBackOn) 48 else 34) * extraKeyRows.size + 2 * (extraKeyRows.size - 1)).coerceAtLeast(34).dp),
                 verticalAlignment = Alignment.Top
             ) { page ->
                 if (page == 1) {
@@ -811,77 +973,41 @@ fun LocalTerminalContent(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // ROW 1: ESC | / | - | HOME | ↑ | END | PGUP
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        ExtraKey(label = "ESC", modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_ESCAPE, "\u001B")
-                        }
-                        ExtraKey(label = "/", enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_SLASH, "/")
-                        }
-                        ExtraKey(label = "-", enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_MINUS, "-")
-                        }
-                        ExtraKey(label = "HOME", modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_MOVE_HOME, "\u0001")
-                        }
-                        ExtraKey(label = "↑", enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_UP, "\u001B[A")
-                        }
-                        ExtraKey(label = "END", modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_MOVE_END, "\u0005")
-                        }
-                        ExtraKey(label = L.components.localTerminal.pgup, enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_PAGE_UP, "\u001B[5~")
-                        }
-                    }
-
-                    // ROW 2: ↹ (TAB) | CTRL | ALT | ← | ↓ | → | PGDN
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        ExtraKey(label = "↹", enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_TAB, "\t")
-                        }
-                        ExtraKey(
-                            label = L.components.localTerminal.ctrl,
-                            isActive = ctrlState != ModifierState.OFF,
-                            isLocked = ctrlState == ModifierState.LOCKED,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                ctrlState = if (ctrlState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF
-                            },
-                            onLongClick = {
-                                ctrlState = if (ctrlState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED
+                    // the rows of Settings → Terminal → Extra keys (by default Termux's two: ESC / - HOME ↑ END PGUP,
+                    // ↹ CTRL ALT ← ↓ → PGDN)
+                    extraKeyRows.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            row.forEach { spec ->
+                                val keyModifier = Modifier.weight(1f).a11yMinTouchTarget(talkBackOn)
+                                val modifierKey = if (spec.macro) null else spec.key.takeIf { TerminalExtraKeys.isModifier(it) }
+                                if (modifierKey != null) {
+                                    // CTRL / ALT / SHIFT: a tap for the next key, a long press locks it
+                                    val state = when (modifierKey) { "CTRL" -> ctrlState; "ALT" -> altState; else -> shiftState }
+                                    val set: (ModifierState) -> Unit = { v ->
+                                        when (modifierKey) { "CTRL" -> ctrlState = v; "ALT" -> altState = v; else -> shiftState = v }
+                                    }
+                                    ExtraKey(
+                                        label = TerminalExtraKeys.label(spec),
+                                        isActive = state != ModifierState.OFF,
+                                        isLocked = state == ModifierState.LOCKED,
+                                        modifier = keyModifier,
+                                        onClick = { set(if (state == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF) },
+                                        onLongClick = { set(if (state == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED) }
+                                    )
+                                } else {
+                                    val popup = spec.popup
+                                    ExtraKey(
+                                        label = TerminalExtraKeys.label(spec),
+                                        modifier = keyModifier,
+                                        enableRepeat = TerminalExtraKeys.repeats(spec),
+                                        popupLabel = popup?.let { TerminalExtraKeys.label(it) },
+                                        onPopup = popup?.let { p -> { pressExtraKey(p) } }
+                                    ) { pressExtraKey(spec) }
+                                }
                             }
-                        )
-                        ExtraKey(
-                            label = L.components.localTerminal.alt,
-                            isActive = altState != ModifierState.OFF,
-                            isLocked = altState == ModifierState.LOCKED,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                altState = if (altState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF
-                            },
-                            onLongClick = {
-                                altState = if (altState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED
-                            }
-                        )
-                        ExtraKey(label = "←", enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_LEFT, "\u001B[D")
-                        }
-                        ExtraKey(label = "↓", enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_DOWN, "\u001B[B")
-                        }
-                        ExtraKey(label = "→", enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_RIGHT, "\u001B[C")
-                        }
-                        ExtraKey(label = L.components.localTerminal.pgdn, enableRepeat = true, modifier = Modifier.weight(1f)) {
-                            sendKeyToTerminal(KeyEvent.KEYCODE_PAGE_DOWN, "\u001B[6~")
                         }
                     }
                 }
@@ -897,34 +1023,17 @@ fun LocalTerminalContent(
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
-                            0.0f to ai.picodev.theme.AppColors.terminalBg.copy(alpha = 0.85f),
-                            0.7f to ai.picodev.theme.AppColors.terminalBg.copy(alpha = 0.53f),
-                            1.0f to ai.picodev.theme.AppColors.terminalBg.copy(alpha = 0f)
+                            0.0f to ai.picodev.theme.ThemeTerminal.bg.copy(alpha = 0.85f),
+                            0.7f to ai.picodev.theme.ThemeTerminal.bg.copy(alpha = 0.53f),
+                            1.0f to ai.picodev.theme.ThemeTerminal.bg.copy(alpha = 0f)
                         )
                     )
             )
         }
 
-        // DRAGGABLE FLOATING TAB PILL (Move anywhere on screen); can be turned off in Settings → Terminal
+        // Floating session switcher, enabled in Settings → Terminal.
         if (showFloatingPill && sessionPillEnabled && customSession == null) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp, end = 10.dp)
-                    .offset { IntOffset(dragOffsetX.roundToInt(), dragOffsetY.roundToInt()) }
-                    .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            dragOffsetX += dragAmount.x
-                            dragOffsetY += dragAmount.y
-                        }
-                    },
-                shape = RoundedCornerShape(20.dp),
-                color = ai.picodev.theme.AppColors.editorPanel.copy(alpha = 0.95f),
-                border = BorderStroke(1.dp, ai.picodev.theme.AppColors.editorText.copy(alpha = 0.22f)),
-                shadowElevation = 8.dp
-            ) {
+            DraggableSessionPill {
             Row(
                 modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -955,7 +1064,7 @@ fun LocalTerminalContent(
 
                     // Floating Sessions Dropdown Menu
                     DropdownMenu(
-                        expanded = isTabsMenuExpanded,
+                        expanded = isVisible && isTabsMenuExpanded,
                         onDismissRequest = { isTabsMenuExpanded = false },
                         properties = PopupProperties(
                             focusable = false,
@@ -993,7 +1102,7 @@ fun LocalTerminalContent(
                                                 sessionToClose = sess
                                                 isTabsMenuExpanded = false
                                             },
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(20.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Close,
@@ -1072,7 +1181,7 @@ fun LocalTerminalContent(
                 // Close / Hide Button
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(24.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -1086,7 +1195,7 @@ fun LocalTerminalContent(
         }
 
         // SESSIONS DRAWER (Termux's left drawer), above the terminal and the pill
-        if (hasSessionsDrawer) {
+        if (hasSessionsDrawer && isVisible) {
             TerminalSessionsDrawer(
                 state = drawerState,
                 sessions = sessions,
@@ -1101,11 +1210,16 @@ fun LocalTerminalContent(
                 onToggleKeyboard = toggleKeyboard,
                 onRenameSession = { sess, name -> LocalTerminalManager.renameSession(sess.id, name) },
                 onCloseSession = { sessionToClose = it },
-                onOpenSettings = onOpenSettings
+                onCloseAllSessions = { LocalTerminalManager.closeAll() }
             )
         }
 
-        if (sessionToClose != null) {
+        // TalkBack's "Read terminal output" (the terminal's actions menu)
+        if (isVisible) a11yTranscript?.let { text ->
+            SelectTextSheet(text, onDismiss = { a11yTranscript = null }, title = L.components.a11y.terminalOutput, plainText = true)
+        }
+
+        if (isVisible && sessionToClose != null) {
             val targetSession = sessionToClose!!
             val sessTitle by targetSession.title.collectAsState()
             AlertDialog(
@@ -1169,67 +1283,122 @@ fun LocalTerminalContent(
                 }
             )
         }
+
+        // the rename shortcut (Settings → Terminal → Extra keys)
+        if (isVisible) renamingSession?.let { sess ->
+            RenameSessionDialog(
+                session = sess,
+                onRename = { name -> LocalTerminalManager.renameSession(sess.id, name) },
+                onDismiss = {
+                    renamingSession = null
+                    currentTerminalView?.requestFocus()
+                }
+            )
+        }
     }
 }
 
 @Composable
-private fun ExtraKey(
+internal fun ExtraKey(
     label: String,
     isActive: Boolean = false,
     isLocked: Boolean = false,
     modifier: Modifier = Modifier,
     enableRepeat: Boolean = false,
+    /** Termux's popup: what a swipe up on the key sends (shown small in its corner). */
+    popupLabel: String? = null,
+    onPopup: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val currentOnClick by rememberUpdatedState(onClick)
     val currentOnLongClick by rememberUpdatedState(onLongClick)
+    val currentOnPopup by rememberUpdatedState(onPopup)
     val scope = rememberCoroutineScope()
     var isPressed by remember { mutableStateOf(false) }
+    var showingPopup by remember { mutableStateOf(false) }
+    val hasPopup = onPopup != null
 
-    val keyModifier = if (enableRepeat) {
-        modifier.pointerInput(Unit) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                down.consume()
-                isPressed = true
-                currentOnClick()
-
-                val repeatJob = scope.launch {
-                    delay(350)
-                    while (true) {
-                        currentOnClick()
-                        delay(55)
+    // One gesture for all keys: a tap (sent on clean release so swiping sideways across PGUP/PGDN to the pager's
+    // text-box page never triggers a key); hold to repeat (arrows/PGUP/PGDN…: every 55ms after 350ms); a long press
+    // (CTRL / ALT lock); a swipe up sends the popup key. Moving sideways past touch slop or pager scroll cancels it.
+    val keyModifier = modifier.pointerInput(enableRepeat, hasPopup) {
+        val swipeUpPx = 16.dp.toPx()
+        val touchSlop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            isPressed = true
+            var popupMode = false
+            var repeated = false
+            var longPressed = false
+            var cancelled = false
+            val timer = if (enableRepeat || currentOnLongClick != null) {
+                scope.launch {
+                    delay(if (enableRepeat) 350L else viewConfiguration.longPressTimeoutMillis)
+                    if (cancelled || popupMode) return@launch
+                    if (enableRepeat) {
+                        repeated = true
+                        while (true) {
+                            currentOnClick()
+                            delay(55)
+                        }
+                    } else if (currentOnLongClick != null) {
+                        longPressed = true
+                        currentOnLongClick?.invoke()
                     }
                 }
-
-                try {
-                    waitForUpOrCancellation()
-                } finally {
-                    repeatJob.cancel()
-                    isPressed = false
+            } else null
+            var released = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        if (!change.isConsumed) {
+                            released = true
+                            change.consume()
+                        }
+                        break
+                    }
+                    if (change.isConsumed) {
+                        cancelled = true
+                        break
+                    }
+                    val dx = kotlin.math.abs(change.position.x - down.position.x)
+                    val dy = down.position.y - change.position.y
+                    if (hasPopup && !popupMode && !repeated && !longPressed && dy > swipeUpPx && dy > dx) {
+                        popupMode = true
+                        showingPopup = true
+                        timer?.cancel()
+                    } else if (!popupMode && (dx > touchSlop || (!hasPopup && kotlin.math.abs(dy) > touchSlop) || (hasPopup && dy < -touchSlop))) {
+                        cancelled = true
+                        timer?.cancel()
+                        break
+                    }
+                    // the pager scrolled (it handles the event after the key)
+                    val after = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                    if (after.changes.any { it.id == down.id && it.isConsumed && it.pressed }) {
+                        cancelled = true
+                        break
+                    }
+                }
+            } finally {
+                cancelled = true
+                timer?.cancel()
+                isPressed = false
+                showingPopup = false
+            }
+            if (released) {
+                when {
+                    popupMode -> currentOnPopup?.invoke()
+                    !repeated && !longPressed -> currentOnClick()
                 }
             }
-        }
-    } else {
-        modifier.pointerInput(Unit) {
-            detectTapGestures(
-                onPress = {
-                    isPressed = true
-                    tryAwaitRelease()
-                    isPressed = false
-                },
-                onTap = {
-                    currentOnClick()
-                },
-                onLongPress = {
-                    currentOnLongClick?.invoke()
-                }
-            )
         }
     }
 
     val backgroundColor = when {
+        showingPopup -> ClaudeTerracotta.copy(alpha = 0.45f)
         isPressed -> ai.picodev.theme.AppColors.editorLine
         isLocked -> ClaudeTerracotta.copy(alpha = 0.5f)
         isActive -> ClaudeTerracotta.copy(alpha = 0.25f)
@@ -1240,9 +1409,8 @@ private fun ExtraKey(
         isPressed -> Color.White
         isLocked -> Color.White
         isActive -> ClaudeTerracotta
-        // Termux: white keys on its black bar; a light terminal theme keeps the theme's text color
-        ai.picodev.theme.AppColors.terminalBg.luminance() < 0.5f -> Color.White
-        else -> ai.picodev.theme.AppColors.editorText
+        // Termux: white keys on its black bar; a light terminal: the terminal's own (dark) text color
+        else -> ai.picodev.theme.ThemeTerminal.on(Color.White)
     }
 
     val border = when {
@@ -1253,6 +1421,8 @@ private fun ExtraKey(
 
     Surface(
         modifier = keyModifier
+            // TalkBack: the key's full name, a double-tap presses it, CTRL / ALT say their state
+            .terminalKeySemantics(label, isActive, isLocked, currentOnClick, currentOnLongClick, popupLabel, currentOnPopup)
             .height(34.dp)
             .clip(RoundedCornerShape(5.dp)),
         color = backgroundColor,
@@ -1263,18 +1433,31 @@ private fun ExtraKey(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
+            // the swipe-up key, small in the corner (while swiping: it takes the key's place)
+            if (popupLabel != null && !showingPopup) {
+                Text(
+                    text = popupLabel,
+                    fontSize = 9.sp,
+                    color = textColor.copy(alpha = 0.55f),
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(end = 3.dp)
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = label,
+                    text = if (showingPopup && popupLabel != null) popupLabel else label,
                     // Termux's key text (Material button text): Roboto Medium 14sp, the same weight when active
                     fontSize = 14.sp,
                     fontFamily = FontFamily.SansSerif,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 0.0892857143.em,
-                    color = textColor
+                    color = textColor,
+                    // many keys in a row make them narrow: one line, never wrapped
+                    maxLines = 1,
+                    softWrap = false
                 )
                 if (isLocked) {
                     Spacer(modifier = Modifier.width(3.dp))
@@ -1340,7 +1523,7 @@ private fun TerminalTextInputBox(
                     .focusRequester(focusRequester)
             )
         }
-        IconButton(onClick = onSend, modifier = Modifier.size(40.dp)) {
+        IconButton(onClick = onSend, modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(40.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,
                 contentDescription = L.components.localTerminal.putInTheTerminalEnter,

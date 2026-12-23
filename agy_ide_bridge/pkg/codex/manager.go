@@ -28,8 +28,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"gemini-server/pkg/attention"
+	"gemini-server/pkg/procgroup"
 )
 
 const (
@@ -66,13 +68,17 @@ var appHandledRequests = map[string]bool{
 
 // methods that need the bridge subscribed to the thread, or its events never reach the app.
 var needsSubscription = map[string]bool{
-	"turn/start":             true,
-	"thread/queue/add":       true,
-	"thread/queue/start":     true,
-	"thread/compact/start":   true,
-	"thread/shellCommand":    true,
-	"review/start":           true,
-	"thread/settings/update": true,
+	"turn/start":                   true,
+	"thread/queue/add":             true,
+	"thread/queue/start":           true,
+	"thread/compact/start":         true,
+	"thread/shellCommand":          true,
+	"review/start":                 true,
+	"thread/settings/update":       true,
+	"thread/realtime/start":        true,
+	"thread/realtime/stop":         true,
+	"thread/realtime/appendText":   true,
+	"thread/realtime/appendSpeech": true,
 }
 
 // methods the bridge owns; the app may not send them.
@@ -160,6 +166,8 @@ type Manager struct {
 	pendingIDs map[string]string          // gen:rawID → key
 	reqCounter int64
 	threads    map[string]time.Time // subscribed thread id → last activity
+	// attnFinal: each working thread's last answer so far, for the attention feed (attention.go)
+	attnFinal map[string]string
 
 	verMu      sync.Mutex
 	verBin     string
@@ -170,6 +178,18 @@ type Manager struct {
 	job   *installJob
 
 	reaperOnce sync.Once
+
+	// custom providers (providers.go)
+	provMu       sync.Mutex
+	provCache    *providersFile
+	catalogFresh map[string]bool   // provider id → its model catalog was written by this run
+	threadProv   map[string]string // thread id → custom provider id it runs on ("" = Codex's own provider)
+	// DescribeModels (set by main) fills in what a custom endpoint's model list leaves out, from the models.dev catalog.
+	DescribeModels func(ctx context.Context, entries []map[string]interface{}) []ModelCaps
+
+	// realtime voice subscribers (voice.go)
+	realtimeMu   sync.Mutex
+	realtimeSubs map[string]map[chan realtimeEvent]struct{}
 }
 
 func NewManager(homeDir, workspaceDir, binPath string) *Manager {
@@ -186,6 +206,8 @@ func NewManager(homeDir, workspaceDir, binPath string) *Manager {
 		pending:      make(map[string]*PendingRequest),
 		pendingIDs:   make(map[string]string),
 		threads:      make(map[string]time.Time),
+		catalogFresh: make(map[string]bool),
+		threadProv:   make(map[string]string),
 	}
 }
 
@@ -238,6 +260,10 @@ func (m *Manager) ResolveBinary() (string, error) {
 		"/usr/local/bin/codex",
 		"/usr/bin/codex",
 	)
+	if runtime.GOOS == "darwin" {
+		// Homebrew on Apple silicon; an editor started from the Dock often has it missing from PATH
+		candidates = append(candidates, "/opt/homebrew/bin/codex")
+	}
 	for _, c := range candidates {
 		if !strings.Contains(c, "/") {
 			if p, err := exec.LookPath(c); err == nil {
@@ -262,6 +288,7 @@ var errNotInstalled = errors.New("codex not found")
 // which stays preloaded, to run /bin/bash); the official Linux build is static, so it runs in proot as is.
 func (m *Manager) command(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	procgroup.HideConsole(cmd)
 	env := os.Environ()
 	hasTmp := false
 	for _, e := range env {
@@ -400,7 +427,7 @@ func (m *Manager) start() (*process, error) {
 		dir = m.HomeDir
 	}
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	procgroup.Setup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -446,7 +473,7 @@ func (m *Manager) start() (*process, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 	info, err := m.call(ctx, p, "initialize", map[string]interface{}{
-		"clientInfo": map[string]interface{}{"name": "Pico Dev", "title": "Pico Dev", "version": clientVersion},
+		"clientInfo": map[string]interface{}{"name": "picodev", "title": "Pico Dev", "version": clientVersion},
 		"capabilities": map[string]interface{}{
 			"experimentalApi":           true,
 			"requestAttestation":        false,
@@ -492,6 +519,7 @@ func (m *Manager) onExit(p *process) {
 		}
 	}
 	m.threads = make(map[string]time.Time)
+	m.attnFinal = nil
 	m.evMu.Unlock()
 
 	errText := ""
@@ -502,6 +530,7 @@ func (m *Manager) onExit(p *process) {
 		}
 	}
 	m.broadcastState("exited", errText)
+	attention.Default().AgentGone(attention.Codex, errText)
 }
 
 func (m *Manager) stopProcess(p *process) {
@@ -515,11 +544,11 @@ func (m *Manager) stopProcess(p *process) {
 	case <-time.After(1500 * time.Millisecond):
 	}
 	pgid := p.cmd.Process.Pid
-	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	procgroup.Terminate(pgid, false)
 	select {
 	case <-p.exited:
 	case <-time.After(3 * time.Second):
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		procgroup.Terminate(pgid, true)
 		<-p.exited
 	}
 }
@@ -594,15 +623,12 @@ func (m *Manager) Call(ctx context.Context, method string, params json.RawMessag
 	}
 	_ = json.Unmarshal(params, &head)
 	if needsSubscription[method] && head.ThreadID != "" && !m.subscribed(head.ThreadID) {
-		if _, err := m.call(ctx, p, "thread/resume", map[string]interface{}{"threadId": head.ThreadID, "excludeTurns": true}); err != nil {
+		resume, _ := json.Marshal(map[string]interface{}{"threadId": head.ThreadID, "excludeTurns": true})
+		if _, err := m.callProv(ctx, p, "thread/resume", resume); err != nil {
 			return nil, err
 		}
 	}
-	var prm interface{}
-	if len(params) > 0 && string(params) != "null" {
-		prm = params
-	}
-	res, err := m.call(ctx, p, method, prm)
+	res, err := m.callProv(ctx, p, method, params)
 	if err == nil && head.ThreadID != "" {
 		switch method {
 		// these end the bridge's subscription (app-server unloads the thread once it is idle)
@@ -699,6 +725,7 @@ func (m *Manager) onServerRequest(p *process, msg wireMessage, line []byte) {
 		m.threads[tid] = time.Now()
 	}
 	req.Seq = m.appendLocked(line, key)
+	m.attnRequestLocked(req)
 	m.evMu.Unlock()
 }
 
@@ -729,6 +756,14 @@ func (m *Manager) onNotification(p *process, msg wireMessage, line []byte) {
 	if tid != "" {
 		if _, ok := m.threads[tid]; ok {
 			m.threads[tid] = time.Now()
+		}
+	}
+	m.attnNotificationLocked(msg.Method, tid, msg.Params, key)
+	if strings.HasPrefix(msg.Method, "thread/realtime/") {
+		m.dispatchRealtime(tid, msg.Method, msg.Params)
+		// high-volume / signaling-only frames are consumed directly by voice.go and should not evict chat history
+		if msg.Method == "thread/realtime/outputAudio/delta" || msg.Method == "thread/realtime/sdp" {
+			return
 		}
 	}
 	m.appendLocked(line, key)
@@ -765,6 +800,7 @@ func (m *Manager) ReplyRequest(key string, result json.RawMessage, rpcErr *RPCEr
 	if !ok {
 		return errors.New("this request was already answered or has expired")
 	}
+	attention.Default().RemoveWaiting(attention.Codex, "", key)
 	m.mu.Lock()
 	p := m.proc
 	m.mu.Unlock()

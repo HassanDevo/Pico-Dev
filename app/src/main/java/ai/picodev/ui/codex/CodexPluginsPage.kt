@@ -1,9 +1,7 @@
 package ai.picodev.ui.codex
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -27,8 +24,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,18 +47,19 @@ import ai.picodev.data.agent.opencode.a
 import ai.picodev.data.agent.opencode.bool
 import ai.picodev.data.agent.opencode.o
 import ai.picodev.data.agent.opencode.str
-import ai.picodev.theme.QuotaGreen
-import ai.picodev.theme.QuotaRed
 import ai.picodev.ui.claude.ClaudeCard
 import ai.picodev.ui.components.AppToastHelper
 import ai.picodev.ui.components.ChatToastType
-import ai.picodev.ui.components.CodexAccent
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import ai.picodev.i18n.L
+import ai.picodev.ui.settings.SettingsSection
+import ai.picodev.ui.settings.search.searchableSetting
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 
 private fun toast(msg: String, ok: Boolean = true) =
     AppToastHelper.showToast(msg, if (ok) ChatToastType.SUCCESS else ChatToastType.ERROR)
@@ -84,7 +81,7 @@ private data class CxPlugin(
 private data class CxMarketplace(val name: String, val title: String, val path: String?, val plugins: List<CxPlugin>)
 
 private data class CxPluginData(val marketplaces: List<CxMarketplace>, val loadErrors: List<String>) {
-    val all: List<CxPlugin> = marketplaces.flatMap { it.plugins }
+    val all: List<CxPlugin> = marketplaces.flatMap { it.plugins }.distinctBy { it.id }
 }
 
 private fun parsePluginList(result: JsonElement): CxPluginData {
@@ -109,9 +106,9 @@ private fun parsePluginList(result: JsonElement): CxPluginData {
                 marketplace = name,
                 marketplacePath = path
             )
-        }
+        }.distinctBy { it.id }
         CxMarketplace(name, mo.o("interface").str("displayName") ?: name, path, plugins)
-    }
+    }.distinctBy { it.name } // marketplace and plugin rows are keyed by name / id: a repeat would crash the list
     val errors = o.a("marketplaceLoadErrors").orEmpty().mapNotNull { (it as? JsonObject)?.str("message") }
     return CxPluginData(markets, errors)
 }
@@ -134,14 +131,29 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
     var data by remember { mutableStateOf<CxPluginData?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var tab by remember { mutableIntStateOf(0) }
-    var query by remember { mutableStateOf("") }
+    val target = ai.picodev.ui.settings.search.LocalSettingsSearchNav.current?.target
+    var pending by remember { mutableStateOf<ai.picodev.ui.settings.PluginRemoval?>(null) }
+    pending?.let { request ->
+        ai.picodev.ui.settings.ConfirmToolRemoval(request.name, request.warning, { pending = null }) {
+            pending = null
+            request.remove()
+        }
+    }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableIntStateOf(when (target?.row) {
+            "codex.plugins.discover" -> 1
+            "codex.plugins.marketplaces", "codex.plugins.addAMarketplace" -> 2
+            else -> 0
+        })
+    }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var marketSource by remember { mutableStateOf("") }
+    ai.picodev.ui.settings.agents.AgentEditGuard(marketSource.isNotBlank()) { marketSource = "" }
     var addingMarket by remember { mutableStateOf(false) }
     val ops = remember { mutableStateMapOf<String, String>() } // plugin id / marketplace name → running action
     // Marketplaces tab: the marketplace whose plugins are shown under it, and the filter of that list
-    var expandedMarket by remember { mutableStateOf<String?>(null) }
-    var marketQuery by remember { mutableStateOf("") }
+    var expandedMarket by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var marketQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var scrollToMarket by remember { mutableStateOf<String?>(null) }
     // a repository Codex couldn't add as a marketplace: (source, why) for the "Set up with AI" dialog
     var aiSetup by remember { mutableStateOf<Pair<String, String?>?>(null) }
@@ -154,7 +166,7 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
             .onFailure { error = friendly(it) }
         loading = false
     }
-    LaunchedEffect(Unit) { reload() }
+    if (ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(Unit) { reload() }
 
     fun run(key: String, action: String, method: String, params: JsonObject, done: (JsonElement) -> String) {
         ops[key] = action
@@ -179,23 +191,36 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
         if (apps.isNotEmpty()) L.codex.plugins.titleInstalledStartANewChat2(p.title, apps.joinToString()) else L.codex.plugins.titleInstalledStartANewChat(p.title)
     }
 
-    Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
-            listOf(L.common.installed, L.codex.plugins.discover, L.codex.plugins.marketplaces).forEachIndexed { i, t ->
-                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontSize = 13.sp) })
-            }
+    val tabs: @Composable () -> Unit = {
+        ai.picodev.ui.settings.agents.AgentCard {
+            ai.picodev.ui.settings.ToolTarget(ai.picodev.domain.model.AgentKind.CODEX, project = null)
+            ai.picodev.ui.settings.PluginChoices(tab, { tab = it },
+                listOf(L.common.installed, L.codex.plugins.discover, L.codex.plugins.marketplaces),
+                listOf(
+                    Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.common.installed, page = "PLUGINS"),
+                    Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.codex.plugins.discover, keywords = "catalog store search", page = "PLUGINS"),
+                    Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.codex.plugins.marketplaces, page = "PLUGINS")
+                )
+            )
         }
+    }
+    Column(Modifier.fillMaxSize()) {
         val d = data
         if (d == null) {
-            Column(Modifier.padding(16.dp)) {
-                if (error != null) {
-                    Text(error!!, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { scope.launch { reload() } }, enabled = !loading) { Text(L.common.tryAgain) }
-                } else Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = CodexAccent)
-                    Spacer(Modifier.width(8.dp))
-                    Text(L.codex.plugins.loadingPlugins, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            ai.picodev.ui.settings.agents.AgentColumn {
+                tabs()
+                ai.picodev.ui.settings.components.SettingsCardRow {
+                    Column(Modifier.padding(16.dp)) {
+                        if (error != null) {
+                            Text(error!!, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(onClick = { scope.launch { reload() } }, enabled = !loading) { Text(L.common.tryAgain) }
+                        } else Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(L.codex.plugins.loadingPlugins, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                    }
                 }
             }
             return@Column
@@ -209,13 +234,14 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
             val name = scrollToMarket ?: return@LaunchedEffect
             val i = d.marketplaces.indexOfFirst { it.name == name }
             // before the marketplaces: the error lines, "about" and "add"; only the opened one has rows under it
-            if (tab == 2 && i >= 0) listState.animateScrollToItem((if (error != null) 1 else 0) + d.loadErrors.size + 2 + i)
+            if (tab == 2 && i >= 0) listState.animateScrollToItem((if (error != null) 1 else 0) + d.loadErrors.size + 3 + i)
             scrollToMarket = null
         }
-        LazyColumn(
-            Modifier.fillMaxSize(), state = listState,
-            contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)
+        ai.picodev.ui.settings.search.SearchList(
+            state = listState, spacing = 12.dp,
+            keyFor = { if (it.row == "codex.plugins.addAMarketplace") "add" else "tabs" }
         ) {
+            item("tabs") { tabs() }
             if (error != null) item(key = "error") { Text(error!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
             d.loadErrors.forEachIndexed { i, e -> item(key = "le$i") { Text(e, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.error) } }
             when (tab) {
@@ -223,22 +249,35 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
                     if (installed.isEmpty()) item(key = "none") { Hint(L.codex.plugins.noPluginsInstalledFindSomeIn) }
                     items(installed.size, key = { "i_${installed[it].id}_$it" }) { i ->
                         val p = installed[i]
-                        PluginCard(p, ops[p.id]) {
+                        PluginCard(p, ops[p.id], onToggle = { on ->
+                            // off: Codex keeps it installed but loads it in no chat (`[plugins."<id>"] enabled = false`)
+                            ops[p.id] = "toggle"
+                            scope.launch {
+                                backend.setPluginEnabled(p.id, on)
+                                    .onSuccess {
+                                        toast(if (on) L.codex.plugins.titleTurnedOnStartANew(p.title) else L.codex.plugins.titleTurnedOffNewChatsWont(p.title))
+                                        reload()
+                                        backend.refreshSkills()
+                                    }
+                                    .onFailure { toast(friendly(it), ok = false) }
+                                ops.remove(p.id)
+                            }
+                        }) {
                             OutlinedButton(onClick = {
-                                run(p.id, "uninstall", "plugin/uninstall", buildJsonObject { put("pluginId", p.id) }) { "${p.title} uninstalled" }
-                            }, enabled = ops[p.id] == null) { Text(L.common.uninstall, fontSize = 12.sp, color = QuotaRed) }
+                                pending = ai.picodev.ui.settings.PluginRemoval(p.title, L.settings.extensions.removeAgentPlugin(p.title)) { run(p.id, "uninstall", "plugin/uninstall", buildJsonObject { put("pluginId", p.id) }) { L.settings.targets.uninstalled(p.title) } }
+                            }, enabled = ops[p.id] == null) { Text(L.common.uninstall, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
                 1 -> {
-                    item(key = "search") {
+                    item(key = "search") { ai.picodev.ui.settings.agents.AgentCard {
                         OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text(L.codex.plugins.searchAvailablecountPlugins(available.size)) }, modifier = Modifier.fillMaxWidth())
-                    }
-                    item(key = "count") { Hint("${results.size} plugin(s)") }
+                    } }
+                    item(key = "count") { Hint(L.settings.targets.plugins(results.size)) }
                     items(results.size, key = { "a_" + results[it].id }) { i ->
                         val p = results[i]
                         PluginCard(p, ops[p.id]) {
-                            Button(onClick = { install(p) }, enabled = ops[p.id] == null, colors = ButtonDefaults.buttonColors(containerColor = CodexAccent)) {
+                            Button(onClick = { install(p) }, enabled = ops[p.id] == null, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
                                 Text(L.common.install, fontSize = 12.sp)
                             }
                         }
@@ -249,15 +288,18 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
                         Hint(L.codex.plugins.aMarketplaceIsAGitRepository)
                     }
                     item(key = "add") {
-                        ClaudeCard {
+                        ClaudeCard(Modifier.searchableSetting(
+                            SettingsSection.CODEX_PAGE, L.codex.plugins.addAMarketplace, hint = L.codex.plugins.githubOwnerRepoOwnerRepoBranch,
+                            keywords = "plugin catalog repository", page = "PLUGINS"
+                        )) {
                             Text(L.codex.plugins.addAMarketplace, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Hint(L.codex.plugins.githubOwnerRepoOwnerRepoBranch)
                             lastFailed?.let { failed ->
-                                ai.picodev.ui.settings.SetupWithAiLink(CodexAccent) { aiSetup = failed }
+                                ai.picodev.ui.settings.SetupWithAiLink(MaterialTheme.colorScheme.primary) { aiSetup = failed }
                             }
                             Spacer(Modifier.height(6.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(marketSource, { marketSource = it.trim() }, singleLine = true, placeholder = { Text("owner/repo") }, modifier = Modifier.weight(1f), enabled = !addingMarket)
+                                OutlinedTextField(marketSource, { marketSource = it.trim() }, singleLine = true, placeholder = { Text(L.settings.targets.repo) }, modifier = Modifier.weight(1f), enabled = !addingMarket)
                                 Spacer(Modifier.width(8.dp))
                                 Button(onClick = {
                                     addingMarket = true
@@ -282,8 +324,8 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
                                             }
                                         addingMarket = false
                                     }
-                                }, enabled = marketSource.isNotBlank() && !addingMarket, colors = ButtonDefaults.buttonColors(containerColor = CodexAccent)) {
-                                    if (addingMarket) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White) else Text(L.common.add)
+                                }, enabled = marketSource.isNotBlank() && !addingMarket, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
+                                    if (addingMarket) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text(L.common.add)
                                 }
                             }
                         }
@@ -302,7 +344,7 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
                                     ) {
                                         Column(Modifier.weight(1f)) {
                                             Text(m.title, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                                            Hint("${m.plugins.size} plugin(s)" + (if (builtIn) L.codex.plugins.builtIntoCodex else "") + (if (m.title != m.name) " · ${m.name}" else ""))
+                                            Hint(L.settings.targets.plugins(m.plugins.size) + (if (builtIn) L.codex.plugins.builtIntoCodex else "") + (if (m.title != m.name) " · ${m.name}" else ""))
                                         }
                                         Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) L.codex.plugins.hidePlugins else L.codex.plugins.showPlugins)
                                     }
@@ -315,8 +357,8 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
                                             }
                                         }) { Icon(Icons.Outlined.Refresh, L.codex.plugins.updateCatalog) }
                                         if (!builtIn) IconButton(onClick = {
-                                            run("m:" + m.name, "remove", "marketplace/remove", buildJsonObject { put("marketplaceName", m.name) }) { "${m.title} removed" }
-                                        }) { Icon(Icons.Outlined.Delete, L.common.remove, tint = QuotaRed.copy(alpha = 0.8f)) }
+                                            pending = ai.picodev.ui.settings.PluginRemoval(m.title, L.settings.extensions.removeMarket(m.title)) { run("m:" + m.name, "remove", "marketplace/remove", buildJsonObject { put("marketplaceName", m.name) }) { L.settings.targets.removed(m.title) } }
+                                        }) { Icon(Icons.Outlined.Delete, L.common.remove, tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f)) }
                                     }
                                 }
                             }
@@ -337,7 +379,7 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
                                 val p = shown[j]
                                 Column(Modifier.padding(start = 12.dp)) {
                                     PluginCard(p, ops[p.id]) {
-                                        if (!p.installed) Button(onClick = { install(p) }, enabled = ops[p.id] == null, colors = ButtonDefaults.buttonColors(containerColor = CodexAccent)) {
+                                        if (!p.installed) Button(onClick = { install(p) }, enabled = ops[p.id] == null, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) {
                                             Text(L.common.install, fontSize = 12.sp)
                                         }
                                     }
@@ -351,7 +393,7 @@ fun CodexPluginsPage(backend: CodexChatBackend) {
         }
     }
     aiSetup?.let { (src, why) ->
-        ai.picodev.ui.settings.SetupWithAiDialog(src, ai.picodev.domain.model.AgentKind.CODEX, why) { aiSetup = null }
+        ai.picodev.ui.settings.SetupWithAiDialog(src, ai.picodev.domain.model.AgentKind.CODEX, why, ai.picodev.ui.settings.RepoSetupKind.PLUGINS) { aiSetup = null }
     }
 }
 
@@ -363,7 +405,7 @@ private fun Hint(text: String) {
 @Composable
 private fun Progress(action: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = CodexAccent)
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(6.dp))
         Text(
             when (action) {
@@ -372,21 +414,27 @@ private fun Progress(action: String) {
                 "update" -> L.common.updating
                 else -> L.common.working
             },
-            fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = CodexAccent
+            fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary
         )
     }
 }
 
 @Composable
-private fun PluginCard(p: CxPlugin, op: String?, action: @Composable () -> Unit) {
+private fun PluginCard(p: CxPlugin, op: String?, onToggle: ((Boolean) -> Unit)? = null, action: @Composable () -> Unit) {
     ClaudeCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(p.title, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                Hint(listOfNotNull(p.version?.let { "v$it" }, p.category, p.marketplace, if (p.installed && !p.enabled) "disabled" else null).joinToString(" · "))
+                Hint(listOfNotNull(p.version?.let { "v$it" }, p.category, p.marketplace, if (p.installed && !p.enabled) L.common.disabled else null).joinToString(" · "))
             }
             if (op != null) Progress(op)
-            else if (p.installed) Text(L.common.installed, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = QuotaGreen)
+            else if (p.installed && onToggle != null) Switch(
+                checked = p.enabled, onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary),
+                // TalkBack: which one this turns on or off
+                modifier = Modifier.semantics { contentDescription = p.title }
+            )
+            else if (p.installed) Text(L.common.installed, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
         }
         if (p.description.isNotBlank()) Text(p.description, fontSize = 11.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))

@@ -1,78 +1,85 @@
 package ai.picodev.ui.drawer
 
-import ai.picodev.ui.components.accent
+import ai.picodev.data.attention.AttentionHub
+import ai.picodev.data.preferences.PinnedChats
+import ai.picodev.data.teams.ChatKind
+import ai.picodev.domain.model.AgentKind
+import ai.picodev.ui.components.rememberBouncyLazyScroll
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import top.yukonga.miuix.kmp.squircle.squircleSurface
+import ai.picodev.theme.ChatType
+import ai.picodev.theme.ModernUi
+import ai.picodev.ui.components.ChatAnchor
+import ai.picodev.ui.components.rememberChatAnchor
+import ai.picodev.ui.components.chatAnchor
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import ai.picodev.ui.components.ChatContextMenu
+import ai.picodev.ui.components.ChatDropdownMenu
+import ai.picodev.ui.components.ChatMenuDivider
+import ai.picodev.ui.components.ChatMenuRow
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
+import ai.picodev.ui.components.AgentLogo
+import ai.picodev.ui.components.label
+import ai.picodev.ui.teams.MemberFace
+import ai.picodev.ui.teams.StackedMemberFaces
+import ai.picodev.ui.teams.TeamsEmblemIcon
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import kotlinx.coroutines.delay
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.automirrored.filled.CallSplit
-import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.outlined.AppShortcut
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.Public
 import ai.picodev.ui.components.AppToastHelper
 import ai.picodev.ui.components.ChatToastType
-import android.widget.Toast
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalDensity
+import ai.picodev.ui.components.chatMenuWindowSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import coil.compose.SubcomposeAsyncImage
-import coil.request.ImageRequest
 import ai.picodev.data.remote.AgyHubClient
 import ai.picodev.domain.model.Conversation
 import androidx.compose.foundation.border
@@ -86,15 +93,19 @@ import ai.picodev.ui.components.ConversationShareHelper
 import ai.picodev.ui.components.DrawerEngineWarmingUpView
 import ai.picodev.ui.components.SidebarChatListSkeleton
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
 import ai.picodev.i18n.L
-
-/** Group key of the pinned chats when grouping by workspace (can't clash with a folder name). */
-private const val PINNED_GROUP = "\u0000pinned"
+import ai.picodev.ui.components.mergedIntoRow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import ai.picodev.ui.components.LocalTalkBackOn
+import ai.picodev.ui.components.a11yMinTouchTarget
 
 @Composable
-fun ChatHistoryDrawer(
+internal fun ChatHistoryDrawer(
+    pane: HistoryPaneState = rememberHistoryPaneState(),
     conversations: List<Conversation>,
     currentConversationId: String?,
     activeInstances: List<ai.picodev.data.remote.AgyActiveInstance> = emptyList(),
@@ -116,33 +127,75 @@ fun ChatHistoryDrawer(
     onDeleteConversation: (String) -> Unit,
     onForkConversation: (String) -> Unit = {},
     onTerminateInstance: (String) -> Unit = {},
-    onSearchQueryChange: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
-    /** Opens the floating theme picker (a palette button next to Settings; hidden when null). */
+    /** Opens the floating theme picker over the pane. */
     onOpenThemes: (() -> Unit)? = null,
-    /** Connect to PC's button next to Themes (only while the feature is on; null hides it). */
+    /** Optional Connect to PC shortcut with its live connection state. */
     pcButton: (@Composable () -> Unit)? = null,
     onLogin: () -> Unit = {},
     onLogout: () -> Unit = {},
     onCheckAuth: () -> Unit = {},
     onCancelLogin: () -> Unit = {},
-    isOpen: Boolean = false,
-    /** Accounts of the enabled agents; replaces the Antigravity-only profile / sign-in button when set. */
-    accountsButton: (@Composable () -> Unit)? = null,
+    isOpen: Boolean = true,
+    waitingForUser: Boolean = false,
+    loadHistoryMessages: (suspend (Conversation) -> List<ai.picodev.domain.model.ChatMessage>)? = null,
+    /** One profile button for all enabled agents. */
+    onOpenAccounts: (() -> Unit)? = null,
     /** Antigravity runs: its hub start-up and first sync drive the list's loading states. */
     agyEnabled: Boolean = true,
     claudeActions: ClaudeDrawerActions? = null,
-    /** Jarvis (voice mode) is on: the filter row gets a Jarvis chip listing Jarvis' hidden chats. */
+    /** Jarvis (voice mode) is on: the agent menu includes Jarvis' hidden chats. */
     jarvisEnabled: Boolean = false,
     jarvisConversations: List<Conversation> = emptyList(),
     /** Starts a Jarvis text chat (the command center) with that agent, or Jarvis' own agent for null. */
     onNewJarvisChat: ((ai.picodev.domain.model.AgentKind?) -> Unit)? = null,
     enabledAgents: Set<ai.picodev.domain.model.AgentKind> = emptySet(),
+    /** Teams is ready and has members or chats: adds the Teams menu choice and shows Group/Team chats in the list. */
+    teamsEnabled: Boolean = false,
+    teamChats: List<ai.picodev.data.teams.TeamChat> = emptyList(),
+    selectedTeamChatId: String? = null,
+    teamChatSpeaking: Map<String, String> = emptyMap(),
+    teamChatUnread: Map<String, Int> = emptyMap(),
+    onSelectTeamChat: ((String) -> Unit)? = null,
+    onNewGroupChat: (() -> Unit)? = null,
+    onNewMemberChat: (() -> Unit)? = null,
+    onOpenTeamsHub: (() -> Unit)? = null,
+    onDeleteTeamChat: ((String) -> Unit)? = null,
+    onMuteTeamChat: ((String, Long) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearchActive by remember { mutableStateOf(false) }
+    val history = pane.history
+    val state = pane.search ?: history
+    val searching = pane.search != null
+    val searchQuery = state.query
+    val grouped = state.groupedOverride ?: groupByWorkspace
+    val archived = state.archiveOverride ?: showArchived
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun startSearch() {
+        if (pane.search == null) pane.search = history.search()
+    }
+    fun closeSearch() {
+        if (pane.search != null) {
+            pane.search = null
+            focus.clearFocus()
+            keyboard?.hide()
+        }
+    }
     var showFullSearchDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(isOpen) {
+        if (!isOpen) {
+            showFullSearchDialog = false
+            if (!pane.revealed) closeSearch()
+        }
+    }
+    // Let export and share jobs outlive the row menu.
+    val scope = rememberCoroutineScope()
+    var isInitialGracePeriod by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(3500)
+        isInitialGracePeriod = false
+    }
     var instanceToTerminate by remember {
         mutableStateOf<Pair<ai.picodev.data.remote.AgyActiveInstance, String>?>(
             null
@@ -152,12 +205,6 @@ fun ChatHistoryDrawer(
     var showSigningInProgressDialog by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var conversationToDelete by remember { mutableStateOf<Conversation?>(null) }
-    var isInitialGracePeriod by remember { mutableStateOf(true) }
-
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(3500)
-        isInitialGracePeriod = false
-    }
     val context = LocalContext.current
     // the Ubuntu chroot in use: the Exit dialog asks whether it stops too (preset from its exit setting)
     val chrootInUse = remember(showExitConfirmDialog) { ai.picodev.data.local.chroot.ChrootManager.isActiveNow() }
@@ -166,196 +213,85 @@ fun ChatHistoryDrawer(
             ai.picodev.data.local.chroot.ChrootManager.exitBehavior(context) != ai.picodev.data.local.chroot.ChrootExitBehavior.KEEP_RUNNING)
     }
     // pinned chats (app level, by conversation id) sit at the top of the list
-    remember { ai.picodev.data.preferences.PinnedChats.init(context) }
-    val pinnedIds by ai.picodev.data.preferences.PinnedChats.ids.collectAsState()
+    remember { PinnedChats.init(context) }
+    val pinnedIds by PinnedChats.ids.collectAsState()
 
-    var agentFilter by remember { mutableStateOf<ai.picodev.domain.model.AgentKind?>(null) }
-    val visibleAgents = remember(enabledAgents, conversations) {
-        val base = if (enabledAgents.isNotEmpty()) enabledAgents else conversations.map { it.agent }.distinct().toSet()
-        ai.picodev.domain.model.AgentKind.entries.filter { it in base }
+    val filter = state.filter
+    val agentFilter = (filter.source as? HistorySource.Agent)?.kind
+    val jarvisFilter = filter.source == HistorySource.Jarvis
+    val teamsFilter = filter.source == HistorySource.Teams
+    val teamVersion = if (teamsEnabled && (teamsFilter || searchQuery.isNotBlank())) {
+        ai.picodev.data.teams.TeamCore.version.collectAsState().value
+    } else 0L
+    val options = HistoryOptions(filter, searchQuery, grouped, archived, state.parents, state.groups,
+        teamsEnabled, teamVersion)
+    val teamLookup = remember(teamsEnabled) {
+        if (teamsEnabled) AndroidHistoryTeamLookup else HistoryTeamLookup.None
     }
-    val showFilterBar = (visibleAgents.size + if (jarvisEnabled) 1 else 0) > 1
-    if (agentFilter != null && agentFilter !in visibleAgents) agentFilter = null
-    var jarvisFilter by remember { mutableStateOf(false) }
-    if (!jarvisEnabled && jarvisFilter) jarvisFilter = false
-    val jarvisIds = remember(jarvisConversations) { jarvisConversations.map { it.id }.toSet() }
-    // archived chats, sub-agent chats included when a parent up the chain is archived (they move with it)
-    val archivedIds = remember(conversations, jarvisConversations) {
-        val byId = (conversations + jarvisConversations).associateBy { it.id }
-        fun isArchived(c: Conversation): Boolean {
-            var cur: Conversation? = c
-            var hops = 0
-            while (cur != null && hops++ < 32) {
-                if (cur.archived) return true
-                val p = cur.parentConversationId
-                if (p == null || p == cur.id) return false
-                cur = byId[p]
-            }
-            return false
-        }
-        byId.values.filter(::isArchived).map { it.id }.toSet()
+    val snapshot = rememberHistorySnapshot(
+        state, conversations, jarvisConversations, teamChats, pinnedIds, options, isOpen,
+        teamLookup = teamLookup
+    )
+    val folders = snapshot.catalog.folders
+    val jarvisIds = snapshot.catalog.jarvisIds
+    val archivedIds = snapshot.catalog.archivedIds
+    val candidates = snapshot.candidates
+    val rows = snapshot.rows.items
+    val count = snapshot.count
+    val visibleAgents = remember(enabledAgents, snapshot.catalog.agents) {
+        val base = enabledAgents.ifEmpty { snapshot.catalog.agents }
+        AgentKind.entries.filter { it in base }
     }
-    val filtered = remember(conversations, jarvisConversations, searchQuery, agentFilter, jarvisFilter, showArchived, archivedIds) {
-        val byAgent = (if (jarvisFilter) jarvisConversations
-        else agentFilter?.let { a -> conversations.filter { it.agent == a } } ?: conversations)
-            .filter { (it.id in archivedIds) == showArchived }
-        if (searchQuery.isBlank()) byAgent
-        else byAgent.filter {
-            it.title.contains(searchQuery, ignoreCase = true) ||
-                    (it.subagentRole != null && it.subagentRole.contains(searchQuery, ignoreCase = true))
+    LaunchedEffect(visibleAgents, jarvisEnabled, teamsEnabled, filter, state) {
+        if ((agentFilter != null && agentFilter !in visibleAgents && state.snapshot != null) ||
+            (jarvisFilter && !jarvisEnabled) || (teamsFilter && !teamsEnabled)) {
+            state.changeFilter(filter.copy(source = HistorySource.All))
         }
     }
-
-    val allFilteredIds = remember(filtered) { filtered.map { it.id }.toSet() }
-
-    // Map parentConversationId -> List<Conversation> (subagents)
-    // Only if parentConversationId != null and parentConversationId is found in allFilteredIds!
-    val subagentsByParent = remember(filtered, allFilteredIds) {
-        filtered.filter { conv ->
-            conv.parentConversationId != null &&
-                    conv.parentConversationId != conv.id &&
-                    conv.parentConversationId in allFilteredIds
-        }.groupBy { it.parentConversationId!! }
+    val rowMarker = ModernUi.marker
+    val teamsHasUnread = remember(HistoryRef(teamChatUnread)) { teamChatUnread.values.any { it > 0 } }
+    var teamChatToDelete by remember { mutableStateOf<ai.picodev.data.teams.TeamChat?>(null) }
+    val currentTeam = remember(HistoryRef(teamChats), teamsEnabled, selectedTeamChatId) {
+        if (teamsEnabled && selectedTeamChatId != null) teamChats.firstOrNull { it.id == selectedTeamChatId } else null
     }
-
-    // Top-level conversations (conversations without a valid parent in the list)
-    // pinned ones first (a stable sort: both parts keep their usual newest-first order)
-    val topLevelChats = remember(filtered, allFilteredIds, pinnedIds) {
-        filtered.filter { conv ->
-            val pId = conv.parentConversationId
-            pId == null || pId == conv.id || !allFilteredIds.contains(pId)
-        }.sortedByDescending { it.id in pinnedIds }
+    val currentKey = if (teamsEnabled && selectedTeamChatId != null) currentTeam?.let { teamRowKey(it, grouped) }
+        else currentConversationId?.takeIf { it.isNotBlank() }
+    val ancestors = remember(snapshot.navigation, currentConversationId, currentKey) {
+        if (currentKey == currentConversationId && currentConversationId != null) snapshot.navigation.ancestors(currentConversationId)
+        else emptyList()
     }
-
-    var expandedParentIds by remember { mutableStateOf(setOf<String>()) }
-
-    // Auto expand all ancestor parents if current conversation is a nested subagent or parent with subagents
-    LaunchedEffect(currentConversationId) {
-        if (!currentConversationId.isNullOrBlank()) {
-            val toExpand = mutableSetOf<String>()
-            val curr = conversations.find { it.id == currentConversationId }
-            if (curr != null) {
-                // If current has subagents, expand it
-                if (conversations.any { it.parentConversationId == curr.id }) {
-                    toExpand.add(curr.id)
-                }
-                // Walk up the parent chain to expand all ancestors (nested parent of parent)
-                var pId = curr.parentConversationId
-                while (!pId.isNullOrBlank()) {
-                    val parentConv = conversations.find { it.id == pId }
-                    if (parentConv != null) {
-                        toExpand.add(parentConv.id)
-                        pId = parentConv.parentConversationId
-                    } else {
-                        break
-                    }
-                }
-            }
-            if (toExpand.isNotEmpty()) {
-                expandedParentIds = expandedParentIds + toExpand
-            }
-        }
+    val ready = state.snapshot != null && snapshot.input.options == options
+    HistoryListEffects(isOpen, searching, state, snapshot, ready, currentKey, ancestors)
+    // Read activity in the individual visible rows, not in the drawer's list builder.
+    val attention = AttentionHub.chats.collectAsState(context = Dispatchers.Default)
+    fun rememberRemoval(key: String) {
+        state.removed = key to snapshot.rows.index(key)
     }
-
-    // grouped by workspace: pinned chats get their own "Pinned" group above the workspaces
-    val grouped = remember(topLevelChats, pinnedIds) {
-        topLevelChats.groupBy { conv ->
-            if (conv.id in pinnedIds) {
-                PINNED_GROUP
-            } else if (conv.workspaceUri.isNotBlank()) {
-                val clean = conv.workspaceUri.removePrefix("file://").trimEnd('/')
-                java.io.File(clean).name.ifBlank { L.common.workspace }
-            } else {
-                "General"
-            }
-        }
+    // Keep the callback identities stable when another row changes.
+    val select by rememberUpdatedState(onSelectConversation)
+    val fork by rememberUpdatedState(onForkConversation)
+    val openChat: (String) -> Unit = remember(pane, focus, keyboard) {
+        { id -> closeSearch(); select(id) }
     }
-    var expandedGroups by remember { mutableStateOf(setOf<String>()) }
-
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-
-    // Ensure selected conversation is visible, or scroll to very top if on a new chat
-    LaunchedEffect(isOpen, currentConversationId, filtered.isEmpty()) {
-        if (!isOpen) return@LaunchedEffect
-
-        val isExistingChat = !currentConversationId.isNullOrBlank() && filtered.any { it.id == currentConversationId }
-        if (!isExistingChat) {
-            // Brand new chat or conversation not in list -> always start at the very top!
-            listState.scrollToItem(0)
-            return@LaunchedEffect
+    val forkChat: (String) -> Unit = remember(pane, focus, keyboard) {
+        { id -> closeSearch(); fork(id) }
+    }
+    fun advanced() {
+        startSearch()
+        showFullSearchDialog = true
+    }
+    fun jumpToCurrent() {
+        val source = when {
+            currentTeam?.kind == ChatKind.SIDE -> HistorySource.Teams
+            currentConversationId in jarvisIds && currentTeam == null -> HistorySource.Jarvis
+            else -> HistorySource.All
         }
-
-        val targetIndex = if (!groupByWorkspace) {
-            val visibleTree = buildVisibleChatTree(topLevelChats, subagentsByParent, expandedParentIds)
-            visibleTree.indexOfFirst { it.conv.id == currentConversationId }
-        } else {
-            val targetGroup = grouped.entries.firstOrNull { (_, chats) ->
-                chats.any { top ->
-                    val allDescendantIds = mutableSetOf<String>()
-                    fun collect(id: String) {
-                        allDescendantIds.add(id)
-                        subagentsByParent[id]?.forEach { collect(it.id) }
-                    }
-                    collect(top.id)
-                    allDescendantIds.contains(currentConversationId)
-                }
-            }
-            val currentExpanded = if (targetGroup != null) {
-                val chatIndexInGroup = targetGroup.value.indexOfFirst { top ->
-                    val allDescendantIds = mutableSetOf<String>()
-                    fun collect(id: String) {
-                        allDescendantIds.add(id)
-                        subagentsByParent[id]?.forEach { collect(it.id) }
-                    }
-                    collect(top.id)
-                    allDescendantIds.contains(currentConversationId)
-                }
-                if (chatIndexInGroup >= 5 && !expandedGroups.contains(targetGroup.key)) {
-                    expandedGroups = expandedGroups + targetGroup.key
-                    kotlinx.coroutines.yield()
-                    expandedGroups + targetGroup.key
-                } else {
-                    expandedGroups
-                }
-            } else {
-                expandedGroups
-            }
-
-            var index = 0
-            var foundIndex = -1
-            for ((groupName, chats) in grouped) {
-                index++ // item(key = "hdr_$groupName")
-                val isExp = currentExpanded.contains(groupName)
-                val displayChats = if (isExp) chats else chats.take(5)
-                val groupTree = buildVisibleChatTree(displayChats, subagentsByParent, expandedParentIds)
-                val idxInTree = groupTree.indexOfFirst { it.conv.id == currentConversationId }
-                if (idxInTree != -1) {
-                    foundIndex = index + idxInTree
-                    break
-                }
-                index += groupTree.size
-                if (chats.size > 5) {
-                    index++ // item(key = "more_$groupName")
-                }
-            }
-            foundIndex
+        val needsArchive = currentTeam == null && currentConversationId in archivedIds
+        if (archived != needsArchive) onToggleShowArchived(needsArchive)
+        if (snapshot.rows.index(currentKey) < 0 && !snapshot.navigation.hasHidden(currentKey)) {
+            history.filter = HistoryFilter(source)
         }
-
-        if (targetIndex >= 0) {
-            val visibleInfo = listState.layoutInfo.visibleItemsInfo
-            val visibleItem = visibleInfo.firstOrNull { it.index == targetIndex }
-            val isFullyVisible = visibleItem != null &&
-                    visibleItem.offset >= listState.layoutInfo.viewportStartOffset &&
-                    (visibleItem.offset + visibleItem.size) <= listState.layoutInfo.viewportEndOffset
-
-            if (!isFullyVisible) {
-                val scrollPos = (targetIndex - 1).coerceAtLeast(0)
-                listState.scrollToItem(scrollPos)
-            }
-        } else {
-            listState.scrollToItem(0)
-        }
+        history.jump++
     }
 
     if (instanceToTerminate != null) {
@@ -513,8 +449,9 @@ fun ChatHistoryDrawer(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(top = 8.dp).clickable { stopChrootOnExit = !stopChrootOnExit }
+                                .semantics { role = Role.Checkbox; toggleableState = ToggleableState(stopChrootOnExit) }
                         ) {
-                            Checkbox(checked = stopChrootOnExit, onCheckedChange = { stopChrootOnExit = it })
+                            Checkbox(checked = stopChrootOnExit, onCheckedChange = { stopChrootOnExit = it }, modifier = Modifier.mergedIntoRow())
                             Text(
                                 if (stopChrootOnExit) L.drawer.chatHistoryDrawer.alsoStopTheUbuntuChrootIts
                                 else L.drawer.chatHistoryDrawer.alsoStopTheUbuntuChrootOff,
@@ -587,1969 +524,799 @@ fun ChatHistoryDrawer(
         )
     }
 
-    if (conversationToDelete != null) {
-        val targetConv = conversationToDelete!!
+    conversationToDelete?.let { target ->
+        DeleteChatDialog(target, onDismiss = { conversationToDelete = null }) { id ->
+            rememberRemoval(id)
+            onDeleteConversation(id)
+        }
+    }
+    teamChatToDelete?.let { target ->
         AlertDialog(
-            onDismissRequest = { conversationToDelete = null },
-            icon = {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            },
-            title = {
-                Text(
-                    text = L.drawer.chatHistoryDrawer.deleteConversation,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            },
-            text = {
-                Text(
-                    text = L.drawer.chatHistoryDrawer.areYouSureYouWantTo(targetConv.title.ifBlank { L.drawer.chatHistoryDrawer.thisConversation }),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 20.sp
-                )
-            },
+            onDismissRequest = { teamChatToDelete = null },
+            title = { Text(L.teams.teamChat.deleteThisChat, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = { Text(L.teams.teamChat.itsLinesAreDeletedTheMembers, fontSize = 13.5.sp) },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val id = targetConv.id
-                        conversationToDelete = null
-                        ai.picodev.data.preferences.PinnedChats.setPinned(id, false)
-                        onDeleteConversation(id)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(L.common.delete, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                }
+                TextButton(onClick = {
+                    val id = target.id
+                    teamChatToDelete = null
+                    rememberRemoval(teamRowKey(target, grouped))
+                    onDeleteTeamChat?.invoke(id)
+                }) { Text(L.teams.teamChat.delete, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) }
             },
-            dismissButton = {
-                TextButton(
-                    onClick = { conversationToDelete = null },
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(L.common.cancel, fontSize = 13.5.sp)
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            dismissButton = { TextButton(onClick = { teamChatToDelete = null }) { Text(L.teams.teamChat.cancel) } },
+            containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(18.dp)
         )
     }
 
-    ModalDrawerSheet(
-        modifier = modifier.fillMaxWidth(0.82f),
-        drawerContainerColor = MaterialTheme.colorScheme.surface,
-        drawerTonalElevation = 0.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                // top 6dp (+2dp on the row, +18dp half the 36dp row) centers the header 26dp under the status bar,
-                // the same line as the chat's 52dp top bar title and icons
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 6.dp)
-        ) {
-            // ---------------- header: brand on the left, power + new chat on the right ----------------
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 2.dp, top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Pico Dev",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-
-                @Composable
-                fun HeaderIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, active: Boolean, onClick: () -> Unit) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(if (active) ClaudeTerracotta.copy(alpha = 0.14f) else Color.Transparent)
-                            .clickable(onClick = onClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = description,
-                            tint = if (active) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-                HeaderIcon(Icons.Default.Search, L.common.search, isSearchActive || searchQuery.isNotBlank()) {
-                    isSearchActive = !isSearchActive
-                    if (!isSearchActive) {
-                        searchQuery = ""
-                        onSearchQueryChange("")
-                    }
-                }
-                HeaderIcon(
-                    if (groupByWorkspace) Icons.Default.Folder else Icons.Outlined.FolderOpen,
-                    if (groupByWorkspace) L.drawer.chatHistoryDrawer.disableWorkspaceGrouping else L.drawer.chatHistoryDrawer.groupByWorkspace,
-                    groupByWorkspace
-                ) { onToggleGroupByWorkspace(!groupByWorkspace) }
-                HeaderIcon(
-                    Icons.Outlined.Archive,
-                    if (showArchived) L.drawer.chatHistoryDrawer.showChats else L.drawer.chatHistoryDrawer.showArchivedChats,
-                    showArchived
-                ) { onToggleShowArchived(!showArchived) }
-
-                // Exit app: quiet until pressed (it asks first)
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .clickable { showExitConfirmDialog = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PowerSettingsNew,
-                        contentDescription = L.drawer.chatHistoryDrawer.exitApp,
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.75f),
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-
-            // ---------------- search field: only after tapping the header's search icon ----------------
-            val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-            LaunchedEffect(isSearchActive) {
-                if (isSearchActive) runCatching { delay(120); searchFocus.requestFocus() }
-            }
-            AnimatedVisibility(
-                visible = isSearchActive || searchQuery.isNotBlank(),
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (searchQuery.isNotBlank()) ClaudeTerracotta.copy(alpha = 0.5f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f)
-                    ),
-                    modifier = Modifier
-                        .padding(top = 10.dp)
-                        .fillMaxWidth()
-                        .height(40.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 12.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = if (searchQuery.isNotBlank()) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                searchQuery = it
-                                onSearchQueryChange(it)
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                lineHeight = 18.sp
-                            ),
-                            cursorBrush = SolidColor(ClaudeTerracotta),
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(searchFocus),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = L.drawer.chatHistoryDrawer.searchChats,
-                                            fontSize = 14.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            }
-                        )
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    searchQuery = ""
-                                    onSearchQueryChange("")
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = L.common.clear,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        // Deep search (message contents, filters)
-                        IconButton(
-                            onClick = { showFullSearchDialog = true },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = L.drawer.chatHistoryDrawer.advancedSearch,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // result count + shortcut to the deep search while filtering
-            AnimatedVisibility(
-                visible = searchQuery.isNotBlank(),
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 6.dp, end = 2.dp, top = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = L.drawer.chatHistoryDrawer.filteredcountChatValueFound(filtered.size, if (filtered.size != 1) "s" else ""),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
-                    Text(
-                        text = L.drawer.chatHistoryDrawer.advancedSearch2,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ClaudeTerracotta,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { showFullSearchDialog = true }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            // breathing room between the header and the list
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (showFilterBar) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val allItems = buildList {
-                        add(null to L.drawer.chatHistoryDrawer.all)
-                        visibleAgents.forEach { agent ->
-                            val label = when (agent) {
-                                ai.picodev.domain.model.AgentKind.AGY -> L.common.antigravity
-                                ai.picodev.domain.model.AgentKind.CLAUDE -> L.common.claude
-                                ai.picodev.domain.model.AgentKind.OPENCODE -> L.drawer.chatHistoryDrawer.opencode
-                                ai.picodev.domain.model.AgentKind.CODEX -> L.common.codex
-                            }
-                            add(agent to label)
-                        }
-                    }
-                    allItems.forEach { (agent, label) ->
-                        val selected = !jarvisFilter && agentFilter == agent
-                        val accent = agent?.accent() ?: ClaudeTerracotta
-                        Text(
-                            text = label,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
-                                .clickable { jarvisFilter = false; agentFilter = agent }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                    if (jarvisEnabled) {
-                        val jarvisAccent = ai.picodev.ui.jarvis.Cyan
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (jarvisFilter) jarvisAccent.copy(alpha = 0.14f) else Color.Transparent)
-                                .clickable { agentFilter = null; jarvisFilter = true }
-                                .padding(start = 7.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ai.picodev.ui.jarvis.JarvisBotIcon(15.dp, if (jarvisFilter) jarvisAccent else jarvisAccent.copy(alpha = 0.7f))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = L.common.jarvis,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (jarvisFilter) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (jarvisFilter) jarvisAccent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // archive view: say so, or the list looks like chats went missing
-            if (showArchived) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Archive,
-                        contentDescription = null,
-                        tint = ClaudeTerracotta,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = L.drawer.chatHistoryDrawer.archivedChatsToplevelchatscount(topLevelChats.size),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ClaudeTerracotta,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = L.drawer.chatHistoryDrawer.backToChats,
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onToggleShowArchived(false) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            // the Jarvis tab: start a Jarvis text chat (a command center that leads teams of agents)
-            if (jarvisEnabled && jarvisFilter && onNewJarvisChat != null && !showArchived) {
-                JarvisNewChatRow(agents = visibleAgents, onNew = onNewJarvisChat)
-            }
-
-            val isEngineConnecting = agyEnabled && (systemConnectionState.status == ai.picodev.data.remote.SystemStatus.STARTING ||
-                    systemConnectionState.status == ai.picodev.data.remote.SystemStatus.ACQUIRING_CSRF ||
-                    (systemConnectionState.status == ai.picodev.data.remote.SystemStatus.OFFLINE && isInitialGracePeriod)) && conversations.isEmpty()
-            val showSkeleton =
-                agyEnabled && (!hasReceivedInitialSync || isLoading) && conversations.isEmpty() && errorMessage.isNullOrBlank()
-
-            Crossfade(
-                targetState = when {
-                    isEngineConnecting -> "engine_warming"
-                    showSkeleton -> "loading"
-                    !errorMessage.isNullOrBlank() && conversations.isEmpty() -> "error"
-                    filtered.isEmpty() -> "empty"
-                    else -> "content"
-                },
-                label = "drawerChatListFade",
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) { state ->
-                when (state) {
-                    "engine_warming" -> {
-                        DrawerEngineWarmingUpView()
-                    }
-
-                    "loading" -> {
-                        SidebarChatListSkeleton()
-                    }
-
-                    "error" -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = L.drawer.chatHistoryDrawer.unableToLoadChats,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = errorMessage ?: L.drawer.chatHistoryDrawer.connectionError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                fontSize = 12.sp
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = onRetry,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                            ) {
-                                Text(L.common.retry, fontSize = 12.5.sp)
-                            }
-                        }
-                    }
-
-                    "empty" -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(top = 40.dp),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            Text(
-                                text = if (searchQuery.isNotBlank()) L.drawer.chatHistoryDrawer.noValueChatsFoundMatchingSearchquery(if (showArchived) "archived " else "", searchQuery)
-                                    else if (showArchived) L.drawer.chatHistoryDrawer.noArchivedChatsArchiveAChat
-                                    else if (jarvisFilter) L.drawer.chatHistoryDrawer.noJarvisChatsYetStartOne
-                                    else L.drawer.chatHistoryDrawer.noRecentChats,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 24.dp),
-                                fontSize = 13.5.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                            )
-                        }
-                    }
-
-                    else -> {
-                        // iOS-style bounce at both ends, also when the chats fit and the list cannot scroll
-                        val chatListBounce = ai.picodev.ui.components.rememberBouncyLazyScroll(listState)
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(chatListBounce.modifier),
-                            userScrollEnabled = chatListBounce.userScrollEnabled,
-                            overscrollEffect = chatListBounce.overscrollEffect
-                        ) {
-                            if (!groupByWorkspace) {
-                                val visibleTree =
-                                    buildVisibleChatTree(topLevelChats, subagentsByParent, expandedParentIds)
-                                items(visibleTree, key = { it.conv.id }) { item ->
-                                    val conv = item.conv
-                                    val isSelected = conv.id == currentConversationId
-                                    val activeInst = activeInstances.find { it.conversationId == conv.id }
-                                    val isActivelyRunning = conv.isRunning && (systemConnectionState.isHubOnline || conv.agent != ai.picodev.domain.model.AgentKind.AGY)
-                                    val isScheduledOrBackground =
-                                        systemConnectionState.isHubOnline && !isActivelyRunning && (conv.notFullyIdle || conv.hasActivity || activeInst != null)
-
-                                    ChatHistoryItemRow(
-                                        conv = conv,
-                                        isJarvis = conv.id in jarvisIds,
-                                        isSelected = isSelected,
-                                        activeInst = activeInst,
-                                        isActivelyRunning = isActivelyRunning,
-                                        isScheduledOrBackground = isScheduledOrBackground,
-                                        depth = item.depth,
-                                        displayName = if (item.depth > 0) conv.subagentRole?.takeIf { it.isNotBlank() }
-                                            ?: conv.title else conv.title,
-                                        subagents = item.subagents,
-                                        isSubagentsExpanded = item.isExpanded,
-                                        onToggleSubagents = if (item.subagents.isNotEmpty()) {
-                                            {
-                                                expandedParentIds =
-                                                    if (item.isExpanded) expandedParentIds - conv.id else expandedParentIds + conv.id
-                                            }
-                                        } else null,
-                                        onSelectConversation = {
-                                            if (item.subagents.isNotEmpty()) {
-                                                expandedParentIds = expandedParentIds + conv.id
-                                            }
-                                            Log.d(
-                                                "CHAT_OPEN_DEBUG",
-                                                "📂 [Drawer] User clicked conversation: id=${conv.id}, title='${conv.title}'"
-                                            )
-                                            onSelectConversation(conv.id)
-                                        },
-                                        onForkConversation = onForkConversation,
-                                        onRequestDelete = { conversationToDelete = it },
-                                        isPinned = item.depth == 0 && conv.id in pinnedIds,
-                                        onTogglePin = if (item.depth == 0) {
-                                            { ai.picodev.data.preferences.PinnedChats.setPinned(conv.id, conv.id !in pinnedIds) }
-                                        } else null,
-                                        claudeActions = claudeActions,
-                                        onTerminateInstance = { inst, title ->
-                                            instanceToTerminate = inst to title
-                                        }
-                                    )
-                                }
-                            } else {
-                                grouped.forEach { (groupName, chats) ->
-                                    val isExpanded = expandedGroups.contains(groupName)
-                                    val displayChats = if (isExpanded) chats else chats.take(5)
-
-                                    item(key = "hdr_$groupName") {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .then(
-                                                    if (chats.size > 5) {
-                                                        Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .clickable {
-                                                                expandedGroups =
-                                                                    if (isExpanded) expandedGroups - groupName else expandedGroups + groupName
-                                                            }
-                                                    } else Modifier
-                                                )
-                                                .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = when (groupName) {
-                                                    PINNED_GROUP -> Icons.Outlined.PushPin
-                                                    "General" -> Icons.Outlined.Public
-                                                    else -> Icons.Default.Folder
-                                                },
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(7.dp))
-                                            Text(
-                                                text = when (groupName) {
-                                                    PINNED_GROUP -> L.drawer.chatHistoryDrawer.pinned
-                                                    "General" -> L.drawer.chatHistoryDrawer.general // group key stays English
-                                                    else -> groupName
-                                                },
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                                letterSpacing = 0.2.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                            ) {
-                                                Text(
-                                                    text = "${chats.size}",
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                            if (chats.size > 5) {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                                Icon(
-                                                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    val groupTree =
-                                        buildVisibleChatTree(displayChats, subagentsByParent, expandedParentIds)
-                                    items(groupTree, key = { it.conv.id }) { item ->
-                                        val conv = item.conv
-                                        val isSelected = conv.id == currentConversationId
-                                        val activeInst = activeInstances.find { it.conversationId == conv.id }
-                                        val isActivelyRunning = conv.isRunning && (systemConnectionState.isHubOnline || conv.agent != ai.picodev.domain.model.AgentKind.AGY)
-                                        val isScheduledOrBackground =
-                                            systemConnectionState.isHubOnline && !isActivelyRunning && (conv.notFullyIdle || conv.hasActivity || activeInst != null)
-
-                                        ChatHistoryItemRow(
-                                            conv = conv,
-                                            isJarvis = conv.id in jarvisIds,
-                                            isSelected = isSelected,
-                                            activeInst = activeInst,
-                                            isActivelyRunning = isActivelyRunning,
-                                            isScheduledOrBackground = isScheduledOrBackground,
-                                            depth = item.depth,
-                                            displayName = if (item.depth > 0) conv.subagentRole?.takeIf { it.isNotBlank() }
-                                                ?: conv.title else conv.title,
-                                            subagents = item.subagents,
-                                            isSubagentsExpanded = item.isExpanded,
-                                            onToggleSubagents = if (item.subagents.isNotEmpty()) {
-                                                {
-                                                    expandedParentIds =
-                                                        if (item.isExpanded) expandedParentIds - conv.id else expandedParentIds + conv.id
-                                                }
-                                            } else null,
-                                            onSelectConversation = {
-                                                if (item.subagents.isNotEmpty()) {
-                                                    expandedParentIds = expandedParentIds + conv.id
-                                                }
-                                                Log.d(
-                                                    "CHAT_OPEN_DEBUG",
-                                                    "📂 [Drawer Compact] User clicked conversation: id=${conv.id}, title='${conv.title}'"
-                                                )
-                                                onSelectConversation(conv.id)
-                                            },
-                                            onForkConversation = onForkConversation,
-                                            onRequestDelete = { conversationToDelete = it },
-                                            isPinned = item.depth == 0 && conv.id in pinnedIds,
-                                            onTogglePin = if (item.depth == 0) {
-                                                { ai.picodev.data.preferences.PinnedChats.setPinned(conv.id, conv.id !in pinnedIds) }
-                                            } else null,
-                                            claudeActions = claudeActions,
-                                            onTerminateInstance = { inst, title ->
-                                                instanceToTerminate = inst to title
-                                            }
-                                        )
-                                    }
-
-                                    if (chats.size > 5) {
-                                        item(key = "more_$groupName") {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .padding(start = 12.dp, top = 2.dp, bottom = 4.dp)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .clickable {
-                                                        expandedGroups =
-                                                            if (isExpanded) expandedGroups - groupName else expandedGroups + groupName
-                                                    }
-                                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (isExpanded) L.drawer.chatHistoryDrawer.showLess else L.drawer.chatHistoryDrawer.showValueMore(chats.size - 5),
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = ClaudeTerracotta
-                                                )
-                                                Spacer(modifier = Modifier.width(2.dp))
-                                                Icon(
-                                                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                                    contentDescription = null,
-                                                    tint = ClaudeTerracotta,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
-            )
-
-            // Bottom Bar: Settings (Left) & Profile/Login (Right)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Settings on left: icon only, same style as the Themes button next to it
-                Surface(
-                    onClick = onOpenSettings,
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Transparent,
-                    modifier = Modifier.padding(end = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = L.common.settings,
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(8.dp).size(20.dp)
-                    )
-                }
-
-                // Themes: a floating picker over the sidebar and chat, to try themes and see them live
-                if (onOpenThemes != null) {
-                    Surface(
-                        onClick = onOpenThemes,
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Transparent,
-                        modifier = Modifier.padding(end = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Palette,
-                            contentDescription = L.common.themes,
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                            modifier = Modifier.padding(8.dp).size(20.dp)
-                        )
-                    }
-                }
-
-                // Mini Apps: the grid of on-device apps in ~/mini-apps
-                val miniAppsContext = androidx.compose.ui.platform.LocalContext.current
-                Surface(
-                    onClick = { miniAppsContext.startActivity(android.content.Intent(miniAppsContext, ai.picodev.ui.miniapps.MiniAppsActivity::class.java)) },
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Transparent,
-                    modifier = Modifier.padding(end = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Apps,
-                        contentDescription = L.drawer.chatHistoryDrawer.miniApps,
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(8.dp).size(20.dp)
-                    )
-                }
-
-                // Connect to PC: which PC is in use, switch, add one
-                pcButton?.invoke()
-
-                // keeps the profile / login button on the right
-                Spacer(modifier = Modifier.weight(1f))
-
-                // Profile / Login on right
-                if (accountsButton != null) {
-                    accountsButton()
-                } else if (isAuthBusy) {
-                    Surface(
-                        onClick = { showSigningInProgressDialog = true },
-                        shape = RoundedCornerShape(14.dp),
-                        color = ClaudeTerracotta.copy(alpha = 0.12f),
-                        modifier = Modifier.height(30.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .background(ClaudeTerracotta, CircleShape)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = L.drawer.chatHistoryDrawer.signingIn,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = ClaudeTerracotta
-                            )
-                        }
-                    }
-                } else {
-                    when (systemConnectionState.status) {
-                        ai.picodev.data.remote.SystemStatus.READY -> {
-                            // Profile avatar button with real display name
-                            Surface(
-                                onClick = { showProfileDialog = true },
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    1.dp,
-                                    ClaudeTerracotta.copy(alpha = 0.4f)
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    SubcomposeAsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(parseProfileAvatarModel(authInfo.profilePictureUrl))
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = L.drawer.chatHistoryDrawer.profilePicture,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape),
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                        loading = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(ClaudeTerracotta),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                val initial =
-                                                    authInfo.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
-                                                Text(
-                                                    text = initial,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White
-                                                )
-                                            }
-                                        },
-                                        error = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(ClaudeTerracotta),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                val initial =
-                                                    authInfo.displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "U"
-                                                Text(
-                                                    text = initial,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White
-                                                )
-                                            }
-                                        }
-                                    )
-                                    val nameToShow = authInfo.displayName
-                                    if (nameToShow.isNotBlank()) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = nameToShow,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 110.dp),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        ai.picodev.data.remote.SystemStatus.UNAUTHENTICATED -> {
-                            // Not logged in (UNAUTHENTICATED) -> Sign In button
-                            FilledTonalButton(
-                                onClick = onLogin,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = ClaudeTerracotta.copy(alpha = 0.15f),
-                                    contentColor = ClaudeTerracotta
-                                ),
-                                modifier = Modifier.height(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Login,
-                                    contentDescription = L.drawer.chatHistoryDrawer.signIn,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = L.drawer.chatHistoryDrawer.signIn,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        else -> {
-                            // All intermediate or offline states (OFFLINE, STARTING, ACQUIRING_CSRF, CHECKING_AUTH, ERROR)
-                            val statusObj = systemConnectionState.status
-                            Surface(
-                                onClick = if (statusObj == ai.picodev.data.remote.SystemStatus.OFFLINE || statusObj == ai.picodev.data.remote.SystemStatus.ERROR) onRetry else onCheckAuth,
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .background(statusObj.dotColor, CircleShape)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = statusObj.label,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (showProfileDialog) {
-                ProfileDetailDialog(
-                    authInfo = authInfo,
-                    onDismiss = { showProfileDialog = false },
-                    onLogout = onLogout
-                )
-            }
-
-            if (showFullSearchDialog) {
-                SearchChatsDialog(
-                    conversations = conversations,
-                    currentConversationId = currentConversationId,
-                    onSelectConversation = onSelectConversation,
-                    onDismiss = { showFullSearchDialog = false }
-                )
-            }
-        }
+    if (showProfileDialog) {
+        ProfileDetailDialog(authInfo = authInfo, onDismiss = { showProfileDialog = false }, onLogout = onLogout)
     }
-}
-
-private fun formatRelativeTime(timestampMillis: Long): String {
-    if (timestampMillis <= 0L) return ""
-    val now = System.currentTimeMillis()
-    val diff = (now - timestampMillis).coerceAtLeast(0L)
-    val minutes = diff / 60_000L
-    val hours = diff / 3_600_000L
-    val days = diff / 86_400_000L
-    val months = days / 30L
-    val years = days / 365L
-
-    return when {
-        minutes < 1 -> "now"
-        hours < 1 -> "${minutes}m"
-        days < 1 -> "${hours}h"
-        days < 30 -> "${days}d"
-        days < 365 -> "${months.coerceAtLeast(1)}mo"
-        else -> "${years.coerceAtLeast(1)}y"
-    }
-}
-
-private data class VisibleChatTreeItem(
-    val conv: Conversation,
-    val depth: Int,
-    val subagents: List<Conversation>,
-    val isExpanded: Boolean
-)
-
-private fun buildVisibleChatTree(
-    rootChats: List<Conversation>,
-    subagentsByParent: Map<String, List<Conversation>>,
-    expandedParentIds: Set<String>,
-    depth: Int = 0
-): List<VisibleChatTreeItem> {
-    val result = mutableListOf<VisibleChatTreeItem>()
-    for (conv in rootChats) {
-        val children = subagentsByParent[conv.id] ?: emptyList()
-        val isExpanded = expandedParentIds.contains(conv.id)
-        result.add(
-            VisibleChatTreeItem(
-                conv = conv,
-                depth = depth,
-                subagents = children,
-                isExpanded = isExpanded
-            )
+    if (showFullSearchDialog) {
+        SearchChatsDialog(
+            conversations = candidates, currentConversationId = currentConversationId,
+            query = searchQuery, onQuery = state::changeQuery, folders = folders, loadMessages = loadHistoryMessages,
+            onSelectConversation = openChat, onDismiss = { showFullSearchDialog = false }
         )
-        if (isExpanded && children.isNotEmpty()) {
-            result.addAll(
-                buildVisibleChatTree(
-                    rootChats = children,
-                    subagentsByParent = subagentsByParent,
-                    expandedParentIds = expandedParentIds,
-                    depth = depth + 1
-                )
+    }
+
+    val noChats = count == 0 && ready
+    val showStatusRow = noChats && isOpen
+    val waitingForHub = agyEnabled && conversations.isEmpty() && noChats
+    val warming = waitingForHub && (systemConnectionState.status == ai.picodev.data.remote.SystemStatus.STARTING ||
+        systemConnectionState.status == ai.picodev.data.remote.SystemStatus.ACQUIRING_CSRF ||
+        (systemConnectionState.status == ai.picodev.data.remote.SystemStatus.OFFLINE && isInitialGracePeriod))
+    val loading = waitingForHub && (!hasReceivedInitialSync || isLoading) && errorMessage.isNullOrBlank()
+    val bounce = rememberBouncyLazyScroll(state.list, edgeFeedback = true)
+    val accounts: (() -> Unit)? = onOpenAccounts ?: if (agyEnabled) ({
+        when {
+            isAuthBusy -> showSigningInProgressDialog = true
+            systemConnectionState.status == ai.picodev.data.remote.SystemStatus.READY -> showProfileDialog = true
+            systemConnectionState.status == ai.picodev.data.remote.SystemStatus.UNAUTHENTICATED -> onLogin()
+            systemConnectionState.status == ai.picodev.data.remote.SystemStatus.OFFLINE ||
+                systemConnectionState.status == ai.picodev.data.remote.SystemStatus.ERROR -> onRetry()
+            else -> onCheckAuth()
+        }
+    }) else null
+
+    Scaffold(
+        modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { HistoryHeader(state.list) { closeSearch(); onNewChat() } },
+        bottomBar = {
+            HistoryDock(
+                state.list, isOpen, searchQuery, searching, resultCount = count,
+                onStart = ::startSearch,
+                onQuery = { value ->
+                    startSearch()
+                    pane.search?.changeQuery(value)
+                },
+                onClose = ::closeSearch,
+                onAdvanced = ::advanced, onSettings = onOpenSettings, onThemes = onOpenThemes,
+                onJump = if (currentKey != null) ::jumpToCurrent else null,
+                onExit = { showExitConfirmDialog = true }
             )
         }
+    ) { bars ->
+        LazyColumn(
+            state = state.list, modifier = Modifier.fillMaxSize().then(bounce.modifier),
+            contentPadding = PaddingValues(
+                start = 12.dp, end = 12.dp, top = bars.calculateTopPadding() + 4.dp,
+                bottom = bars.calculateBottomPadding() + 4.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            userScrollEnabled = bounce.userScrollEnabled, overscrollEffect = bounce.overscrollEffect
+        ) {
+            items(rows, key = { it.key }, contentType = { it.javaClass }) { row ->
+                when (row) {
+                    HistoryRow.Controls -> Column(Modifier.fillMaxWidth()) {
+                        HistoryShortcuts(accounts, pcButton)
+                        ChatHistoryFilters(
+                            agents = visibleAgents, jarvisEnabled = jarvisEnabled, teamsEnabled = teamsEnabled,
+                            teamsHasUnread = teamsHasUnread, folders = folders, filter = filter,
+                            onFilter = state::changeFilter, grouped = grouped, archived = archived,
+                            onToggleGrouping = {
+                                if (searching) state.groupedOverride = !grouped else onToggleGroupByWorkspace(!grouped)
+                            },
+                            onToggleArchive = {
+                                if (searching) state.archiveOverride = !archived else onToggleShowArchived(!archived)
+                            }
+                        )
+                        if (archived) {
+                            HistoryLink(L.drawer.chatHistoryDrawer.archivedChatsToplevelchatscount(count), L.drawer.chatHistoryDrawer.backToChats) {
+                                if (searching) state.archiveOverride = false else onToggleShowArchived(false)
+                            }
+                        }
+                        if (!archived) {
+                            if (jarvisEnabled && jarvisFilter && onNewJarvisChat != null) {
+                                JarvisNewChatRow(visibleAgents, onNewJarvisChat)
+                            }
+                            if (teamsEnabled && teamsFilter) {
+                                TeamsDrawerQuickActions(onNewGroupChat, onNewMemberChat, onOpenTeamsHub)
+                            }
+                        }
+                    }
+                    is HistoryRow.Date -> HistorySection(row.section.label(), row === rows.getOrNull(1))
+                    HistoryRow.Teams -> HistorySection(L.common.teams, row === rows.getOrNull(1))
+                    HistoryRow.SideChats -> HistorySection(L.teams.drawer.sideChats, row === rows.getOrNull(1))
+                    is HistoryRow.Workspace -> HistorySection(
+                        when (row.folder) {
+                            PINNED_GROUP -> L.drawer.chatHistoryDrawer.pinned
+                            NO_FOLDER -> L.drawer.chatHistoryDrawer.general
+                            else -> folders.labels[row.folder] ?: row.folder
+                        }, row === rows.getOrNull(1), row
+                    ) { state.toggleGroup(row.folder) }
+                    is HistoryRow.More -> Text(
+                        if (row.group.expanded) L.drawer.chatHistoryDrawer.showLess else L.drawer.chatHistoryDrawer.showValueMore(row.remaining),
+                        modifier = Modifier.fillMaxWidth().clickable { state.toggleGroup(row.group.folder) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        fontSize = 12.5.sp, color = MaterialTheme.colorScheme.primary
+                    )
+                    is HistoryRow.Team -> {
+                        val chat = row.chat
+                        val side = chat.kind == ChatKind.SIDE
+                        val pin = teamChatPinKey(chat.id)
+                        TeamChatDrawerRow(
+                            chat = chat, marker = rowMarker, state = state, rowKey = row.key,
+                            isSelected = chat.id == selectedTeamChatId,
+                            isSpeaking = chat.id in teamChatSpeaking, unread = teamChatUnread[chat.id] ?: 0,
+                            isPinned = pin in pinnedIds,
+                            onSelect = { closeSearch(); onSelectTeamChat?.invoke(chat.id) },
+                            onTogglePin = if (side) null else ({ PinnedChats.setPinned(pin, pin !in pinnedIds) }),
+                            onToggleMute = if (side) null else ({
+                                val muted = chat.mutedUntil > System.currentTimeMillis()
+                                onMuteTeamChat?.invoke(chat.id, if (muted) 0L else Long.MAX_VALUE)
+                            }),
+                            onOpenTeamsHub = onOpenTeamsHub,
+                            onRequestDelete = if (chat.kind != ChatKind.TEAM && onDeleteTeamChat != null)
+                                ({ teamChatToDelete = chat }) else null
+                        )
+                    }
+                    is HistoryRow.Session -> {
+                        val conv = row.chat
+                        val selected = currentKey == conv.id
+                        val instance = activeInstances.firstOrNull { it.conversationId == conv.id }
+                        val status by remember(attention, conv.id, conv.agent) {
+                            derivedStateOf {
+                                attention.value[conv.id]?.takeIf { it.agent == conv.agent }?.let { it.state to it.isWaiting }
+                            }
+                        }
+                        val running = (selected && isStreaming) || status?.first == AttentionHub.WORKING ||
+                            (conv.isRunning && (systemConnectionState.isHubOnline || conv.agent != AgentKind.AGY))
+                        val topLevel = conv.parentConversationId == null || conv.parentConversationId == conv.id
+                        ChatHistoryItemRow(
+                            row = row, state = state, scope = scope, marker = rowMarker,
+                            isJarvis = conv.id in jarvisIds, isSelected = selected, activeInst = instance,
+                            project = folders.path(conv), showProject = !grouped && filter.folder == null,
+                            running = running,
+                            waiting = (selected && waitingForUser) || status?.second == true,
+                            failed = status?.first == AttentionHub.FAILED,
+                            background = systemConnectionState.isHubOnline && !running &&
+                                (conv.notFullyIdle || conv.hasActivity || instance != null),
+                            onSelectConversation = openChat,
+                            onForkConversation = forkChat,
+                            onRequestDelete = { conversationToDelete = it },
+                            isPinned = conv.id in pinnedIds,
+                            onTogglePin = if (topLevel) ({ PinnedChats.setPinned(conv.id, conv.id !in pinnedIds) }) else null,
+                            claudeActions = claudeActions,
+                            onTerminateInstance = { inst, title -> instanceToTerminate = inst to title }
+                        )
+                    }
+                }
+            }
+            if (showStatusRow) item(key = "history_status") {
+                when {
+                    warming -> DrawerEngineWarmingUpView()
+                    loading -> SidebarChatListSkeleton()
+                    conversations.isEmpty() && !errorMessage.isNullOrBlank() -> Column(
+                        Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(L.drawer.chatHistoryDrawer.unableToLoadChats, style = MaterialTheme.typography.titleSmall)
+                        Text(errorMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        TextButton(onClick = onRetry) { Text(L.common.retry) }
+                    }
+                    else -> Text(
+                        when {
+                            searchQuery.isNotBlank() -> L.drawer.chatHistoryDrawer.noChatsMatchQueryTryDifferent(searchQuery)
+                            filter.folder != null || agentFilter != null -> L.drawer.chatHistoryDrawer.noChatsInThisCategory
+                            archived -> L.drawer.chatHistoryDrawer.noArchivedChatsArchiveAChat
+                            jarvisFilter -> L.drawer.chatHistoryDrawer.noJarvisChatsYetStartOne
+                            teamsFilter -> L.teams.drawer.noTeamChatsYet
+                            else -> L.drawer.chatHistoryDrawer.noRecentChats
+                        },
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 36.dp),
+                        fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
-    return result
+}
+
+@Composable
+private fun HistoryLink(label: String, action: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = ChatType.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = onClick) { Text(action, style = ChatType.subtitle) }
+    }
+}
+
+@Composable
+private fun HistorySection(
+    title: String, first: Boolean, group: HistoryRow.Workspace? = null, toggle: () -> Unit = {}
+) {
+    val expandable = group?.expandable == true
+    Row(
+        Modifier.fillMaxWidth().semantics { heading() }
+            .then(if (expandable) Modifier.clickable(role = Role.Button, onClick = toggle) else Modifier)
+            .padding(start = 12.dp, end = 12.dp, top = if (first) 18.dp else 20.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (group != null && group.folder != PINNED_GROUP && group.folder != NO_FOLDER) {
+            Icon(Icons.Default.Folder, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = ChatType.section, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (group != null) Text(group.count.toString(), style = ChatType.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (expandable) Icon(if (group?.expanded == true) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private object AndroidHistoryTeamLookup : HistoryTeamLookup {
+    override fun isMemberChat(chatId: String): Boolean =
+        ai.picodev.data.teams.TeamCore.memberOfListedChat(chatId) != null
+
+    override fun memberName(memberId: String): String? =
+        ai.picodev.data.teams.TeamCore.member(memberId)?.name
+}
+
+private fun DateSection.label(): String = when (this) {
+    DateSection.PINNED -> L.drawer.chatHistoryDrawer.pinned
+    DateSection.TODAY -> L.drawer.chatHistoryDrawer.today
+    DateSection.YESTERDAY -> L.drawer.chatHistoryDrawer.yesterday
+    DateSection.WEEK -> L.drawer.chatHistoryDrawer.previous7Days
+    DateSection.MONTH -> L.drawer.chatHistoryDrawer.previous30Days
+    DateSection.OLDER -> L.drawer.chatHistoryDrawer.older
+}
+
+/** Optional session identity at the end of the row. */
+@Composable
+internal fun SessionMarker(
+    marker: ModernUi.Marker,
+    shortName: String,
+    icon: @Composable (size: Dp, monochrome: Boolean) -> Unit
+) {
+    when (marker) {
+        ModernUi.Marker.MONO -> icon(14.dp, true)
+        ModernUi.Marker.COLOR -> icon(17.dp, false)
+        ModernUi.Marker.NAME -> Text(
+            shortName, modifier = Modifier.widthIn(max = 68.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        ModernUi.Marker.HIDDEN -> Unit
+    }
+}
+
+@Composable
+internal fun TeamMarker(marker: ModernUi.Marker, label: String, faces: @Composable (Dp) -> Unit) {
+    SessionMarker(marker, label) { size, mono ->
+        if (mono) TeamsEmblemIcon(size, MaterialTheme.colorScheme.onSurfaceVariant)
+        else faces(size)
+    }
+}
+
+@Composable
+private fun SessionSurface(
+    state: HistoryListState,
+    key: String,
+    anchor: ChatAnchor,
+    selectedRow: Boolean,
+    description: String,
+    menuOpen: Boolean,
+    onOpenMenu: (() -> Unit)?,
+    onSelect: () -> Unit,
+    indent: Dp = 0.dp,
+    content: @Composable RowScope.() -> Unit
+) {
+    RestoreRowFocus(state, key, anchor.focus)
+    val colors = MaterialTheme.colorScheme
+    val background by animateColorAsState(
+        when {
+            menuOpen -> colors.primary.copy(alpha = .16f)
+            !selectedRow -> Color.Transparent
+            colors.surface.luminance() < .5f -> Color.White.copy(alpha = .09f)
+            else -> historyCardColor()
+        }, tween(150), label = "History selection"
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(start = indent)
+            .heightIn(min = 46.dp).chatAnchor(anchor, 14.dp, active = menuOpen)
+            .squircleSurface(color = background, cornerRadius = 14.dp)
+            .semantics {
+                stateDescription = description
+                selected = selectedRow
+            }
+            // combinedClickable supplies the single long-press haptic and cancels taps on drag.
+            .combinedClickable(
+                onLongClickLabel = if (onOpenMenu == null) null else L.common.options,
+                onLongClick = onOpenMenu, onClick = onSelect
+            )
+            .a11yMinTouchTarget(LocalTalkBackOn.current)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+@Composable
+private fun RowScope.SessionTitle(
+    title: String, selected: Boolean, subtitle: String?, status: String? = null,
+    statusColor: Color = MaterialTheme.colorScheme.primary
+) {
+    Column(Modifier.weight(1f).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            title, style = ChatType.history, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, style = ChatType.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (status != null) Text(status, style = ChatType.subtitle, color = statusColor)
+    }
+}
+
+@Composable
+private fun StatusDot(color: Color) {
+    Spacer(Modifier.padding(start = 8.dp).size(6.dp).background(color, CircleShape))
 }
 
 @Composable
 private fun ChatHistoryItemRow(
-    conv: Conversation,
+    row: HistoryRow.Session,
+    state: HistoryListState,
+    scope: kotlinx.coroutines.CoroutineScope,
     isSelected: Boolean,
-    /** A Jarvis chat: marked with Jarvis' robot face instead of the chat bubble. */
-    isJarvis: Boolean = false,
+    marker: ModernUi.Marker,
+    isJarvis: Boolean,
     activeInst: ai.picodev.data.remote.AgyActiveInstance?,
-    isActivelyRunning: Boolean,
-    isScheduledOrBackground: Boolean,
-    depth: Int = 0,
-    displayName: String = conv.title,
-    subagents: List<Conversation> = emptyList(),
-    isSubagentsExpanded: Boolean = false,
-    onToggleSubagents: (() -> Unit)? = null,
+    project: String?,
+    showProject: Boolean,
+    running: Boolean,
+    waiting: Boolean,
+    failed: Boolean,
+    background: Boolean,
     onSelectConversation: (String) -> Unit,
     onForkConversation: (String) -> Unit,
     onRequestDelete: (Conversation) -> Unit,
     onTerminateInstance: (ai.picodev.data.remote.AgyActiveInstance, String) -> Unit,
-    /** Pinned to the top of the list: a small pin shows next to the time. */
-    isPinned: Boolean = false,
-    /** Pins / unpins from the ⋮ menu; null (sub-agent rows) hides the item. */
-    onTogglePin: (() -> Unit)? = null,
-    claudeActions: ClaudeDrawerActions? = null
+    isPinned: Boolean,
+    onTogglePin: (() -> Unit)?,
+    claudeActions: ClaudeDrawerActions?
 ) {
-    val isSubagent = depth > 0
-    val startPadding = if (isSubagent) (12 + (depth * 14)).dp else 0.dp
-    val statusDotColor = when {
-        isActivelyRunning -> ai.picodev.theme.AppColors.success
-        isScheduledOrBackground -> ai.picodev.theme.AppColors.warning
+    val conv = row.chat
+    val nested = row.depth > 0
+    val dot = when {
+        waiting -> ai.picodev.theme.AppColors.warning
+        failed -> MaterialTheme.colorScheme.error
+        running -> MaterialTheme.colorScheme.primary
+        activeInst != null -> ai.picodev.theme.AppColors.success
+        background -> ai.picodev.theme.AppColors.warning
         else -> null
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = startPadding,
-                end = 0.dp,
-                top = if (isSubagent) 1.dp else 2.dp,
-                bottom = if (isSubagent) 1.dp else 2.dp
-            )
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (isSelected) MaterialTheme.colorScheme.surfaceVariant
-                else Color.Transparent
-            )
-            .clickable {
-                Log.d("CHAT_OPEN_DEBUG", "📂 [Drawer Row] User clicked: id=${conv.id}, title='${conv.title}'")
-                onSelectConversation(conv.id)
-            }
-            .padding(
-                horizontal = if (isSubagent) 8.dp else 10.dp,
-                vertical = if (isSubagent) 7.dp else 9.dp
-            ),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (isSubagent) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                    contentDescription = L.drawer.chatHistoryDrawer.subagent,
-                    tint = if (isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(15.dp)
-                )
-                if (statusDotColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .align(Alignment.TopEnd)
-                            .offset(x = 2.dp, y = (-2).dp)
-                            .background(statusDotColor, CircleShape)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-        } else {
-            Box(contentAlignment = Alignment.Center) {
-                // Claude chats are marked by an orange chat icon (instead of a "Claude" text badge)
-                val isClaudeChat = conv.agent == ai.picodev.domain.model.AgentKind.CLAUDE
-                val isOpenCodeChat = conv.agent == ai.picodev.domain.model.AgentKind.OPENCODE
-                val isCodexChat = conv.agent == ai.picodev.domain.model.AgentKind.CODEX
-                if (isJarvis) {
-                    ai.picodev.ui.jarvis.JarvisBotIcon(19.dp, ai.picodev.ui.jarvis.Cyan.copy(alpha = if (isSelected) 1f else 0.85f))
-                } else Icon(
-                    // an Antigravity cloud chat (Remote Agents) shows a cloud
-                    imageVector = if (conv.isCloud) Icons.Outlined.Cloud else Icons.Outlined.ChatBubbleOutline,
-                    contentDescription = if (conv.isCloud) L.drawer.chatHistoryDrawer.cloudChat else if (isClaudeChat) L.drawer.chatHistoryDrawer.claudeCodeChat else if (isOpenCodeChat) L.drawer.chatHistoryDrawer.opencodeChat else if (isCodexChat) L.drawer.chatHistoryDrawer.codexChat else null,
-                    tint = when {
-                        conv.isCloud -> ai.picodev.theme.GeminiBlue.copy(alpha = if (isSelected) 1f else 0.85f)
-                        isClaudeChat -> ai.picodev.ui.components.ClaudeAccent.copy(alpha = if (isSelected) 1f else 0.85f)
-                        isOpenCodeChat -> ai.picodev.ui.components.OpenCodeAccent.copy(alpha = if (isSelected) 1f else 0.85f)
-                        isCodexChat -> ai.picodev.ui.components.CodexAccent.copy(alpha = if (isSelected) 1f else 0.85f)
-                        isSelected -> ClaudeTerracotta
-                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    },
-                    modifier = Modifier.size(17.dp)
-                )
-                if (statusDotColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .align(Alignment.TopEnd)
-                            .offset(x = 2.dp, y = (-2).dp)
-                            .background(statusDotColor, CircleShape)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-        }
-
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    var showActions by remember(conv.id) { mutableStateOf(false) }
+    var showRename by remember(conv.id) { mutableStateOf(false) }
+    val menuAnchor = rememberChatAnchor(conv.id)
+    val member = if (nested || isJarvis) null else ai.picodev.data.teams.TeamCore.memberOfListedChat(conv.id)
+    val agentLabel = conv.agent.label()
+    val title = if (nested) conv.subagentRole?.takeIf { it.isNotBlank() } ?: conv.title else conv.title
+    val rowTitle = if (member != null) "${member.name} · $title" else title
+    val time = formatRelativeTime(conv.updatedAt)
+    val details = marker != ModernUi.Marker.HIDDEN
+    val subtitle = if (details) listOfNotNull(
+        project?.takeIf { showProject && !nested }?.let { ai.picodev.data.remote.HostFileUri.name(it) }?.takeIf { it.isNotBlank() },
+        time.takeIf { it.isNotBlank() }
+    ).joinToString(" · ") else null
+    val status = when {
+        waiting -> L.jarvis.commandCenter.waitingForYou
+        failed -> L.common.failed
+        else -> null
+    }
+    val description = listOfNotNull(
+        agentLabel, if (isJarvis) L.common.jarvis else null, if (conv.isCloud) L.drawer.chatHistoryDrawer.cloudChat else null,
+        if (isPinned) L.drawer.chatHistoryDrawer.pinned else null,
+        conv.title.takeIf { nested && it != title }, project, time.takeIf { !details && it.isNotBlank() },
+        if (running && status == null) L.common.running else null
+    ).joinToString(", ")
+    Box {
+        SessionSurface(
+            state, row.key, menuAnchor, isSelected, description, showActions,
+            onOpenMenu = if (conversationHasActions(conv)) ({ showActions = true }) else null,
+            onSelect = { onSelectConversation(conv.id) }, indent = (row.depth.coerceAtMost(4) * 14).dp
         ) {
-            Text(
-                text = displayName,
-                fontSize = if (isSubagent) 12.8.sp else 13.5.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else if (isSubagent) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (isSubagent && isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (subagents.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSubagentsExpanded) ClaudeTerracotta.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(
-                            alpha = 0.7f
-                        ),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSubagentsExpanded) ClaudeTerracotta.copy(alpha = 0.4f) else Color.Transparent
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onToggleSubagents?.invoke() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${subagents.size}",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isSubagentsExpanded) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Icon(
-                                imageVector = if (isSubagentsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = if (isSubagentsExpanded) L.drawer.chatHistoryDrawer.collapseSubagents else L.drawer.chatHistoryDrawer.expandSubagents,
-                                tint = if (isSubagentsExpanded) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (isPinned) {
-                    Icon(
-                        imageVector = Icons.Outlined.PushPin,
-                        contentDescription = L.drawer.chatHistoryDrawer.pinned,
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
-                val timeStr = formatRelativeTime(conv.updatedAt)
-                if (timeStr.isNotBlank()) {
-                    Text(
-                        text = timeStr,
-                        fontSize = if (isSubagent) 10.5.sp else 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                    )
-                }
+            if (nested) {
+                Icon(Icons.AutoMirrored.Filled.CallSplit, L.drawer.chatHistoryDrawer.subagent,
+                    Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
             }
-        }
-
-        Spacer(modifier = Modifier.width(4.dp))
-
-        if (activeInst != null) {
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = ai.picodev.theme.AppColors.success.copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, ai.picodev.theme.AppColors.success.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable {
-                        onTerminateInstance(activeInst, conv.title)
-                    }
-            ) {
+            SessionTitle(rowTitle, isSelected, subtitle, status, dot ?: MaterialTheme.colorScheme.primary)
+            if (row.children > 0) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    Modifier.clip(CircleShape).clickable(role = Role.Button) { state.toggleParent(conv.id) }
+                        .a11yMinTouchTarget(LocalTalkBackOn.current).heightIn(min = 36.dp).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .background(ai.picodev.theme.AppColors.success, CircleShape)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = L.drawer.chatHistoryDrawer.running,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = ai.picodev.theme.AppColors.success
+                    Text(row.children.toString(), style = ChatType.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(
+                        if (row.expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        if (row.expanded) L.drawer.chatHistoryDrawer.collapseSubagents else L.drawer.chatHistoryDrawer.expandSubagents,
+                        Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(6.dp))
-        } else if (statusDotColor != null) {
+            if (details) {
+                Spacer(Modifier.width(6.dp))
+                when {
+                    member != null -> TeamMarker(marker, L.common.teams) { size -> MemberFace(member, size) }
+                    isJarvis -> SessionMarker(marker, L.common.jarvis) { size, mono ->
+                        ai.picodev.ui.jarvis.JarvisBotIcon(
+                            size, if (mono) MaterialTheme.colorScheme.onSurfaceVariant else ai.picodev.ui.jarvis.Cyan, jarvisTint(mono)
+                        )
+                    }
+                    conv.isCloud -> SessionMarker(marker, L.drawer.chatHistoryDrawer.cloudChat) { size, mono ->
+                        Icon(Icons.Outlined.Cloud, null, Modifier.size(size),
+                            tint = if (mono) MaterialTheme.colorScheme.onSurfaceVariant else GeminiBlue)
+                    }
+                    else -> SessionMarker(marker, when (conv.agent) {
+                        AgentKind.AGY -> "AGY"
+                        AgentKind.CLAUDE -> L.common.claude
+                        AgentKind.DSH -> "DSH"
+                        else -> agentLabel
+                    }) { size, mono -> AgentLogo(conv.agent, Modifier.size(size), monochrome = mono) }
+                }
+            }
+            if (activeInst != null) {
+                Box(
+                    Modifier.clip(CircleShape).clickable(role = Role.Button) { onTerminateInstance(activeInst, conv.title) }
+                        .semantics { contentDescription = L.drawer.chatHistoryDrawer.activeCliProcess }
+                        .a11yMinTouchTarget(LocalTalkBackOn.current).size(36.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Spacer(Modifier.size(6.dp).background(dot ?: ai.picodev.theme.AppColors.success, CircleShape))
+                }
+            } else if (dot != null) StatusDot(dot)
+        }
+        ChatContextMenu(
+            anchor = menuAnchor, expanded = showActions, title = rowTitle, agentLabel = agentLabel,
+            icon = { AgentLogo(conv.agent, Modifier.size(16.dp)) }, onDismiss = { showActions = false }
+        ) {
+            ChatMenuGroups(chatActionGroups(
+                conv = conv, scope = scope, isPinned = isPinned, onTogglePin = onTogglePin,
+                claudeActions = claudeActions, onForkConversation = onForkConversation,
+                onRequestDelete = onRequestDelete, onRename = { showRename = true },
+                onClose = { showActions = false }
+            ))
+        }
+    }
+    if (showRename && claudeActions != null) {
+        RenameChatDialog(conv, claudeActions, onDismiss = { showRename = false })
+    }
+}
+
+/** A chat has a menu (sidebar long press, chat header ⋮) unless it is a read-only chat of another agent than Claude Code. */
+internal fun conversationHasActions(conv: Conversation): Boolean =
+    !conv.readOnly || conv.agent == ai.picodev.domain.model.AgentKind.CLAUDE
+
+/** Renames [conv] (every agent goes through [claudeActions]; AGY renames go to the daemon annotations). */
+@Composable
+internal fun RenameChatDialog(conv: Conversation, claudeActions: ClaudeDrawerActions, onDismiss: () -> Unit) {
+    var newTitle by remember { mutableStateOf(conv.title) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(L.drawer.chatHistoryDrawer.renameChat, fontWeight = FontWeight.Bold) },
+        text = {
+            OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                claudeActions.rename(conv.id, newTitle)
+                onDismiss()
+            }, enabled = newTitle.isNotBlank()) { Text(L.common.save) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(L.common.cancel) } }
+    )
+}
+
+/**
+ * A chat's actions in groups (organize · share and export · more · delete), for the sidebar's long-press menu and the
+ * chat header's ⋮ menu. Each one calls [onClose] first. [scope] must outlive the menu: share and export run on it.
+ * [onTogglePin] null (sub-agent chats) hides Pin.
+ */
+@Composable
+internal fun chatActionGroups(
+    conv: Conversation,
+    scope: kotlinx.coroutines.CoroutineScope,
+    isPinned: Boolean,
+    onTogglePin: (() -> Unit)?,
+    claudeActions: ClaudeDrawerActions?,
+    onForkConversation: (String) -> Unit,
+    onRequestDelete: (Conversation) -> Unit,
+    onRename: () -> Unit,
+    onClose: () -> Unit
+): List<List<ChatAction>> {
+    val copyText = ai.picodev.ui.components.rememberChatCopy()
+    val context = LocalContext.current
+    val snackbarHostState = ai.picodev.ui.components.LocalSnackbarHostState.current
+    val isClaudeConv = conv.agent == ai.picodev.domain.model.AgentKind.CLAUDE
+    // Claude Code and OpenCode chats: renamed, exported and shared through claudeActions (routed by agent)
+    val isAgentConv = conv.agent != ai.picodev.domain.model.AgentKind.AGY
+    fun action(icon: ImageVector, label: String, danger: Boolean = false, run: () -> Unit) =
+        ChatAction(icon, label, danger) {
+            onClose()
+            run()
+        }
+    // organize · share and export · more · delete
+    val organize = buildList {
+        if (onTogglePin != null) add(action(Icons.Outlined.PushPin, if (isPinned) L.drawer.chatHistoryDrawer.unpin else L.drawer.chatHistoryDrawer.pinToTop) {
+            onTogglePin()
+            AppToastHelper.showToast(if (isPinned) L.drawer.chatHistoryDrawer.chatUnpinned else L.drawer.chatHistoryDrawer.chatPinned, ChatToastType.SUCCESS)
+        })
+        // every agent: AGY renames go to the daemon annotations
+        if (claudeActions != null) add(action(Icons.Outlined.Edit, L.common.rename, run = onRename))
+        if (claudeActions != null && !conv.readOnly) add(action(
+            if (conv.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+            if (conv.archived) L.drawer.chatHistoryDrawer.unarchive else L.drawer.chatHistoryDrawer.archive
+        ) {
+            claudeActions.archive(conv.id, !conv.archived)
+            AppToastHelper.showToast(if (conv.archived) L.drawer.chatHistoryDrawer.chatUnarchived else L.drawer.chatHistoryDrawer.chatArchived, ChatToastType.SUCCESS)
+        })
+    }
+    val share = buildList {
+        add(action(Icons.Outlined.Share, L.common.share) {
+            AppToastHelper.showToast(L.drawer.chatHistoryDrawer.preparingPicoDevShare, ChatToastType.INFO)
+            scope.launch(Dispatchers.IO) {
+                ConversationShareHelper.shareConversation(
+                    context = context,
+                    conversationId = conv.id,
+                    title = conv.title,
+                    loadAgentMessages = claudeActions?.takeIf { isAgentConv }?.let { a -> suspend { a.loadMessages(conv.id) } },
+                    snackbarHostState = snackbarHostState
+                )
+            }
+        })
+        add(action(Icons.Outlined.Description, L.drawer.chatHistoryDrawer.exportMarkdownMd) {
+            AppToastHelper.showToast(L.drawer.chatHistoryDrawer.exportingMarkdown, ChatToastType.INFO)
+            scope.launch(Dispatchers.IO) {
+                ConversationExportHelper.exportConversation(
+                    context = context,
+                    conversationId = conv.id,
+                    title = conv.title,
+                    loadAgentMessages = claudeActions?.takeIf { isAgentConv }?.let { a -> suspend { a.loadMessages(conv.id) } },
+                    format = ConversationExportHelper.ExportFormat.MARKDOWN,
+                    snackbarHostState = snackbarHostState
+                )
+            }
+        })
+        add(action(Icons.Outlined.Code, L.drawer.chatHistoryDrawer.exportStandaloneHtml) {
+            AppToastHelper.showToast(L.drawer.chatHistoryDrawer.exportingHtml, ChatToastType.INFO)
+            scope.launch(Dispatchers.IO) {
+                ConversationExportHelper.exportConversation(
+                    context = context,
+                    conversationId = conv.id,
+                    title = conv.title,
+                    loadAgentMessages = claudeActions?.takeIf { isAgentConv }?.let { a -> suspend { a.loadMessages(conv.id) } },
+                    format = ConversationExportHelper.ExportFormat.HTML,
+                    snackbarHostState = snackbarHostState
+                )
+            }
+        })
+        // an icon on the home screen that opens this chat (Settings → Home screen has widgets too)
+        if (!conv.readOnly && conv.parentConversationId == null) add(action(Icons.Outlined.AppShortcut, L.common.addToHomeScreen) {
+            ai.picodev.data.homescreen.HomeShortcuts.pinChat(context, conv.id, conv.agent, conv.title)
+        })
+    }
+    val more = buildList {
+        if (!conv.readOnly) add(action(Icons.AutoMirrored.Filled.CallSplit, L.drawer.chatHistoryDrawer.forkConversation) {
+            onForkConversation(conv.id)
+        })
+        if (isClaudeConv && claudeActions != null && !conv.readOnly) add(action(Icons.Outlined.Refresh, L.drawer.chatHistoryDrawer.restartChat) {
+            claudeActions.restart(conv.id) { msg ->
+                scope.launch { android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show() }
+            }
+        })
+        add(action(Icons.Outlined.ContentCopy, L.drawer.chatHistoryDrawer.copyConversationId) {
+            if (copyText("Conversation ID", conv.id)) AppToastHelper.showToast(L.drawer.chatHistoryDrawer.conversationIdCopied, ChatToastType.SUCCESS)
+        })
+    }
+    // a running subagent is still being written: the bridge refuses to delete it
+    val delete = buildList {
+        if (!conv.readOnly || !conv.isRunning) add(action(Icons.Default.Delete, L.drawer.chatHistoryDrawer.deleteConversation2, danger = true) {
+            onRequestDelete(conv)
+        })
+    }
+    return listOf(organize, share, more, delete).filter { it.isNotEmpty() }
+}
+
+/** Asks before deleting [targetConv] (sidebar long press and the chat header's ⋮ menu); a yes unpins it, then [onDelete]. */
+@Composable
+internal fun DeleteChatDialog(targetConv: Conversation, onDismiss: () -> Unit, onDelete: (String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
             Box(
                 modifier = Modifier
-                    .padding(horizontal = 2.dp)
-                    .size(7.dp)
-                    .background(statusDotColor, CircleShape)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-        }
-
-        var menuExpanded by remember { mutableStateOf(false) }
-        var showRename by remember { mutableStateOf(false) }
-        val isClaudeConv = conv.agent == ai.picodev.domain.model.AgentKind.CLAUDE
-        // Claude Code and OpenCode chats: renamed, exported and shared through claudeActions (routed by agent)
-        val isAgentConv = conv.agent != ai.picodev.domain.model.AgentKind.AGY
-        val clipboardManager = LocalClipboardManager.current
-        val context = LocalContext.current
-
-        val scope = rememberCoroutineScope()
-        val snackbarHostState = ai.picodev.ui.components.LocalSnackbarHostState.current
-
-        if (showRename && claudeActions != null) {
-            var newTitle by remember { mutableStateOf(conv.title) }
-            AlertDialog(
-                onDismissRequest = { showRename = false },
-                title = { Text(L.drawer.chatHistoryDrawer.renameChat, fontWeight = FontWeight.Bold) },
-                text = {
-                    OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        claudeActions.rename(conv.id, newTitle)
-                        showRename = false
-                    }, enabled = newTitle.isNotBlank()) { Text(L.common.save) }
-                },
-                dismissButton = { TextButton(onClick = { showRename = false }) { Text(L.common.cancel) } }
-            )
-        }
-
-        // a read-only chat (a Claude Code subagent) has nothing to do but open it
-        if (!conv.readOnly) Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(26.dp)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = L.common.options,
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                    modifier = Modifier.size(17.dp)
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(24.dp)
                 )
             }
-
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                shape = RoundedCornerShape(12.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                modifier = Modifier.widthIn(min = 210.dp)
+        },
+        title = {
+            Text(
+                text = L.drawer.chatHistoryDrawer.deleteConversation,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Text(
+                text = L.drawer.chatHistoryDrawer.areYouSureYouWantTo(targetConv.title.ifBlank { L.drawer.chatHistoryDrawer.thisConversation }),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 20.sp
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val id = targetConv.id
+                    onDismiss()
+                    ai.picodev.data.preferences.PinnedChats.setPinned(id, false)
+                    onDelete(id)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                if (onTogglePin != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (isPinned) L.drawer.chatHistoryDrawer.unpin else L.drawer.chatHistoryDrawer.pinToTop, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.PushPin,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onTogglePin()
-                            AppToastHelper.showToast(if (isPinned) L.drawer.chatHistoryDrawer.chatUnpinned else L.drawer.chatHistoryDrawer.chatPinned, ChatToastType.SUCCESS)
-                        }
-                    )
-                }
-                if (!conv.readOnly && conv.parentConversationId == null) {
-                    // an icon on the home screen that opens this chat (Settings → Home screen has widgets too)
-                    DropdownMenuItem(
-                        text = { Text(L.common.addToHomeScreen, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.AppShortcut,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            ai.picodev.data.homescreen.HomeShortcuts.pinChat(context, conv.id, conv.agent, conv.title)
-                        }
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(L.drawer.chatHistoryDrawer.copyConversationId, fontSize = 13.5.sp) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        clipboardManager.setText(AnnotatedString(conv.id))
-                        AppToastHelper.showToast(L.drawer.chatHistoryDrawer.conversationIdCopied, ChatToastType.SUCCESS)
-                    }
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
                 )
-                DropdownMenuItem(
-                    text = { Text(L.drawer.chatHistoryDrawer.forkConversation, fontSize = 13.5.sp) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.CallSplit,
-                            contentDescription = null,
-                            tint = ClaudeTerracotta,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onForkConversation(conv.id)
-                    }
-                )
-                if (claudeActions != null) {  // every agent: AGY renames go to the daemon annotations
-                    DropdownMenuItem(
-                        text = { Text(L.common.rename, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            showRename = true
-                        }
-                    )
-                }
-                if (isClaudeConv && claudeActions != null) {
-                    DropdownMenuItem(
-                        text = { Text(L.drawer.chatHistoryDrawer.restartChat, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            claudeActions.restart(conv.id) { msg ->
-                                scope.launch { android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show() }
-                            }
-                        }
-                    )
-                }
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-                DropdownMenuItem(
-                    text = { Text(L.drawer.chatHistoryDrawer.exportMarkdownMd, fontSize = 13.5.sp) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Description,
-                            contentDescription = null,
-                            tint = GeminiBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        ai.picodev.ui.components.AppToastHelper.showToast(L.drawer.chatHistoryDrawer.exportingMarkdown, ai.picodev.ui.components.ChatToastType.INFO)
-                        scope.launch(Dispatchers.IO) {
-                            ConversationExportHelper.exportConversation(
-                                context = context,
-                                conversationId = conv.id,
-                                title = conv.title,
-                                activeMessages = if (isAgentConv) claudeActions?.loadMessages?.invoke(conv.id) else null,
-                                format = ConversationExportHelper.ExportFormat.MARKDOWN,
-                                snackbarHostState = snackbarHostState
-                            )
-                        }
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(L.drawer.chatHistoryDrawer.exportStandaloneHtml, fontSize = 13.5.sp) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Code,
-                            contentDescription = null,
-                            tint = ai.picodev.theme.AppColors.success,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        ai.picodev.ui.components.AppToastHelper.showToast(L.drawer.chatHistoryDrawer.exportingHtml, ai.picodev.ui.components.ChatToastType.INFO)
-                        scope.launch(Dispatchers.IO) {
-                            ConversationExportHelper.exportConversation(
-                                context = context,
-                                conversationId = conv.id,
-                                title = conv.title,
-                                activeMessages = if (isAgentConv) claudeActions?.loadMessages?.invoke(conv.id) else null,
-                                format = ConversationExportHelper.ExportFormat.HTML,
-                                snackbarHostState = snackbarHostState
-                            )
-                        }
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(L.common.share, fontSize = 13.5.sp) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Share,
-                            contentDescription = null,
-                            tint = ClaudeTerracotta,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        ai.picodev.ui.components.AppToastHelper.showToast(L.drawer.chatHistoryDrawer.preparingPicoDevShare, ai.picodev.ui.components.ChatToastType.INFO)
-                        scope.launch(Dispatchers.IO) {
-                            ConversationShareHelper.shareConversation(
-                                context = context,
-                                conversationId = conv.id,
-                                title = conv.title,
-                                activeMessages = if (isAgentConv) claudeActions?.loadMessages?.invoke(conv.id) else null,
-                                snackbarHostState = snackbarHostState
-                            )
-                        }
-                    }
-                )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-                if (claudeActions != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (conv.archived) L.drawer.chatHistoryDrawer.unarchive else L.drawer.chatHistoryDrawer.archive, fontSize = 13.5.sp) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (conv.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            claudeActions.archive(conv.id, !conv.archived)
-                            AppToastHelper.showToast(if (conv.archived) L.drawer.chatHistoryDrawer.chatUnarchived else L.drawer.chatHistoryDrawer.chatArchived, ChatToastType.SUCCESS)
-                        }
-                    )
-                }
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            L.drawer.chatHistoryDrawer.deleteConversation2,
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onRequestDelete(conv)
-                    }
-                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(L.common.delete, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
             }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(L.common.cancel, fontSize = 13.5.sp)
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(18.dp)
+    )
+}
+
+/** One action in a chat's long-press menu or the chat header's ⋮ menu. */
+internal class ChatAction(
+    val icon: ImageVector,
+    val label: String,
+    val danger: Boolean,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun ChatMenuGroups(groups: List<List<ChatAction>>) {
+    groups.forEachIndexed { index, group ->
+        if (index > 0) ChatMenuDivider()
+        group.forEach { action ->
+            ChatMenuRow(action.label, action.icon, danger = action.danger, onClick = action.onClick)
         }
     }
 }
 
+/**
+ * Global actions also work in an empty chat. Keep this composed after dismissal
+ * for the confirmation dialogs and the lifetime of share and export jobs.
+ */
 @Composable
-fun SearchChatsDialog(
-    conversations: List<Conversation>,
-    currentConversationId: String?,
-    onSelectConversation: (String) -> Unit,
-    onDismiss: () -> Unit
+internal fun ChatHeaderActionsMenu(
+    anchor: ChatAnchor,
+    conv: Conversation?,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    singleAction: Boolean,
+    globalActions: @Composable () -> Unit,
+    claudeActions: ClaudeDrawerActions?,
+    onForkConversation: (String) -> Unit,
+    onDeleteConversation: (String) -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
-    var selectedTimeFilter by remember { mutableStateOf("All") }
-    var selectedWorkspaceFilter by remember { mutableStateOf("All") }
-
-    val workspaces = remember(conversations) {
-        val list = mutableListOf("All")
-        conversations.forEach { conv ->
-            if (conv.workspaceUri.isNotBlank()) {
-                val clean = conv.workspaceUri.removePrefix("file://").trimEnd('/')
-                val name = java.io.File(clean).name.ifBlank { L.common.workspace }
-                if (!list.contains(name)) list.add(name)
-            }
-        }
-        list
+    val scope = rememberCoroutineScope()
+    val pinnedIds by ai.picodev.data.preferences.PinnedChats.ids.collectAsState()
+    var renameTarget by remember { mutableStateOf<Conversation?>(null) }
+    var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
+    renameTarget?.let { target ->
+        if (claudeActions != null) RenameChatDialog(target, claudeActions, onDismiss = { renameTarget = null })
     }
-
-    val results = remember(conversations, query, selectedTimeFilter, selectedWorkspaceFilter) {
-        val now = System.currentTimeMillis()
-        conversations.filter { conv ->
-            val matchesTime = when (selectedTimeFilter) {
-                "Today" -> (now - conv.updatedAt) < 24 * 3600_000L
-                "Past 7d" -> (now - conv.updatedAt) < 7 * 24 * 3600_000L
-                "Past 30d" -> (now - conv.updatedAt) < 30L * 24 * 3600_000L
-                else -> true
-            }
-
-            val matchesWorkspace = when (selectedWorkspaceFilter) {
-                "All" -> true
-                else -> {
-                    val clean = conv.workspaceUri.removePrefix("file://").trimEnd('/')
-                    val name = java.io.File(clean).name.ifBlank { L.common.workspace }
-                    name.equals(selectedWorkspaceFilter, ignoreCase = true)
-                }
-            }
-
-            val matchesQuery = if (query.isBlank()) true else {
-                conv.title.contains(query, ignoreCase = true) ||
-                        (conv.subagentRole?.contains(query, ignoreCase = true) == true) ||
-                        (conv.summary?.contains(query, ignoreCase = true) == true) ||
-                        conv.modelId.contains(query, ignoreCase = true)
-            }
-
-            matchesTime && matchesWorkspace && matchesQuery
-        }
+    deleteTarget?.let { target ->
+        DeleteChatDialog(target, onDismiss = { deleteTarget = null }, onDelete = onDeleteConversation)
     }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    val windowHeight = chatMenuWindowSize().height
+    val halfWindow = with(LocalDensity.current) { windowHeight.toDp() / 2 }
+    ChatDropdownMenu(
+        anchor = anchor,
+        maxWidth = with(LocalDensity.current) {
+            val base = if (singleAction) 176.dp else 248.dp
+            (base * fontScale.coerceAtLeast(1f)).coerceAtMost(304.dp)
+        },
+        maxHeight = maxOf(720.dp, halfWindow),
+        visual = { Icon(rememberSymbolPainter(MiuixIcons.Symbol.More), null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurface) },
+        expanded = expanded,
+        onDismissRequest = onDismiss
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .fillMaxHeight(0.82f),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            shadowElevation = 12.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(18.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(ClaudeTerracotta.copy(alpha = 0.15f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = ClaudeTerracotta,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = L.drawer.chatHistoryDrawer.searchConversations,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = L.drawer.chatHistoryDrawer.conversationscountTotalChatsIndexed(conversations.size),
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = L.common.close,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Search input bar
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(
-                        1.5.dp,
-                        if (query.isNotBlank()) ClaudeTerracotta else MaterialTheme.colorScheme.outlineVariant.copy(
-                            alpha = 0.3f
-                        )
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = if (query.isNotBlank()) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = 0.6f
-                            ),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            ),
-                            cursorBrush = SolidColor(ClaudeTerracotta),
-                            modifier = Modifier.weight(1f),
-                            decorationBox = { innerTextField ->
-                                if (query.isEmpty()) {
-                                    Text(
-                                        text = L.drawer.chatHistoryDrawer.searchByTitleTopicOrModel,
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                    )
-                                }
-                                innerTextField()
-                            }
-                        )
-                        if (query.isNotEmpty()) {
-                            IconButton(
-                                onClick = { query = "" },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = L.common.clear,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Filter chips (Time & Workspace)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Time filters
-                    listOf("All", "Today", "Past 7d", "Past 30d").forEach { timeLabel ->
-                        val isSelected = selectedTimeFilter == timeLabel
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSelected) ClaudeTerracotta.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(
-                                alpha = 0.35f
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.outlineVariant.copy(
-                                    alpha = 0.2f
-                                )
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedTimeFilter = timeLabel }
-                        ) {
-                            Text(
-                                // the filter keys stay English (compared above); only the shown label is translated
-                                text = when (timeLabel) {
-                                    "Today" -> L.drawer.chatHistoryDrawer.today
-                                    "Past 7d" -> L.drawer.chatHistoryDrawer.past7d
-                                    "Past 30d" -> L.drawer.chatHistoryDrawer.past30d
-                                    else -> L.drawer.chatHistoryDrawer.all
-                                },
-                                fontSize = 11.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.onSurface.copy(
-                                    alpha = 0.8f
-                                ),
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-
-                    if (workspaces.size > 1) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Box(
-                            modifier = Modifier.size(width = 1.dp, height = 16.dp)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f))
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-
-                        workspaces.forEach { wsName ->
-                            val isSelected = selectedWorkspaceFilter == wsName
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) ClaudeTerracotta.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(
-                                    alpha = 0.35f
-                                ),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.outlineVariant.copy(
-                                        alpha = 0.2f
-                                    )
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { selectedWorkspaceFilter = wsName }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (wsName != "All") {
-                                        Icon(
-                                            imageVector = Icons.Default.Folder,
-                                            contentDescription = null,
-                                            tint = if (isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.onSurface.copy(
-                                                alpha = 0.6f
-                                            ),
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = if (wsName == "All") L.drawer.chatHistoryDrawer.all else wsName,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.onSurface.copy(
-                                            alpha = 0.8f
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Results count
-                Text(
-                    text = "${results.size} match${if (results.size != 1) "es" else ""}",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        // Both popup paths add 8 dp above and below the content. Leave
+        // another 8 dp at each safe edge, including the keyboard edge.
+        val minimum = if (conv == null) 0.dp else with(LocalDensity.current) {
+            val bottom = windowHeight - WindowInsets.safeDrawing.getBottom(this)
+            val available = (bottom - anchor.bounds.top).toDp() - 16.dp
+            (minOf(halfWindow, available) - 16.dp).coerceAtLeast(0.dp)
+        }
+        // Miuix probes only the first eight direct children, including
+        // dividers. One Column reports the height of every action group.
+        Column(Modifier.fillMaxWidth().heightIn(min = minimum)) {
+            globalActions()
+            if (conv != null) {
+                val topLevel = conv.parentConversationId == null || conv.parentConversationId == conv.id
+                val isPinned = topLevel && conv.id in pinnedIds
+                val groups = chatActionGroups(
+                    conv = conv,
+                    scope = scope,
+                    isPinned = isPinned,
+                    onTogglePin = if (topLevel) {
+                        { ai.picodev.data.preferences.PinnedChats.setPinned(conv.id, !isPinned) }
+                    } else null,
+                    claudeActions = claudeActions,
+                    onForkConversation = onForkConversation,
+                    onRequestDelete = { deleteTarget = it },
+                    onRename = { renameTarget = conv },
+                    onClose = onDismiss
                 )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Results list
-                if (results.isEmpty()) {
-                    Box(
+                val title = (if (topLevel) null else conv.subagentRole?.takeIf { it.isNotBlank() }) ?: conv.title
+                if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ChatBubbleOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                                modifier = Modifier.size(40.dp)
-                            )
-                            Text(
-                                text = L.drawer.chatHistoryDrawer.noConversationsFound,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (query.isNotBlank()) L.drawer.chatHistoryDrawer.noChatsMatchQueryTryDifferent(query) else L.drawer.chatHistoryDrawer.noChatsInThisCategory,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(results, key = { it.id }) { conv ->
-                            val isSelected = conv.id == currentConversationId
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) ClaudeTerracotta.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant.copy(
-                                    alpha = 0.35f
-                                ),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) ClaudeTerracotta.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(
-                                        alpha = 0.15f
-                                    )
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        Log.d(
-                                            "CHAT_OPEN_DEBUG",
-                                            "📂 [Drawer Dialog] User clicked: id=${conv.id}, title='${conv.title}'"
-                                        )
-                                        onSelectConversation(conv.id)
-                                        onDismiss()
-                                    }
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = conv.title,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isSelected) ClaudeTerracotta else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        val rel = formatRelativeTime(conv.updatedAt)
-                                        if (rel.isNotBlank()) {
-                                            Text(
-                                                text = rel,
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                            )
-                                        }
-                                    }
-
-                                    if (!conv.summary.isNullOrBlank()) {
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = conv.summary,
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 15.sp,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(6.dp))
-
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (conv.workspaceUri.isNotBlank()) {
-                                            val clean = conv.workspaceUri.removePrefix("file://").trimEnd('/')
-                                            val name = java.io.File(clean).name.ifBlank { L.common.workspace }
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Folder,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(11.dp),
-                                                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                                    )
-                                                    Text(
-                                                        text = name,
-                                                        fontSize = 10.5.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        if (conv.modelId.isNotBlank()) {
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = ClaudeTerracotta.copy(alpha = 0.1f)
-                                            ) {
-                                                Text(
-                                                    text = conv.modelId.substringAfterLast('/'),
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = ClaudeTerracotta,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-
-                                        if (conv.stepCount > 0) {
-                                            Text(
-                                                text = "${conv.stepCount} turns",
-                                                fontSize = 10.5.sp,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .semantics { heading() }
+                    )
                 }
+                if (title.isNotBlank()) ChatMenuDivider()
+                ChatMenuGroups(groups)
+                // Teams: hand this chat to a member
+                ai.picodev.ui.teams.TeamChatMenuItems(conv = conv, onClose = onDismiss)
             }
         }
     }
@@ -2587,7 +1354,7 @@ private fun JarvisNewChatRow(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ai.picodev.ui.jarvis.JarvisBotIcon(26.dp, accent, animated = true)
+        ai.picodev.ui.jarvis.JarvisBotIcon(26.dp, accent, animated = false)
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(L.drawer.chatHistoryDrawer.newJarvisChat, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
@@ -2597,5 +1364,209 @@ private fun JarvisNewChatRow(
             )
         }
         Icon(Icons.Filled.Add, contentDescription = L.drawer.chatHistoryDrawer.newJarvisChat, tint = accent)
+    }
+}
+
+/**
+ * The Teams filter tab's quick actions header (mirrors [JarvisNewChatRow]):
+ * primary card to start a new Group Chat, plus compact pills for Member DM & Teams Hub.
+ */
+@Composable
+private fun TeamsDrawerQuickActions(
+    onNewGroupChat: (() -> Unit)?,
+    onNewMemberChat: (() -> Unit)?,
+    onOpenTeamsHub: (() -> Unit)?
+) {
+    val accent = ai.picodev.ui.teams.TeamsAccent
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        if (onNewGroupChat != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent.copy(alpha = 0.09f))
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onNewGroupChat)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ai.picodev.ui.teams.TeamsEmblemIcon(26.dp, accent)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = L.teams.drawer.newGroupChat,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = L.teams.drawer.chatWithMembersTogether,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        maxLines = 2
+                    )
+                }
+                Icon(Icons.Filled.Add, contentDescription = L.teams.drawer.newGroupChat, tint = accent)
+            }
+        }
+        if (onNewMemberChat != null || onOpenTeamsHub != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (onNewMemberChat != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onNewMemberChat)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Outlined.AddComment, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = L.teams.drawer.memberDm,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                if (onOpenTeamsHub != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenTeamsHub)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            ai.picodev.ui.teams.TeamsEmblemIcon(14.dp, accent)
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = L.teams.drawer.openTeams,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A Group or Team chat row inside the normal sidebar list, matching [ChatHistoryItemRow] geometry. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun TeamChatDrawerRow(
+    state: HistoryListState,
+    rowKey: String,
+    chat: ai.picodev.data.teams.TeamChat,
+    marker: ModernUi.Marker,
+    isSelected: Boolean,
+    isSpeaking: Boolean,
+    unread: Int,
+    isPinned: Boolean,
+    onSelect: () -> Unit,
+    onTogglePin: (() -> Unit)?,
+    onToggleMute: (() -> Unit)?,
+    onOpenTeamsHub: (() -> Unit)?,
+    onRequestDelete: (() -> Unit)?
+) {
+    val kindLabel = when (chat.kind) {
+        ai.picodev.data.teams.ChatKind.TEAM -> L.teams.drawer.teamLabel
+        ai.picodev.data.teams.ChatKind.GROUP -> L.teams.drawer.groupLabel
+        else -> L.teams.drawer.sideChats
+    }
+    val muted = chat.mutedUntil > System.currentTimeMillis()
+    var showMenu by remember(chat.id) { mutableStateOf(false) }
+    val menuAnchor = rememberChatAnchor(chat.id)
+    val hasActions = onTogglePin != null || onToggleMute != null || onRequestDelete != null || onOpenTeamsHub != null
+
+    val description = listOfNotNull(
+        kindLabel, if (isSpeaking) L.common.running else null,
+        if (isPinned) L.drawer.chatHistoryDrawer.pinned else null,
+        formatRelativeTime(chat.updatedAt).takeIf { marker == ModernUi.Marker.HIDDEN && it.isNotBlank() }
+    ).joinToString(", ")
+    Box {
+        SessionSurface(
+            state, rowKey, menuAnchor, isSelected, description, showMenu,
+            onOpenMenu = if (hasActions) ({ showMenu = true }) else null, onSelect = onSelect
+        ) {
+            val details = marker != ModernUi.Marker.HIDDEN
+            SessionTitle(chat.title, isSelected, if (details) formatRelativeTime(chat.updatedAt) else null)
+            if (details) {
+                TeamMarker(marker, kindLabel) { size ->
+                    val faces = remember(chat.memberIds) {
+                        chat.memberIds.asSequence().mapNotNull { ai.picodev.data.teams.TeamCore.member(it) }.take(3).toList()
+                    }
+                    StackedMemberFaces(faces = faces, size = size)
+                }
+            }
+            if (isSpeaking) StatusDot(MaterialTheme.colorScheme.primary)
+            if (unread > 0) StatusDot(ai.picodev.ui.teams.TeamsAccent)
+        }
+
+        ChatContextMenu(
+            anchor = menuAnchor,
+            expanded = showMenu,
+            title = chat.title,
+            agentLabel = kindLabel,
+            icon = { TeamsEmblemIcon(16.dp) },
+            onDismiss = { showMenu = false }
+        ) {
+            if (onTogglePin != null) {
+                ChatMenuRow(
+                    if (isPinned) L.drawer.chatHistoryDrawer.unpin else L.drawer.chatHistoryDrawer.pinToTop,
+                    Icons.Outlined.PushPin
+                ) {
+                    showMenu = false
+                    onTogglePin()
+                }
+            }
+            if (onToggleMute != null) {
+                ChatMenuRow(
+                    if (muted) L.teams.teamChat.unmute else L.teams.teamChat.muteUntilIUnmute,
+                    if (muted) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff
+                ) {
+                    showMenu = false
+                    onToggleMute()
+                }
+            }
+            if (onOpenTeamsHub != null) {
+                ChatMenuRow(L.teams.drawer.openTeams, Icons.Outlined.Groups) {
+                    showMenu = false
+                    onOpenTeamsHub()
+                }
+            }
+            if (onRequestDelete != null) {
+                if (onTogglePin != null || onToggleMute != null || onOpenTeamsHub != null) ChatMenuDivider()
+                ChatMenuRow(L.teams.teamChat.deleteChat, Icons.Default.Delete, danger = true) {
+                    showMenu = false
+                    onRequestDelete()
+                }
+            }
+        }
     }
 }

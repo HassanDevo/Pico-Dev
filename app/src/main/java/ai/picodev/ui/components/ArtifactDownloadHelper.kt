@@ -123,7 +123,7 @@ object ArtifactDownloadHelper {
                 val contentValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Pico Dev")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/PicoDev")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
 
@@ -160,9 +160,8 @@ object ArtifactDownloadHelper {
     }
 
     private suspend fun resolveFileBytes(context: Context, source: String): ByteArray? {
-        // 1. In-memory media cache
-        val memKey = HubMediaResolver.normalizeKey(source)
-        HubMediaResolver.getImageBytes(memKey)?.let { return it }
+        // 1. Media already fetched into the app cache
+        HubMediaResolver.cachedFile(source)?.let { f -> runCatching { f.readBytes() }.getOrNull()?.let { return it } }
 
         // 2. Base64 data URL
         if (source.startsWith("data:")) {
@@ -175,7 +174,7 @@ object ArtifactDownloadHelper {
         }
 
         // 3. Local filesystem
-        val clean = source.removePrefix("file://")
+        val clean = HubMediaResolver.normalizeKey(source)
         val localFile = File(clean)
         if (localFile.exists() && localFile.canRead() && localFile.length() > 0) {
             return try {
@@ -210,7 +209,7 @@ object ArtifactDownloadHelper {
                 null
             }
         } else if (resolved.startsWith("file://")) {
-            val f = File(resolved.removePrefix("file://"))
+            val f = File(HubMediaResolver.normalizeKey(resolved))
             if (f.exists() && f.canRead()) {
                 return try {
                     f.readBytes()

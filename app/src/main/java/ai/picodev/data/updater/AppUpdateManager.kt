@@ -19,27 +19,66 @@ import java.util.concurrent.TimeUnit
 import ai.picodev.i18n.L
 
 private const val TAG = "AppUpdateManager"
-/** Our own update system lives in the Pico Dev repository, not in the resource repository. */
-const val UPDATE_URL = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev/main/Updates/version.json"
-private const val RELEASE_DOWNLOAD_BASE = "https://github.com/HassanDevo/Pico-Dev/releases/download"
+private const val DEFAULT_VERSION_URL = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev/main/Updates/version.json"
 // the updater's prefs (UpdateCheckWorker keeps its "last notified" version there too)
 private const val UPDATE_PREFS = "app_update_prefs"
-private const val KEY_BETA_UPDATES = "beta_updates"
+// the version_code beta updates were turned on at (on a beta build: the beta's own, kept up to date by offNoticeDue)
+private const val KEY_BETA_ON_AT = "beta_updates_on_at"
+// the version_code whose "beta updates turned off" notice was shown
+private const val KEY_BETA_OFF_NOTICE = "beta_updates_off_notice"
+// before: a plain on/off kept for good; read once by offNoticeDue, then removed
+private const val KEY_BETA_UPDATES_OLD = "beta_updates"
 
 /**
- * "Get beta updates" (Settings > About). Saved in the app's data, so it stays through updates: someone who turns it on
- * keeps getting each beta, and the stable releases in between, for good. Never set, it follows the installed APK: a
- * beta build gets betas, a stable build doesn't (so a tester who installed a beta from a link goes back to stable-only
- * once the stable release has replaced it).
+ * "Get beta updates" (Settings > Updates). It lasts until the next stable release: a beta build always gets betas
+ * (the switch can't be turned off there), and a stable build only while it is still the version the switch was turned
+ * on at. So installing any newer stable version turns it off by itself, and the user turns it on again to get the
+ * betas after it: no one stays on betas only because the switch was once on.
  */
 object BetaUpdates {
-    fun isEnabled(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
-        return if (prefs.contains(KEY_BETA_UPDATES)) prefs.getBoolean(KEY_BETA_UPDATES, false) else BuildConfig.IS_BETA
+    private fun prefs(context: Context) = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+
+    fun isEnabled(context: Context): Boolean =
+        !BuildConfig.IS_ALPHA && (BuildConfig.IS_BETA ||
+            prefs(context).getInt(KEY_BETA_ON_AT, -1) == BuildConfig.VERSION_CODE ||
+            ai.picodev.data.debug.DeveloperOptions.alwaysBeta(context))
+
+    /** Only on a stable build (on a beta the switch is locked on). */
+    fun setEnabled(context: Context, enabled: Boolean) {
+        if (BuildConfig.IS_ALPHA) return
+        prefs(context).edit().apply {
+            if (enabled) putInt(KEY_BETA_ON_AT, BuildConfig.VERSION_CODE) else remove(KEY_BETA_ON_AT)
+        }.apply()
     }
 
-    fun setEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BETA_UPDATES, enabled).apply()
+    /** Beta updates were on for an older version and turned off by themselves when this stable version was installed. */
+    fun turnedOffByStable(context: Context): Boolean {
+        // Developer options → Always get beta updates: nothing turns them off
+        if (BuildConfig.IS_ALPHA || BuildConfig.IS_BETA || ai.picodev.data.debug.DeveloperOptions.alwaysBeta(context)) return false
+        val prefs = prefs(context)
+        return prefs.contains(KEY_BETA_ON_AT) && prefs.getInt(KEY_BETA_ON_AT, -1) != BuildConfig.VERSION_CODE
+    }
+
+    /**
+     * At app start (MainActivity): true on the first start of the stable version that turned beta updates off, so
+     * the app tells the user once ([offNoticeShown] after). On a beta it notes the beta, so the next stable one tells.
+     */
+    fun offNoticeDue(context: Context): Boolean {
+        if (BuildConfig.IS_ALPHA) return false
+        val prefs = prefs(context)
+        prefs.edit().apply {
+            if (prefs.contains(KEY_BETA_UPDATES_OLD)) {
+                // turned on before this version (old switch): it turned off with this update too
+                if (prefs.getBoolean(KEY_BETA_UPDATES_OLD, false) && !prefs.contains(KEY_BETA_ON_AT)) putInt(KEY_BETA_ON_AT, 0)
+                remove(KEY_BETA_UPDATES_OLD)
+            }
+            if (BuildConfig.IS_BETA) putInt(KEY_BETA_ON_AT, BuildConfig.VERSION_CODE)
+        }.apply()
+        return turnedOffByStable(context) && prefs.getInt(KEY_BETA_OFF_NOTICE, -1) != BuildConfig.VERSION_CODE
+    }
+
+    fun offNoticeShown(context: Context) {
+        prefs(context).edit().putInt(KEY_BETA_OFF_NOTICE, BuildConfig.VERSION_CODE).apply()
     }
 }
 
@@ -72,13 +111,10 @@ class AppUpdateManager(private val context: Context) {
      * Checks if a new version is available by fetching centralized version.json from GitHub.
      */
     suspend fun checkForUpdates(
-        versionJsonUrl: String = UPDATE_URL,
+        versionJsonUrl: String = DEFAULT_VERSION_URL,
         forceCheck: Boolean = false
     ): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
-        // a blank custom URL disables the check
-        if (UPDATE_URL.isBlank() || versionJsonUrl.isBlank())
-            return@withContext Result.success(null)
-        // Debug and published APKs share ai.picodev and the same debug signing key, so updates work here too.
+        // Debug and published APKs share ai.picodev and Pico Dev's signing key, so updates work here too.
         try {
             val request = Request.Builder()
                 .url(versionJsonUrl)
@@ -99,36 +135,29 @@ class AppUpdateManager(private val context: Context) {
 
             val rawJson = response.body?.string() ?: return@withContext Result.failure(Exception("Empty version response from server"))
 
-            val json = JSONObject(rawJson)
-            val release = releaseFor(json)
-            val remoteVersionCode = release.code
-            val remoteVersionName = release.name
-            val minSupportedCode = json.optInt("min_supported_version_code", 0)
-            val changelog = release.changelog
-            val isCritical = json.optBoolean("is_critical", false) || (BuildConfig.VERSION_CODE < minSupportedCode)
+            val release = releaseFor(JSONObject(rawJson)) ?: return@withContext Result.success(null)
 
             // each release (tag v<version>) has the app as PicoDev-v<version>.apk, the chroot build as
             // PicoDev-v<version>-chroot.apk and the x86_64 build as PicoDev-v<version>-x86_64.apk
             // (scripts/build_all_apks.sh): an install keeps getting its own kind
-            val downloadUrl = apkUrl(remoteVersionName, BuildConfig.APK_SUFFIX)
+            val downloadUrl = apkUrl(release.name, BuildConfig.APK_SUFFIX)
 
-            if (remoteVersionCode > BuildConfig.VERSION_CODE && downloadUrl.isNotBlank()) {
+            if (release.code > BuildConfig.VERSION_CODE && downloadUrl.isNotBlank()) {
                 // Verify that the APK asset is actually published and downloadable on GitHub
-                val probe = probeAsset(downloadUrl)
-                if (probe.isFailure) {
-                    val reason = probe.exceptionOrNull()?.message ?: "unknown error"
-                    return@withContext Result.failure(Exception("Update APK is not available: $reason"))
+                if (!isPublished(downloadUrl)) {
+                    // Release is not yet fully published or APK is still building on CI
+                    return@withContext Result.success(null)
                 }
 
                 Result.success(
                     AppUpdateInfo(
-                        versionCode = remoteVersionCode,
-                        versionName = remoteVersionName,
+                        versionCode = release.code,
+                        versionName = release.name,
                         currentVersionCode = BuildConfig.VERSION_CODE,
                         currentVersionName = BuildConfig.VERSION_NAME,
                         downloadUrl = downloadUrl,
-                        changelog = changelog,
-                        isCritical = isCritical
+                        changelog = release.changelog,
+                        isCritical = release.isCritical
                     )
                 )
             } else {
@@ -140,22 +169,31 @@ class AppUpdateManager(private val context: Context) {
         }
     }
 
-    /** One release in version.json: the stable one (top level) or the beta ("beta" block). */
-    private class RemoteRelease(val code: Int, val name: String, val changelog: List<String>)
+    private class RemoteRelease(
+        val code: Int,
+        val name: String,
+        val changelog: List<String>,
+        val isCritical: Boolean
+    )
 
-    /**
-     * The release this install follows in version.json. Without beta updates ([BetaUpdates]) it reads only the top
-     * level, as every installed app always has, so it never sees a beta. With them it takes the newer (higher
-     * version_code) of the stable release and the "beta" block: each next beta and, once a stable release passes it,
-     * the stable one. Turned off on a beta, the app gets nothing until the next stable release, which is higher.
-     */
-    private fun releaseFor(json: JSONObject): RemoteRelease {
-        val stable = RemoteRelease(json.optInt("version_code", 0), json.optString("version_name", "1.0.0"), changelogOf(json))
+    /** Alpha has its own package and update policy. Missing Alpha metadata means no compatible release. */
+    private fun releaseFor(json: JSONObject): RemoteRelease? {
+        if (BuildConfig.IS_ALPHA) {
+            val alpha = json.optJSONObject("alpha") ?: return null
+            val code = alpha.opt("version_code")?.toString()?.toIntOrNull() ?: return null
+            val name = alpha.opt("version_name") as? String ?: return null
+            if (code <= 0 || name.isBlank()) return null
+            return RemoteRelease(code, name, changelogOf(alpha), alpha.optBoolean("is_critical", false))
+        }
+
+        // Beta opt-in follows the higher of stable and beta, including stable's minimum supported code.
+        val critical = json.optBoolean("is_critical", false) || BuildConfig.VERSION_CODE < json.optInt("min_supported_version_code", 0)
+        val stable = RemoteRelease(json.optInt("version_code", 0), json.optString("version_name", "1.0.0"), changelogOf(json), critical)
         if (!BetaUpdates.isEnabled(context)) return stable
         val beta = json.optJSONObject("beta") ?: return stable
         val betaCode = beta.optInt("version_code", 0)
         val betaName = beta.optString("version_name", "")
-        return if (betaCode > stable.code && betaName.isNotBlank()) RemoteRelease(betaCode, betaName, changelogOf(beta)) else stable
+        return if (betaCode > stable.code && betaName.isNotBlank()) RemoteRelease(betaCode, betaName, changelogOf(beta), critical) else stable
     }
 
     private fun changelogOf(json: JSONObject): List<String> = when (val raw = json.opt("changelog")) {
@@ -164,34 +202,26 @@ class AppUpdateManager(private val context: Context) {
         else -> listOf(L.updater.appUpdateManager.generalImprovementsAndBugFixes)
     }
 
-    private fun apkUrl(versionName: String, suffix: String): String =
-        "$RELEASE_DOWNLOAD_BASE/v$versionName/PicoDev-v$versionName$suffix.apk"
+    private fun apkUrl(versionName: String, suffix: String) =
+        "https://github.com/HassanDevo/Pico-Dev/releases/download/v$versionName/PicoDev-v$versionName$suffix.apk"
 
-    /** Probes the release file and returns the real reason when it is not downloadable. */
-    private fun probeAsset(url: String): Result<Unit> = try {
+    /** Whether the release file is on GitHub (a release is published before CI has uploaded its APKs). */
+    private fun isPublished(url: String): Boolean = try {
         val probe = Request.Builder()
             .url(url)
             .head()
             .header("User-Agent", "picoDev-Updater/${BuildConfig.VERSION_NAME}")
             .build()
-        httpClient.newCall(probe).execute().use { response ->
-            if (response.isSuccessful || response.isRedirect) Result.success(Unit)
-            else Result.failure(Exception("HTTP ${response.code}"))
-        }
-    } catch (e: Exception) {
-        Result.failure(Exception("network error: ${e.message}"))
+        httpClient.newCall(probe).execute().use { it.isSuccessful || it.isRedirect }
+    } catch (_: Exception) {
+        false
     }
-
-    private fun isPublished(url: String): Boolean = probeAsset(url).isSuccess
 
     /**
      * The chroot build (PicoDev-v<version>-chroot.apk) for an install of the normal build, which has no Ubuntu chroot:
-     * of the newest release when it has one (with beta updates on: the newest beta, see [releaseFor]), else of this app's
-     * version. Same app and signing key, so it installs over this one and keeps all data.
+     * try the newest compatible release first, then this app's own version. Both use the same package and key.
      */
-    suspend fun findChrootBuild(versionJsonUrl: String = UPDATE_URL): Result<String> = withContext(Dispatchers.IO) {
-        if (UPDATE_URL.isBlank() || versionJsonUrl.isBlank())
-            return@withContext Result.failure(Exception("Update check is not configured yet"))
+    suspend fun findChrootBuild(versionJsonUrl: String = DEFAULT_VERSION_URL): Result<String> = withContext(Dispatchers.IO) {
         try {
             val latest = runCatching {
                 val request = Request.Builder()
@@ -200,11 +230,11 @@ class AppUpdateManager(private val context: Context) {
                     .header("Cache-Control", "no-cache")
                     .build()
                 httpClient.newCall(request).execute().use { r ->
-                    if (!r.isSuccessful) null else releaseFor(JSONObject(r.body?.string().orEmpty())).let { it.code to it.name }
+                    if (!r.isSuccessful) null else releaseFor(JSONObject(r.body?.string().orEmpty()))
                 }
             }.getOrNull()
             val versions = buildList {
-                if (latest != null && latest.first >= BuildConfig.VERSION_CODE && latest.second.isNotBlank()) add(latest.second)
+                if (latest != null && latest.code >= BuildConfig.VERSION_CODE && latest.name.isNotBlank()) add(latest.name)
                 add(BuildConfig.VERSION_NAME)
             }.distinct()
             val url = versions.map { apkUrl(it, "-chroot") }.firstOrNull { isPublished(it) }
@@ -223,7 +253,6 @@ class AppUpdateManager(private val context: Context) {
         downloadUrl: String,
         onProgress: (Float, Long, Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        if (downloadUrl.isBlank()) return@withContext Result.failure(Exception("Update link is not configured yet"))
         var targetFile: File? = null
         try {
             val request = Request.Builder()

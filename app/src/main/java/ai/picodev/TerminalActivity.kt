@@ -1,7 +1,6 @@
 package ai.picodev
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.collectAsState
@@ -13,12 +12,13 @@ import ai.picodev.theme.GeminiTheme
 import ai.picodev.theme.isSystemInDarkThemeRobust
 import ai.picodev.ui.components.LocalTerminalDialog
 
-class TerminalActivity : ComponentActivity() {
+class TerminalActivity : SafeComponentActivity() {
 
     private val authPreferences: AuthPreferences by lazy { AuthPreferences(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (redirectToAlphaPreview()) return
         enableEdgeToEdge()
         showTermuxIconInRecents()
         ai.picodev.data.service.PicoDevService.start(this, fromForeground = true)

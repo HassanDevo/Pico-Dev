@@ -2,8 +2,7 @@
 //
 // The version is the version of the Pico Dev app it was built with. It comes from version.json (the app's own
 // version file): the app's Gradle build copies /version.json into this folder on every build, so the two cannot
-// drift apart, and `go build` needs no extra flags. When the file has a beta newer than its stable release, the
-// bridge is the beta's version, like the app (app/build.gradle.kts: the newer version_code wins). A build can still
+// drift apart. The highest version_code across stable, beta and alpha wins, just as in Gradle. A build can still
 // override it with -ldflags "-X gemini-server/pkg/buildinfo.Override=1.2.3".
 package buildinfo
 
@@ -19,28 +18,31 @@ var versionJSON []byte
 // Override is set at link time (optional).
 var Override string
 
-// Version returns the bridge version, e.g. "1.0.0" or "1.0.0-beta.1" ("unknown" if the version file is unreadable).
+// Version returns the bridge version, e.g. "1.0.19" or "2.0.4-beta.1" ("unknown" if the version file is unreadable).
 func Version() string {
 	if v := strings.TrimSpace(Override); v != "" {
 		return v
 	}
-	var f struct {
+	type release struct {
 		VersionCode int    `json:"version_code"`
 		VersionName string `json:"version_name"`
-		Beta        *struct {
-			VersionCode int    `json:"version_code"`
-			VersionName string `json:"version_name"`
-		} `json:"beta"`
+	}
+	var f struct {
+		release
+		Beta  *release `json:"beta"`
+		Alpha *release `json:"alpha"`
 	}
 	if err := json.Unmarshal(versionJSON, &f); err != nil {
 		return "unknown"
 	}
-	name := strings.TrimSpace(f.VersionName)
-	if f.Beta != nil && f.Beta.VersionCode > f.VersionCode && strings.TrimSpace(f.Beta.VersionName) != "" {
-		name = strings.TrimSpace(f.Beta.VersionName)
+	var newest release
+	for _, r := range []*release{&f.release, f.Beta, f.Alpha} {
+		if r != nil && r.VersionCode > newest.VersionCode && strings.TrimSpace(r.VersionName) != "" {
+			newest = *r
+		}
 	}
-	if name == "" {
+	if newest.VersionCode == 0 {
 		return "unknown"
 	}
-	return name
+	return strings.TrimSpace(newest.VersionName)
 }

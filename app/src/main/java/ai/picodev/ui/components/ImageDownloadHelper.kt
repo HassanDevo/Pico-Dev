@@ -117,7 +117,7 @@ object ImageDownloadHelper {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Pico Dev")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/PicoDev")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -173,7 +173,7 @@ object ImageDownloadHelper {
                 val contentValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Pico Dev")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/PicoDev")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
 
@@ -210,8 +210,7 @@ object ImageDownloadHelper {
     }
 
     private suspend fun resolveImageBytes(context: Context, source: String): ByteArray? {
-        val memKey = HubMediaResolver.normalizeKey(source)
-        HubMediaResolver.getImageBytes(memKey)?.let { return it }
+        HubMediaResolver.cachedFile(source)?.let { f -> runCatching { f.readBytes() }.getOrNull()?.let { return it } }
 
         if (source.startsWith("data:image/")) {
             val b64 = source.substringAfter("base64,")
@@ -222,7 +221,7 @@ object ImageDownloadHelper {
             }
         }
 
-        val clean = source.removePrefix("file://")
+        val clean = HubMediaResolver.normalizeKey(source)
         val localFile = File(clean)
         if (localFile.exists() && localFile.canRead() && localFile.length() > 0) {
             return try {
@@ -239,7 +238,7 @@ object ImageDownloadHelper {
                     ai.picodev.data.remote.AgyBridgeService.instance.client else OkHttpClient()
                 val req = Request.Builder()
                     .url(fixedSource)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36 Pico Dev/1.0")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36 PicoDev/1.0")
                     .get()
                     .build()
                 client.newCall(req).execute().use { resp ->
@@ -257,6 +256,17 @@ object ImageDownloadHelper {
                 Base64.decode(b64, Base64.DEFAULT)
             } catch (_: Exception) {
                 null
+            }
+        }
+        // fetched into the app cache (images are cached as files, not kept in memory)
+        if (resolved.startsWith("file://")) {
+            val f = File(HubMediaResolver.normalizeKey(resolved))
+            if (f.isFile && f.canRead()) {
+                return try {
+                    f.readBytes()
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
 

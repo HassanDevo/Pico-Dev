@@ -1,5 +1,6 @@
 package ai.picodev.data.jarvis
 
+import ai.picodev.data.audio.speech.VoiceProfiles
 import android.content.Context
 import android.content.SharedPreferences
 import ai.picodev.domain.model.AgentKind
@@ -74,15 +75,11 @@ object JarvisPreferences {
     val memory = pref("memory", "")
 
     // ---- voice output
-    /** "android" (device TTS), "google_cloud" or "openai" (any OpenAI-compatible /audio/speech API). */
-    val ttsEngine = pref("tts_engine", "android")
-    val ttsVoice = pref("tts_voice", "")
-    val ttsLanguage = pref("tts_language", "")
+    internal lateinit var voices: VoiceProfiles
+        private set
+    internal fun savedVoices() = if (::voices.isInitialized) voices else null
     val ttsRate = pref("tts_rate", 1.0f)
     val ttsPitch = pref("tts_pitch", 1.0f)
-    val ttsApiKey = pref("tts_api_key", "")
-    val ttsBaseUrl = pref("tts_base_url", "")
-    val ttsModel = pref("tts_model", "")
     /** Jarvis says short progress updates while it works. */
     val speakProgress = pref("speak_progress", false)
     /** Quiet mode: Jarvis shows its answers on the card instead of saying them (meetings, night). */
@@ -230,6 +227,10 @@ object JarvisPreferences {
     val floating = pref("floating", false)
     /** The floating orb was dragged onto ✕: hidden until the user talks to Jarvis in the app again. */
     val floatingHidden = pref("floating_hidden", false)
+    /** The user's own picture instead of the robot face ([JarvisAvatar]); off = the robot. The pictures stay when off. */
+    val avatarEnabled = pref("avatar_enabled", false)
+    /** How much of the orb's disc the custom picture fills (0.6 … 1, 1 = up to the ring). */
+    val avatarScale = pref("avatar_scale", 1f)
 
     // ---- state kept between launches
     /** Hands-free mode (microphone service) was switched on. */
@@ -250,9 +251,11 @@ object JarvisPreferences {
     fun init(context: Context) {
         if (sp != null) return
         val p = context.applicationContext.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
+        voices = VoiceProfiles(p, "jarvis")
         sp = p
         all.forEach { it.load(p) }
         _chatIds.value = p.getStringSet("chat_ids", emptySet())?.toSet().orEmpty()
+        JarvisAvatar.init(context)
     }
 
     @Synchronized

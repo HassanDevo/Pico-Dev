@@ -37,7 +37,7 @@ Only each app's `data/` folder (on disk: `~/.picodev/mini-apps/<id>/files/`). Ev
 
 | Shared | Not shared |
 |---|---|
-| `data/` files, read and write | `picodev.storage`, `localStorage`, `sessionStorage` |
+| `data/` files, read and write | `PicoDev.storage`, `localStorage`, `sessionStorage` |
 | | IndexedDB |
 | | Cookies |
 | | Permissions, picked folders, reminders, background tasks, notifications |
@@ -50,24 +50,24 @@ Each app still uses `data/…` for its own folder. The other apps' folders are `
 
 ```js
 // in com.you.tasks
-await picodev.fs.write('app:com.you.notes/inbox/todo.txt', 'Buy milk');
-const items = await picodev.fs.list('app:com.you.notes/inbox');
-const text = await picodev.fs.read('app:com.you.notes/inbox/todo.txt');
+await PicoDev.fs.write('app:com.you.notes/inbox/todo.txt', 'Buy milk');
+const items = await PicoDev.fs.list('app:com.you.notes/inbox');
+const text = await PicoDev.fs.read('app:com.you.notes/inbox/todo.txt');
 ```
 
 - `app:<own id>/…` is the same as `data/…`.
 - The other app must be present on the phone (installed, or a development folder). Until then, and for any app outside the group, the path is refused with `NotAllowedError` (`app:<id>/… is protected`).
 - The other app is checked on disk on every access. If it is deleted, uninstalled, or its manifest no longer has the same `id` and `shared_id`, its folder can't be reached from that moment on.
 - The root of another app's `data/` folder can't be deleted or moved as a whole; its contents can.
-- `picodev.fs.url('app:<id>/photo.jpg')` works like any other readable path (for `<img>`, `<video>`, `fetch`).
-- `app:<id>/…` paths also work in `picodev.ui.viewMedia` items and in notification images (`icon`, `smallIcon`, `image`).
+- `PicoDev.fs.url('app:<id>/photo.jpg')` works like any other readable path (for `<img>`, `<video>`, `fetch`).
+- `app:<id>/…` paths also work in `PicoDev.ui.viewMedia` items and in notification images (`icon`, `smallIcon`, `image`).
 
 ## Finding the group
 
-`picodev.fs.folders()` lists the group's folders with `source: "shared"`:
+`PicoDev.fs.folders()` lists the group's folders with `source: "shared"`:
 
 ```js
-const shared = (await picodev.fs.folders()).filter(f => f.source === 'shared');
+const shared = (await PicoDev.fs.folders()).filter(f => f.source === 'shared');
 // [{ path: 'app:com.you.notes', access: 'readwrite', source: 'shared', app: { id: 'com.you.notes', name: 'Notes' } }]
 ```
 
@@ -80,21 +80,21 @@ Notes collects items, Tasks drops new ones into Notes' inbox.
 ```js
 // Tasks: send a task to Notes, if Notes is installed
 async function sendToNotes(title) {
-  const notes = (await picodev.fs.folders()).find(f => f.source === 'shared' && f.app.id === 'com.you.notes');
-  if (!notes) return picodev.ui.toast('Install Notes to send tasks there');
-  await picodev.fs.writeJSON(`app:com.you.notes/inbox/${Date.now()}.json`, { title, from: 'tasks' });
+  const notes = (await PicoDev.fs.folders()).find(f => f.source === 'shared' && f.app.id === 'com.you.notes');
+  if (!notes) return PicoDev.ui.toast('Install Notes to send tasks there');
+  await PicoDev.fs.writeJSON(`app:com.you.notes/inbox/${Date.now()}.json`, { title, from: 'tasks' });
 }
 ```
 
 ```js
 // Notes: read its own inbox (the same folder, seen from inside)
 async function readInbox() {
-  if (!(await picodev.fs.exists('data/inbox'))) return;   // list() fails on a missing folder
-  const files = await picodev.fs.list('data/inbox');
+  if (!(await PicoDev.fs.exists('data/inbox'))) return;   // list() fails on a missing folder
+  const files = await PicoDev.fs.list('data/inbox');
   for (const f of files.filter(f => f.type === 'file')) {
-    const item = await picodev.fs.readJSON(f.path);
+    const item = await PicoDev.fs.readJSON(f.path);
     addNote(item.title);
-    await picodev.fs.delete(f.path);
+    await PicoDev.fs.delete(f.path);
   }
 }
 ```

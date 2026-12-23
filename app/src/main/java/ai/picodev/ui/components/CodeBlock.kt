@@ -1,9 +1,8 @@
 package ai.picodev.ui.components
 
+import ai.picodev.ui.components.feedselect.isInFeedSelection
+import ai.picodev.ui.components.feedselect.rememberFeedText
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.Toast
@@ -39,8 +38,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -49,6 +55,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -58,35 +65,55 @@ import ai.picodev.theme.*
 import kotlinx.coroutines.delay
 import java.util.regex.Pattern
 import ai.picodev.i18n.L
-
-// Syntax colors come from the app theme (syntax_* tokens; One Dark in the default themes)
-private val SynKeyword: Color get() = AppColors.syntaxKeyword
-private val SynType: Color get() = AppColors.syntaxType
-private val SynString: Color get() = AppColors.syntaxString
-private val SynNumber: Color get() = AppColors.syntaxNumber
-private val SynComment: Color get() = AppColors.syntaxComment
-private val SynAnnotation: Color get() = AppColors.syntaxAnnotation
-private val SynFunction: Color get() = AppColors.syntaxFunction
-private val SynPunctuation: Color get() = AppColors.syntaxPunctuation
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Copy
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 
 /**
- * Checks whether a code block is runnable / previewable as an interactive Web/HTML/SVG Artifact.
+ * The HTML preview's WebViewClient: the page can't leave the preview by itself. Only http(s) is followed at all (no
+ * intent:, app or file links), and when the page (a link or a script) wants to go to another page, [onLink] shows the
+ * URL, which opens outside Pico Dev only after a tap. Frames inside the page load normally.
  */
-fun isPreviewableCode(code: String, language: String): Boolean {
-    val lang = language.lowercase().trim()
-    if (lang in listOf("html", "htm", "svg", "xhtml", "web", "webapp", "xml")) return true
+private class PreviewWebViewClient(private val onLink: (String) -> Unit) : android.webkit.WebViewClient() {
+    override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+        val scheme = request.url.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return true
+        if (request.isForMainFrame) { onLink(request.url.toString()); return true }
+        return false
+    }
 
-    val trimmed = code.trim()
-    return trimmed.startsWith("<!DOCTYPE html", ignoreCase = true) ||
-            trimmed.startsWith("<html", ignoreCase = true) ||
-            trimmed.startsWith("<svg", ignoreCase = true) ||
-            (trimmed.contains("<script", ignoreCase = true) && trimmed.contains("</script>", ignoreCase = true)) ||
-            (trimmed.contains("<style", ignoreCase = true) && trimmed.contains("</style>", ignoreCase = true))
+    // all of the app's WebViews share one renderer: a death left unhandled makes Chromium kill the whole app
+    override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+        ChatWebViewCache.onRendererGone(view)
+        return true
+    }
 }
 
-/**
- * Builds standard responsive HTML wrapper for previewing code artifacts.
- */
+/** Asks before a preview's link opens outside Pico Dev, with the full URL shown. */
+@Composable
+private fun PreviewLinkDialog(url: String?, onDismiss: () -> Unit) {
+    if (url == null) return
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(L.components.codeBlock.openLink) },
+        text = { Text(url, fontFamily = FontFamily.Monospace, fontSize = 12.sp) },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }) { Text(L.common.open) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(L.common.cancel) } }
+    )
+}
+
 fun prepareHtmlForPreview(rawCode: String, isDark: Boolean): String {
     val trimmed = rawCode.trim()
     val isRawSvg = trimmed.startsWith("<svg", ignoreCase = true)
@@ -161,6 +188,7 @@ fun CodeBlock(
     language: String = "",
     modifier: Modifier = Modifier
 ) {
+    val copyText = ai.picodev.ui.components.rememberChatCopy()
     val context = LocalContext.current
     var isCopied by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(0) } // 0 = Code, 1 = Preview
@@ -173,14 +201,37 @@ fun CodeBlock(
     var isExpanded by remember(codeKey) {
         mutableStateOf(CodeBlockExpansionCache.isExpanded(codeKey, default = false))
     }
+    val work = LocalWorkContext.current
+    val revealBlock = LocalRevealBlock.current
     val toggleExpand = {
         val next = !isExpanded
+        if (next) work?.onExpand?.invoke()
+        // Expanding a preview is a manual request for the whole block.
+        revealBlock?.let { it.clock.finishPart(it.key(0L)) }
         isExpanded = next
         CodeBlockExpansionCache.setExpanded(codeKey, next)
     }
 
-    val cachedCode = remember(code, language) {
-        CodeBlockCache.getOrCompute(code, language)
+    // a very long block is highlighted off the main thread (shown plain for a moment) so it never stalls scrolling
+    val ink = ThemeManager.colors
+    val codeStyle = LocalChatType.current?.code
+    val panel = messageInk()
+    val background = MaterialTheme.colorScheme.surfaceContainer
+    var cachedCode by remember(code, language, ink) {
+        mutableStateOf(
+            CodeBlockCache.getIfPresent(code, language, ink)
+                ?: if (code.length <= CodeBlockCache.ASYNC_HIGHLIGHT_CHARS) CodeBlockCache.getOrCompute(code, language, ink)
+                else CodeBlockCache.plain(code)
+        )
+    }
+    if (code.length > CodeBlockCache.ASYNC_HIGHLIGHT_CHARS) {
+        LaunchedEffect(code, language, ink) {
+            if (CodeBlockCache.getIfPresent(code, language, ink) !== cachedCode) {
+                cachedCode = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    CodeBlockCache.getOrCompute(code, language, ink)
+                }
+            }
+        }
     }
     val lineCount = cachedCode.lineCount
     val isLongCode = cachedCode.isLongCode
@@ -195,7 +246,7 @@ fun CodeBlock(
 
     LaunchedEffect(isCopied) {
         if (isCopied) {
-            delay(2500)
+            delay(1_400)
             isCopied = false
         }
     }
@@ -205,100 +256,63 @@ fun CodeBlock(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(CodeBlockBgDark)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+            .blockMargin(6.dp)
+            .then(if (panel != null) Modifier.messagePanel(background, panel.border)
+                else Modifier.clip(RoundedCornerShape(12.dp)).background(CodeBlockBgDark)
+                    .border(1.dp, AppColors.border, RoundedCornerShape(12.dp)))
     ) {
         // Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(CodeBlockBgDark.copy(alpha = 0.95f))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .heightIn(min = 34.dp)
+                .background(panel?.codeHeader ?: CodeBlockBgDark.copy(alpha = 0.95f))
+                .then(if (panel == null) Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    else Modifier.padding(start = 14.dp, end = 4.dp)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Language Badge + Line count
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                // TalkBack: "kotlin code, 12 lines" as a heading (not "K-O-T-L-I-N, bullet, 12 lines")
+                modifier = Modifier.weight(1f).clearAndSetSemantics {
+                    val lines = L.components.toolOutput.lineCount(lineCount)
+                    contentDescription = if (language.isBlank()) "${L.common.code}, $lines" else L.components.a11y.codeBlockLabel(language, lines)
+                    heading()
+                }
             ) {
                 Text(
-                    text = language.ifEmpty { "code" }.uppercase(),
+                    text = if (panel == null) language.ifEmpty { "code" }.uppercase() else language.ifBlank { L.common.code },
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = ClaudeTerracotta,
-                    letterSpacing = 0.5.sp
+                    fontFamily = if (panel != null && language.isNotBlank()) ChatMono else null,
+                    fontWeight = FontWeight.Medium,
+                    color = panel?.secondary ?: ClaudeTerracotta,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 if (lineCount > 1) {
                     Text(
-                        text = "•  $lineCount lines",
+                        text = "· " + L.components.toolOutput.lineCount(lineCount),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontSize = 10.5.sp,
                         color = AppColors.codeText.copy(alpha = 0.5f)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Interactive Switcher: [Code | Preview] when previewable
+            // Code / Preview switch, when previewable
             if (isPreviewable) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .padding(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                IconButton(
+                    onClick = { selectedTab = if (selectedTab == 1) 0 else 1 },
+                    modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
                 ) {
-                    // Code Tab
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selectedTab == 0) ClaudeTerracotta else Color.Transparent)
-                            .clickable { selectedTab = 0 }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.Code,
-                                contentDescription = null,
-                                tint = if (selectedTab == 0) Color.White else AppColors.codeText.copy(alpha = 0.6f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = L.common.code,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selectedTab == 0) Color.White else AppColors.codeText.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
-
-                    // Preview Tab
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selectedTab == 1) ClaudeTerracotta else Color.Transparent)
-                            .clickable { selectedTab = 1 }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = if (selectedTab == 1) Color.White else AppColors.codeText.copy(alpha = 0.6f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = L.common.preview,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selectedTab == 1) Color.White else AppColors.codeText.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
+                    // one button that shows where a tap goes: the eye opens the preview, </> goes back to the code
+                    Icon(
+                        imageVector = if (selectedTab == 1) Icons.Outlined.Code else Icons.Outlined.Visibility,
+                        contentDescription = if (selectedTab == 1) L.components.codeBlock.showCode else L.components.codeBlock.showPreview,
+                        tint = if (selectedTab == 1) ClaudeTerracotta else AppColors.codeText.copy(alpha = 0.7f),
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
 
                 Spacer(modifier = Modifier.width(6.dp))
@@ -307,7 +321,7 @@ fun CodeBlock(
                 if (selectedTab == 1) {
                     IconButton(
                         onClick = { reloadKey++ },
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -322,7 +336,7 @@ fun CodeBlock(
             // Fullscreen Button (always present for all code blocks and preview modes)
             IconButton(
                 onClick = { isFullscreen = true },
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.OpenInFull,
@@ -336,7 +350,7 @@ fun CodeBlock(
             if (isLongCode && selectedTab == 0) {
                 IconButton(
                     onClick = { toggleExpand() },
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
                 ) {
                     Icon(
                         imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -350,15 +364,21 @@ fun CodeBlock(
             // Copy Button
             IconButton(
                 onClick = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val clip = ClipData.newPlainText("Copied Code", code)
-                    clipboard.setPrimaryClip(clip)
-                    isCopied = true
-                    Toast.makeText(context, L.components.codeBlock.codeCopiedToClipboard, Toast.LENGTH_SHORT).show()
+                    if (copyText("Copied Code", code)) {
+                        isCopied = true
+                        Toast.makeText(context, L.components.codeBlock.codeCopiedToClipboard, Toast.LENGTH_SHORT).show()
+                    }
                 },
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(32.dp)
             ) {
-                if (isCopied) {
+                if (panel != null) {
+                    Icon(
+                        painter = rememberSymbolPainter(if (isCopied) MiuixIcons.Symbol.Ok else MiuixIcons.Symbol.Copy),
+                        contentDescription = if (isCopied) L.common.copied else L.components.codeBlock.copyCode,
+                        modifier = Modifier.size(14.dp),
+                        tint = if (isCopied) panel.primary else panel.secondary
+                    )
+                } else if (isCopied) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = L.common.copied,
@@ -379,7 +399,7 @@ fun CodeBlock(
             if (isShellCode) {
                 IconButton(
                     onClick = { showRunDialog = true },
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
@@ -391,7 +411,7 @@ fun CodeBlock(
             }
         }
 
-        HorizontalDivider(thickness = 0.7.dp, color = Color.White.copy(alpha = 0.08f))
+        HorizontalDivider(thickness = .5.dp, color = panel?.border ?: AppColors.border)
 
         // Body Content
         if (selectedTab == 1 && isPreviewable) {
@@ -406,6 +426,7 @@ fun CodeBlock(
                     val previewHtml = remember(code) {
                         prepareHtmlForPreview(code, isDark = false)
                     }
+                    var previewLink by remember { mutableStateOf<String?>(null) }
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
@@ -419,11 +440,13 @@ fun CodeBlock(
                                 settings.useWideViewPort = true
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
+                                webViewClient = PreviewWebViewClient { previewLink = it }
                                 loadDataWithBaseURL("https://localhost", previewHtml, "text/html", "UTF-8", null)
                             }
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().nativeChatContent()
                     )
+                    PreviewLinkDialog(previewLink) { previewLink = null }
                 }
             }
         } else {
@@ -432,32 +455,49 @@ fun CodeBlock(
             val horizontalScroll = rememberScrollState()
 
             Box(modifier = Modifier.fillMaxWidth()) {
-                // Rebuilt on expand/collapse so a live selection can't point at swapped-out text
-                key(isExpanded) {
-                    androidx.compose.foundation.text.selection.SelectionContainer {
+                val inFeed = isInFeedSelection()
+                val codeFeed = rememberFeedText(0L)
+                val reveal = rememberAnswerReveal(displayText, 0L)
+                // Start horizontal scrolling at the first column in either interface direction.
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    val codeText: @Composable () -> Unit = {
                         Text(
                             text = displayText,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.5.sp,
-                            lineHeight = 19.sp,
+                            color = panel?.base ?: ink.codeText,
+                            style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 19.sp),
                             softWrap = false,
+                            onTextLayout = { codeFeed?.onTextLayout?.invoke(it); reveal?.layout(it) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(horizontalScroll)
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .padding(horizontal = 14.dp, vertical = if (panel == null) 12.dp else 11.dp)
+                                .then(reveal?.modifier ?: Modifier)
+                                .then(codeFeed?.modifier ?: Modifier)
                         )
+                    }
+                    if (inFeed) {
+                        codeText()
+                    } else {
+                        // Rebuilt on expand/collapse so a live selection can't point at swapped-out text
+                        key(isExpanded) {
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                codeText()
+                            }
+                        }
                     }
                 }
             }
 
             // Subtle Expand/Collapse footer for long code blocks
             if (isLongCode) {
-                HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.05f))
+                HorizontalDivider(thickness = 0.5.dp, color = AppColors.border)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { toggleExpand() },
-                    color = CodeBlockBgDark.copy(alpha = 0.7f)
+                        // TalkBack: "Expanded" / "Collapsed"
+                        .semantics { stateDescription = if (isExpanded) L.components.a11y.expanded else L.components.a11y.collapsed }
+                        .clickable(role = Role.Button) { toggleExpand() },
+                    color = panel?.codeHeader ?: CodeBlockBgDark.copy(alpha = 0.7f)
                 ) {
                     Row(
                         modifier = Modifier
@@ -467,11 +507,14 @@ fun CodeBlock(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val hiddenLines = (lineCount - CODE_PREVIEW_LINES).coerceAtLeast(1)
+                        val footerText = if (isExpanded) L.components.codeBlock.collapseCodeBlock2 else L.components.codeBlock.showAllLinecountLinesHiddenlinesMore(lineCount, hiddenLines)
                         Text(
-                            text = if (isExpanded) L.components.codeBlock.collapseCodeBlock2 else L.components.codeBlock.showAllLinecountLinesHiddenlinesMore(lineCount, hiddenLines),
+                            text = footerText,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = ClaudeTerracotta
+                            color = ClaudeTerracotta,
+                            // TalkBack reads it without the ▲ / ▼ ("black down-pointing triangle")
+                            modifier = Modifier.clearAndSetSemantics { contentDescription = footerText.replace("▲", "").replace("▼", "").trim() }
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
@@ -533,41 +576,15 @@ fun CodeBlock(
                         },
                         actions = {
                             if (isPreviewable) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        .padding(2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                IconButton(
+                                    onClick = { selectedTab = if (selectedTab == 1) 0 else 1 }
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(if (selectedTab == 0) ClaudeTerracotta else Color.Transparent)
-                                            .clickable { selectedTab = 0 }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = L.common.code,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (selectedTab == 0) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(if (selectedTab == 1) ClaudeTerracotta else Color.Transparent)
-                                            .clickable { selectedTab = 1 }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = L.common.preview,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (selectedTab == 1) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    // one button that shows where a tap goes: the eye opens the preview, </> goes back to the code
+                                    Icon(
+                                        imageVector = if (selectedTab == 1) Icons.Outlined.Code else Icons.Outlined.Visibility,
+                                        contentDescription = if (selectedTab == 1) L.components.codeBlock.showCode else L.components.codeBlock.showPreview,
+                                        tint = if (selectedTab == 1) ClaudeTerracotta else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
 
                                 if (selectedTab == 1) {
@@ -587,11 +604,10 @@ fun CodeBlock(
 
                             IconButton(
                                 onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    val clip = ClipData.newPlainText("Copied Code", code)
-                                    clipboard.setPrimaryClip(clip)
-                                    modalCopied = true
-                                    Toast.makeText(context, L.components.codeBlock.codeCopiedToClipboard, Toast.LENGTH_SHORT).show()
+                                    if (copyText("Copied Code", code)) {
+                                        modalCopied = true
+                                        Toast.makeText(context, L.components.codeBlock.codeCopiedToClipboard, Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             ) {
                                 Icon(
@@ -619,6 +635,7 @@ fun CodeBlock(
                                 val previewHtml = remember(code) {
                                     prepareHtmlForPreview(code, isDark = false)
                                 }
+                                var previewLink by remember { mutableStateOf<String?>(null) }
                                 AndroidView(
                                     factory = { ctx ->
                                         WebView(ctx).apply {
@@ -632,11 +649,13 @@ fun CodeBlock(
                                             settings.useWideViewPort = true
                                             settings.builtInZoomControls = true
                                             settings.displayZoomControls = false
+                                            webViewClient = PreviewWebViewClient { previewLink = it }
                                             loadDataWithBaseURL("https://localhost", previewHtml, "text/html", "UTF-8", null)
                                         }
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                PreviewLinkDialog(previewLink) { previewLink = null }
                             }
                         }
                     } else {
@@ -647,47 +666,48 @@ fun CodeBlock(
                             (1..lineCount).joinToString("\n")
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(CodeBlockBgDark)
-                                .verticalScroll(modalVerticalScroll)
-                        ) {
-                            // Line numbers gutter
-                            Text(
-                                text = lineNumbersText,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.5.sp,
-                                lineHeight = 20.sp,
-                                color = ai.picodev.theme.AppColors.editorMuted,
-                                textAlign = TextAlign.End,
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(
                                 modifier = Modifier
-                                    .padding(start = 12.dp, end = 10.dp, top = 14.dp, bottom = 14.dp)
-                                    .widthIn(min = 28.dp)
-                            )
-
-                            // Vertical divider line
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .fillMaxHeight()
-                                    .background(Color.White.copy(alpha = 0.08f))
-                            )
-
-                            // Syntax-highlighted code
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(modalHorizontalScroll)
-                                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                                    .fillMaxSize()
+                                    .background(CodeBlockBgDark)
+                                    .verticalScroll(modalVerticalScroll)
                             ) {
+                                // Line numbers gutter
                                 Text(
-                                    text = cachedCode.fullText,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 20.sp,
-                                    softWrap = false
+                                    text = lineNumbersText,
+                                    style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 20.sp),
+                                    color = ai.picodev.theme.AppColors.editorMuted,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier
+                                        .padding(start = 12.dp, end = 10.dp, top = 14.dp, bottom = 14.dp)
+                                        .widthIn(min = 28.dp)
+                                        // line numbers: not read as "1 2 3 4 …"
+                                        .clearAndSetSemantics { }
                                 )
+
+                                // Vertical divider line
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .background(AppColors.border)
+                                )
+
+                                // Syntax-highlighted code
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(modalHorizontalScroll)
+                                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                                ) {
+                                    Text(
+                                        text = cachedCode.fullText,
+                                        color = panel?.base ?: ink.codeText,
+                                        style = codeStyle ?: androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 20.sp),
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -695,135 +715,4 @@ fun CodeBlock(
             }
         }
     }
-}
-
-const val CODE_PREVIEW_LINES = 10
-
-data class CachedCodeBlock(
-    val fullText: AnnotatedString,
-    val previewText: AnnotatedString,
-    val lineCount: Int,
-    val isLongCode: Boolean
-)
-
-object CodeBlockCache {
-    private val cache = android.util.LruCache<Int, CachedCodeBlock>(400)
-
-    fun prewarm(code: String, language: String) {
-        getOrCompute(code, language)
-    }
-
-    fun getOrCompute(code: String, language: String): CachedCodeBlock {
-        val t0 = System.nanoTime()
-        val key = code.hashCode() * 31 + language.lowercase().trim().hashCode()
-        val hit = cache.get(key)
-        if (hit != null) return hit
-        val full = highlightSyntax(code, language.lowercase().trim())
-        val raw = full.text
-        var lines = 1
-        var endOfPreview = raw.length
-        var i = 0
-        while (i < raw.length) {
-            if (raw[i] == '\n') {
-                lines++
-                if (lines == CODE_PREVIEW_LINES + 1) {
-                    endOfPreview = i
-                }
-            }
-            i++
-        }
-        val isLong = lines > CODE_PREVIEW_LINES
-        val preview = if (isLong) full.subSequence(0, endOfPreview) else full
-        val cached = CachedCodeBlock(full, preview, lines, isLong)
-        cache.put(key, cached)
-        return cached
-    }
-}
-
-private val COMMENT_PY_SH = Pattern.compile("#.*", Pattern.MULTILINE)
-private val COMMENT_SQL = Pattern.compile("(--.*|/\\*[\\s\\S]*?\\*/)", Pattern.MULTILINE)
-private val COMMENT_GENERIC = Pattern.compile("(//.*|/\\*[\\s\\S]*?\\*/|#.*)", Pattern.MULTILINE)
-
-private val STRING_PATTERN = Pattern.compile("(\"(\\\\.|[^\"\\\\])*\"|'(\\\\.|[^'\\\\])*'|`(\\\\.|[^`\\\\])*`)")
-private val NUMBER_PATTERN = Pattern.compile("\\b(0x[0-9a-fA-F]+|\\d+(\\.\\d+)?([eE][+-]?\\d+)?[fFL]?)\\b")
-private val ANNOTATION_PATTERN = Pattern.compile("@[A-Za-z0-9_.]+")
-
-private val KOTLIN_KW_PATTERN = Pattern.compile("\\b(package|import|fun|val|var|class|interface|object|enum|return|if|else|when|for|while|do|try|catch|finally|throw|override|private|public|protected|internal|abstract|data|sealed|open|const|suspend|inline|is|as|in|by|companion|lateinit|typealias|this|super|null|true|false)\\b")
-private val PYTHON_KW_PATTERN = Pattern.compile("\\b(def|class|return|if|elif|else|for|while|try|except|finally|raise|import|from|as|with|lambda|async|await|yield|pass|break|continue|global|nonlocal|in|is|not|and|or|None|True|False|self|cls)\\b")
-private val JS_KW_PATTERN = Pattern.compile("\\b(function|const|let|var|return|if|else|switch|case|default|for|while|do|try|catch|finally|throw|import|export|from|as|class|extends|interface|type|async|await|yield|new|this|super|null|undefined|true|false|typeof|instanceof|in|of|void)\\b")
-private val SQL_KW_PATTERN = Pattern.compile("\\b(SELECT|FROM|WHERE|INSERT|INTO|UPDATE|DELETE|JOIN|LEFT|RIGHT|INNER|OUTER|FULL|ON|GROUP|BY|ORDER|HAVING|LIMIT|OFFSET|CREATE|TABLE|ALTER|DROP|INDEX|VIEW|AS|AND|OR|NOT|IN|IS|NULL|LIKE|BETWEEN|UNION|ALL|DISTINCT|COUNT|SUM|AVG|MIN|MAX|CASE|WHEN|THEN|ELSE|END)\\b", Pattern.CASE_INSENSITIVE)
-private val GENERAL_KW_PATTERN = Pattern.compile("\\b(fun|val|var|class|interface|def|function|const|let|return|if|else|for|while|try|catch|finally|throw|import|package|public|private|protected|override|async|await|new|this|super|null|true|false|SELECT|FROM|WHERE)\\b")
-
-private val TYPES_PATTERN = Pattern.compile("\\b(String|Int|Long|Float|Double|Boolean|Char|Byte|Short|List|Map|Set|Array|Any|Unit|Nothing|Throwable|Exception|Result|StateFlow|Flow|MutableStateFlow|Promise|Observable|void|int|float|double|bool|char|number|string|boolean|any|unknown|never|dict|tuple|str)\\b")
-private val FUNCTION_PATTERN = Pattern.compile("\\b([a-zA-Z_][a-zA-Z0-9_]*)(?=\\s*\\()")
-
-/**
- * Fast regex-based lexical tokenizer for syntax highlighting with precompiled patterns and zero allocations.
- */
-private fun highlightSyntax(code: String, lang: String): AnnotatedString {
-    val builder = AnnotatedString.Builder(code)
-
-    data class Span(val start: Int, val end: Int, val style: SpanStyle)
-    val spans = mutableListOf<Span>()
-
-    fun addMatches(pat: Pattern, style: SpanStyle) {
-        try {
-            val matcher = pat.matcher(code)
-            while (matcher.find()) {
-                spans.add(Span(matcher.start(), matcher.end(), style))
-            }
-        } catch (_: Exception) {}
-    }
-
-    // 1. Comments
-    val commentPat = when (lang) {
-        "python", "py", "bash", "sh", "shell", "yaml", "yml", "dockerfile" -> COMMENT_PY_SH
-        "sql" -> COMMENT_SQL
-        else -> COMMENT_GENERIC
-    }
-    addMatches(commentPat, SpanStyle(color = SynComment, fontStyle = FontStyle.Italic))
-
-    // 2. Strings
-    addMatches(STRING_PATTERN, SpanStyle(color = SynString))
-
-    // 3. Numbers
-    addMatches(NUMBER_PATTERN, SpanStyle(color = SynNumber))
-
-    // 4. Annotations
-    addMatches(ANNOTATION_PATTERN, SpanStyle(color = SynAnnotation, fontWeight = FontWeight.SemiBold))
-
-    // 5. Keywords
-    val kwPat = when (lang) {
-        "kotlin", "kt" -> KOTLIN_KW_PATTERN
-        "python", "py" -> PYTHON_KW_PATTERN
-        "javascript", "js", "typescript", "ts", "jsx", "tsx" -> JS_KW_PATTERN
-        "sql" -> SQL_KW_PATTERN
-        else -> GENERAL_KW_PATTERN
-    }
-    addMatches(kwPat, SpanStyle(color = SynKeyword, fontWeight = FontWeight.Bold))
-
-    // 6. Types / Classes
-    addMatches(TYPES_PATTERN, SpanStyle(color = SynType, fontWeight = FontWeight.SemiBold))
-
-    // 7. Function invocations
-    try {
-        val fnMatcher = FUNCTION_PATTERN.matcher(code)
-        while (fnMatcher.find()) {
-            spans.add(Span(fnMatcher.start(1), fnMatcher.end(1), SpanStyle(color = SynFunction)))
-        }
-    } catch (_: Exception) {}
-
-    // Apply default text color
-    builder.addStyle(SpanStyle(color = AppColors.codeText), 0, code.length)
-
-    // Apply all non-overlapping / prioritized spans
-    spans.sortedWith(compareBy<Span> { it.start }.thenByDescending { it.end }).forEach { span ->
-        val s = span.start.coerceIn(0, code.length)
-        val e = span.end.coerceIn(0, code.length)
-        if (s < e) {
-            builder.addStyle(span.style, s, e)
-        }
-    }
-
-    return builder.toAnnotatedString()
 }

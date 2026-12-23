@@ -77,7 +77,7 @@ tasks are running.
 
 By default **nothing is sent while you pause to think**. You decide when Jarvis gets your words:
 
-- **Say a send phrase at the end:** "open the Pico Dev project, **send it**".
+- **Say a send phrase at the end:** "open the picodev project, **send it**".
 - **Tap Send** on the card, press the headset button, or use **Send** in the notification.
 - Or switch on **Send automatically when I pause**.
 
@@ -177,7 +177,7 @@ These are handled on the phone, without asking the AI, so they are immediate:
 Anything you would ask the agent itself, plus direct control of Pico Dev. Some examples:
 
 **The app**
-- "Open the Pico Dev project and MainActivity."
+- "Open the picodev project and MainActivity."
 - "Show the terminal." · "Go to the browser and open github.com."
 - "Search the code for `onCreate`."
 - "Switch to dark mode." · "Use the Obsidian theme." · "Make the chat text bigger."
@@ -287,7 +287,7 @@ recognizer for the rest of the session.
   which matters in languages like Hindi ("main kar **rahi** hoon" / "main kar **raha** hoon"). Pick a matching voice under
   Voice output.
 - **About you and extra instructions:** anything Jarvis should always know, for example
-  *"Call me Hassan. Reply in Hinglish. I mostly work on the Pico Dev project."*
+  *"Call me Hassan. Reply in Hinglish. I mostly work on the picodev project."*
 
 Both are sent with the first message of every Jarvis chat. When you change them, the open chat is told with your next
 message.

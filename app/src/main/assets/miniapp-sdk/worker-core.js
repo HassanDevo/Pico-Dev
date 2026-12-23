@@ -1,5 +1,5 @@
 /*
- * Pico Dev Mini Apps SDK: worker core. Runs first in every worker / thread of a mini app (the runtime injects it).
+ * PicoDev Mini Apps SDK: worker core. Runs first in every worker / thread of a mini app (the runtime injects it).
  * Workers can't reach native code directly, so calls travel over a private MessageChannel to the page that
  * created the worker, which forwards them (core.js attachWorker). Same internal API as the page: __AG.call/send/on.
  * fetch, XHR, WebSocket, EventSource and indexedDB then work exactly as in the page (net.js, idb.js).
@@ -110,7 +110,7 @@
     configurable: false, enumerable: false, writable: false
   });
 
-  // ------------------------------------------------------------------ Pico Dev (what makes sense off the UI thread)
+  // ------------------------------------------------------------------ PicoDev (what makes sense off the UI thread)
   function payload(data) {
     if (typeof data === 'string') return Promise.resolve({ text: data });
     if (data instanceof Blob) return data.arrayBuffer().then(function (b) { return { b64: b64encode(b) }; });

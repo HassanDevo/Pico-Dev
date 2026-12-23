@@ -36,6 +36,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,6 +50,8 @@ import ai.picodev.data.preferences.AuthPreferences
 import ai.picodev.data.remote.BridgeInfo
 import ai.picodev.data.remote.RemoteServerManager
 import ai.picodev.i18n.L
+import ai.picodev.ui.settings.SettingsSection
+import ai.picodev.ui.settings.search.searchableSetting
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.ui.components.label
 
@@ -72,8 +79,10 @@ fun BridgeVersionDialog() {
         else -> L.agents.bridgeUi.theIdeBridgeWhereIsVersion2(where, b, BridgeInfo.appVersion)
     }
     AlertDialog(
+        // only its buttons (or Back) close it: a tap outside does not
         onDismissRequest = { BridgeInfo.snooze(b) },
-        title = { Text(L.agents.bridgeUi.updateTheIdeBridge, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = false),
+        title = { Text(L.agents.bridgeUi.updateTheIdeBridge, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.semantics { heading() }) },
         text = { Text(text, fontSize = 13.sp, lineHeight = 18.sp) },
         confirmButton = {
             if (cmp < 0) {
@@ -85,6 +94,58 @@ fun BridgeVersionDialog() {
             }
         },
         dismissButton = { TextButton(onClick = { BridgeInfo.snooze(b) }) { Text(L.common.later) } }
+    )
+}
+
+/**
+ * Asks to update agy when the installed one is older than [BridgeInfo.AGY_MIN_VERSION]: shown in an Antigravity chat a
+ * few seconds after the hub answers, once the first setup and the start-up notices are done ([StartupGate]). Update starts the update (as Check for updates does) and opens Account & CLI ([onOpenUpdate]), which shows it running; "No" is
+ * remembered for this minimum version; Back hides it until the app is opened again (a tap outside does nothing). Costs nothing until
+ * then: the version is asked once, only when not known yet.
+ */
+@Composable
+fun AgyUpdateDialog(hubOnline: Boolean, onOpenUpdate: () -> Unit) {
+    val context = LocalContext.current
+    val cli by BridgeInfo.agyCli.collectAsState()
+    val snoozed by BridgeInfo.agyUpdateSnoozed.collectAsState()
+    var due by remember { mutableStateOf(false) }
+    LaunchedEffect(hubOnline) {
+        // Connect to PC: agy there is the PC's, updated outside the app
+        if (!hubOnline || due || BridgeInfo.agyUpdateSnoozed.value || AuthPreferences.pcOverride != null) return@LaunchedEffect
+        if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BridgeInfo.isAgyUpdateDeclined(context) }) return@LaunchedEffect
+        kotlinx.coroutines.delay(5_000)
+        if (BridgeInfo.agyCli.value == null) BridgeInfo.refreshAgyCli()
+        due = true
+    }
+    // never during the first setup or over a start-up notice: it waits until the app is quiet
+    val quiet by ai.picodev.ui.onboarding.StartupGate.quiet.collectAsState()
+    // nor together with the one-time menu tip right after the setup
+    val menuTip by ai.picodev.ui.onboarding.FirstSetup.menuTip.collectAsState()
+    val c = cli
+    if (!due || !quiet || menuTip || snoozed || !BridgeInfo.isAgyOutdated(c) || c == null) return
+
+    val where = if (AuthPreferences.currentRemoteMode) L.agents.bridgeUi.onYourServer else L.agents.bridgeUi.onThisPhone
+    AlertDialog(
+        // only its buttons (or Back) close it: a tap outside does not
+        onDismissRequest = { BridgeInfo.snoozeAgyUpdate() },
+        properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = false),
+        title = { Text(L.agents.bridgeUi.updateAntigravityCli, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.semantics { heading() }) },
+        text = {
+            Text(
+                L.agents.bridgeUi.agyVersionIsInstalledWhere(c.version, where, BridgeInfo.AGY_MIN_VERSION),
+                fontSize = 13.sp,
+                lineHeight = 18.sp
+            )
+        },
+        confirmButton = {
+            Button(onClick = {
+                BridgeInfo.snoozeAgyUpdate()
+                // the update starts right away (Account & CLI's Check for updates); that page then shows it running
+                if (BridgeInfo.job.value?.running != true) BridgeInfo.updateAgy(context)
+                onOpenUpdate()
+            }) { Text(L.common.update) }
+        },
+        dismissButton = { TextButton(onClick = { BridgeInfo.declineAgyUpdate(context) }) { Text(L.agents.bridgeUi.noDontAskAgain) } }
     )
 }
 
@@ -111,22 +172,22 @@ fun AgyCliCard(modifier: Modifier = Modifier) {
     val checking by BridgeInfo.checking.collectAsState()
     val remote = AuthPreferences.currentRemoteMode
     val subtle = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-    LaunchedEffect(Unit) { BridgeInfo.refreshAgyCli() }
+    if (ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(Unit) { BridgeInfo.refreshAgyCli() }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-        modifier = modifier.fillMaxWidth()
+        shape = RoundedCornerShape(16.dp),
+        color = ai.picodev.ui.settings.components.settingsCardColor(),
+        modifier = modifier.searchableSetting(SettingsSection.AGY_CLI, L.agents.bridgeUi.antigravityCliAgy, keywords = "install update version").fillMaxWidth()
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(L.agents.bridgeUi.antigravityCliAgy, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                if (checking) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text(L.agents.bridgeUi.antigravityCliAgy, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f).semantics { heading() })
+                if (checking) CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = L.common.checking }, strokeWidth = 2.dp)
                 else IconButton(onClick = { BridgeInfo.refreshAgyCli() }) { Icon(Icons.Outlined.Refresh, L.common.refresh) }
             }
             val running = job?.running == true
             when {
-                error != null -> Text(error!!, fontSize = 12.sp, color = Color.Red)
+                error != null -> Text(error!!, fontSize = 12.sp, color = Color.Red, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 cli == null -> Text(L.common.checking, fontSize = 12.5.sp, color = subtle)
                 cli!!.installed -> {
                     Text(cli!!.version.ifBlank { L.agents.bridgeUi.installedVersionUnknown }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -169,21 +230,7 @@ fun AgyCliCard(modifier: Modifier = Modifier) {
                     Text(L.agents.bridgeUi.updatedToAgyValueTheServer(it), fontSize = 12.sp, color = Ok)
                 }
             }
-            job?.let { j ->
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "${j.kind}: " + if (j.running) L.agents.bridgeUi.running else L.agents.bridgeUi.finishedExitExitcode(j.exitCode),
-                    fontSize = 12.sp,
-                    color = if (!j.running && j.exitCode != 0) Color.Red else subtle
-                )
-                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f), modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        j.log.lines().takeLast(30).joinToString("\n"),
-                        fontFamily = FontFamily.Monospace, fontSize = 10.5.sp,
-                        modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()).padding(8.dp)
-                    )
-                }
-            }
+            job?.let { j -> ai.picodev.ui.settings.agents.AgentJob(j.kind, j.running, j.exitCode, j.log) }
             Spacer(Modifier.height(6.dp))
             Text(
                 // x86_64 build on this device: the bridge installs agy's Linux build behind a launcher (hub/agy_linux_build.go)
@@ -212,12 +259,12 @@ fun AgyAccountCard(
     val cli by BridgeInfo.agyCli.collectAsState()
     val subtle = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-        modifier = modifier.fillMaxWidth()
+        shape = RoundedCornerShape(16.dp),
+        color = ai.picodev.ui.settings.components.settingsCardColor(),
+        modifier = modifier.searchableSetting(SettingsSection.AGY_ACCOUNT, L.common.account, keywords = "google sign in out login antigravity").fillMaxWidth()
     ) {
         Column(Modifier.padding(14.dp)) {
-            Text(L.common.account, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(L.common.account, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.height(6.dp))
             when {
                 entry == null -> Text(L.common.checking, fontSize = 12.5.sp, color = subtle)
@@ -242,7 +289,7 @@ fun AgyAccountCard(
                 }
                 // signing in: Check (the browser sign-in finished) or Cancel
                 entry.pending && entry.action != null -> {
-                    entry.detail?.let { Text(it, fontSize = 12.5.sp, color = subtle) }
+                    entry.detail?.let { Text(it, fontSize = 12.5.sp, color = subtle, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // tapped: shows "Checking…" until the sign-in state changes (agy needs a few seconds after the browser)
@@ -255,11 +302,32 @@ fun AgyAccountCard(
                     }
                 }
                 else -> {
-                    Text(entry.label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = entry.color)
+                    Text(entry.label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = entry.color, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     entry.detail?.let { Text(it, fontSize = 12.sp, color = subtle, maxLines = 4) }
                     Text(L.agents.bridgeUi.signInIsAvailableOnceAntigravity, fontSize = 11.5.sp, color = subtle, modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }
     }
+}
+
+/** Settings > Antigravity > Account & CLI: uninstall agy (and optionally delete ~/.gemini). */
+@Composable
+fun AgyUninstallCard(modifier: Modifier = Modifier) {
+    val cli by BridgeInfo.agyCli.collectAsState()
+    val job by BridgeInfo.job.collectAsState()
+    if (cli?.installed != true) return
+    val running = job?.running == true
+    AgentUninstallCard(
+        agentName = L.common.antigravity,
+        jobRunning = running,
+        uninstalling = running && job?.kind == "uninstall",
+        loadInfo = { BridgeInfo.agyUninstallInfo() },
+        onConfirmUninstall = { deleteData -> BridgeInfo.uninstallAgy(deleteData) },
+        modifier = modifier.searchableSetting(
+            SettingsSection.AGY_CLI,
+            L.agents.bridgeUi.uninstallAntigravityCli,
+            keywords = "uninstall remove delete free storage"
+        )
+    )
 }

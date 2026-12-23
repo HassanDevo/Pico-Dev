@@ -1,8 +1,7 @@
 package ai.picodev.ui.components
 
+import ai.picodev.data.clipboard.SafeClipboard
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -63,10 +62,8 @@ class InteractiveUiJsBridge(
     @JavascriptInterface
     fun copyToClipboard(text: String) {
         if (!touch.recent()) return
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("Interactive UI", text)
-        clipboard.setPrimaryClip(clip)
-        onToast(L.components.interactiveUiView.copiedToClipboard)
+        // runs on the page's script thread; SafeClipboard shows its error toast on the main thread
+        if (SafeClipboard.copy(context, "Interactive UI", text)) onToast(L.components.interactiveUiView.copiedToClipboard)
     }
 }
 
@@ -133,21 +130,23 @@ fun InteractiveUiView(
         else -> null
     }
 
+    val panel = messageInk()
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+            .blockMargin(6.dp),
+        shape = RoundedCornerShape(if (panel == null) 14.dp else 12.dp),
+        color = if (panel != null) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = if (panel != null) BorderStroke(.5.dp, panel.border) else BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Header Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .heightIn(min = 34.dp)
+                    .background(panel?.codeHeader ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .padding(start = 14.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -162,8 +161,9 @@ fun InteractiveUiView(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = panel?.secondary ?: MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
                     if (subtitle != null) {
@@ -221,7 +221,7 @@ fun InteractiveUiView(
                     // Reload Button
                     IconButton(
                         onClick = { reloadKey++ },
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -237,7 +237,7 @@ fun InteractiveUiView(
                             runAnyway = true
                             isFullscreen = true
                         },
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Fullscreen,
@@ -469,7 +469,8 @@ private class BlockState(val client: BlockClient) {
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun newBlockWebView(ctx: Context, origin: String, kept: Boolean, zoom: Boolean): WebView = WebView(ctx).apply {
-    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+    // no hardware layer: a WebView already draws on the GPU, and a layer of its own is one more full-size off-screen
+    // copy, made again each time the card scrolls back on screen (and redrawn whenever the page changes)
     setBackgroundColor(android.graphics.Color.TRANSPARENT)
     settings.apply {
         javaScriptEnabled = true
@@ -531,9 +532,9 @@ private class BlockClient(@Volatile var origin: String, private val kept: Boolea
         return true
     }
 
-    // the chat's view: a dead renderer would otherwise crash the app (the fullscreen view keeps WebView's default)
+    // a dead renderer would otherwise crash the app (all of its WebViews share one): the chat's view is dropped and built
+    // again by the cache; the fullscreen one is destroyed (closing it and opening it again builds a new one)
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-        if (!kept) return super.onRenderProcessGone(view, detail)
         ChatWebViewCache.onRendererGone(view)
         return true
     }
@@ -550,7 +551,7 @@ private fun installBlockBridge(view: WebView, context: Context, origin: String) 
     if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER) &&
         androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)
     ) {
-        androidx.webkit.WebViewCompat.addWebMessageListener(view, "__pdBlock", rule) { _, message, _, isMainFrame, _ ->
+        androidx.webkit.WebViewCompat.addWebMessageListener(view, "__agBlock", rule) { _, message, _, isMainFrame, _ ->
             if (!isMainFrame) return@addWebMessageListener
             val o = runCatching { org.json.JSONObject(message.data ?: "") }.getOrNull() ?: return@addWebMessageListener
             when (o.optString("m")) {
@@ -560,8 +561,8 @@ private fun installBlockBridge(view: WebView, context: Context, origin: String) 
         }
         androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
             view,
-            "window.picoDevini={showToast:function(t){__pdBlock.postMessage(JSON.stringify({m:'toast',t:String(t)}))}," +
-                "copyToClipboard:function(t){__pdBlock.postMessage(JSON.stringify({m:'copy',t:String(t)}))}};",
+            "window.picoDevini={showToast:function(t){__agBlock.postMessage(JSON.stringify({m:'toast',t:String(t)}))}," +
+                "copyToClipboard:function(t){__agBlock.postMessage(JSON.stringify({m:'copy',t:String(t)}))}};",
             rule
         )
     } else {

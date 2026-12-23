@@ -11,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -19,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import androidx.annotation.MainThread
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
@@ -31,6 +33,7 @@ import ai.picodev.data.preferences.AuthPreferences
 import ai.picodev.data.remote.AdbTunnel
 import ai.picodev.data.remote.RemoteServerManager
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +54,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.net.NetworkInterface
+import java.util.UUID
 import kotlin.coroutines.resume
 import ai.picodev.i18n.L
 
@@ -90,6 +94,8 @@ object AdbConnectManager {
         val adbBroken: String? = null,
         val refreshing: Boolean = false,
         val installing: Boolean = false,
+        val installRun: Long = 0,
+        val checkedRuntime: String? = null,
         val installLog: List<String> = emptyList(),
         val installError: String? = null,
         val devices: List<Device> = emptyList(),
@@ -102,6 +108,8 @@ object AdbConnectManager {
         val pairedOnce: Boolean = false,
         /** Turn Wireless debugging back on by itself (after a reboot or Wi-Fi drop); needs [secureSettings]. */
         val autoWireless: Boolean = false,
+        /** Minutes Wireless debugging that Pico Dev switched on may go unused before Pico Dev switches it off; 0 = never. */
+        val wirelessIdleOffMin: Int = AdbConnectManager.DEFAULT_WIRELESS_IDLE_OFF_MIN,
         /** Pico Dev holds WRITE_SECURE_SETTINGS (granted once through adb, Shizuku or root). */
         val secureSettings: Boolean = false,
         val grantingSecureSettings: Boolean = false
@@ -114,10 +122,16 @@ object AdbConnectManager {
     val state: StateFlow<State> = _state.asStateFlow()
 
     private lateinit var appContext: Context
-    private var pairingJob: Job? = null
+    @Volatile private var pairingJob: Job? = null
     private var autoConnectJob: Job? = null
     private var installJob: Job? = null
-    @Volatile private var pairingServiceRunning = false
+    // Pairing requests and notification actions are owned by the main thread. Discovery and adb run on IO.
+    private class PairingAttempt(val foreground: Boolean) {
+        val id: String = UUID.randomUUID().toString()
+        var codeJob: Job? = null
+        var stopService: (() -> Unit)? = null
+    }
+    private var activePairing: PairingAttempt? = null
 
     private val prefs get() = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -130,9 +144,12 @@ object AdbConnectManager {
                 autoReconnect = prefs.getBoolean("auto_reconnect", true),
                 pairedOnce = prefs.getBoolean("paired_once", false),
                 autoWireless = prefs.getBoolean("auto_wireless", false),
+                wirelessIdleOffMin = prefs.getInt(WIRELESS_IDLE_OFF_KEY, DEFAULT_WIRELESS_IDLE_OFF_MIN),
                 secureSettings = hasSecureSettings()
             )
         }
+        // Pico Dev switched Wireless debugging on before the app last stopped: switch it off again after the idle time
+        if (prefs.getBoolean(WIRELESS_BY_PICODEV, false)) scheduleWirelessOff()
         // adbd picks a new port each time Wireless debugging turns on (also after Wi-Fi drops)
         runCatching {
             appContext.contentResolver.registerContentObserver(
@@ -140,6 +157,8 @@ object AdbConnectManager {
                 object : ContentObserver(Handler(Looper.getMainLooper())) {
                     override fun onChange(selfChange: Boolean) {
                         if (isWirelessDebuggingOn(appContext)) maybeAutoConnect()
+                        // off (by the user, Wi-Fi or us): a later "on" is Pico Dev's only when Pico Dev switches it on again
+                        else prefs.edit().putBoolean(WIRELESS_BY_PICODEV, false).apply()
                     }
                 }
             )
@@ -271,9 +290,58 @@ object AdbConnectManager {
             return false
         }
         return runCatching { Settings.Global.putInt(appContext.contentResolver, ADB_WIFI_ENABLED, 1) }
-            .onSuccess { Log.d(TAG, "Turned Wireless debugging on") }
+            .onSuccess {
+                Log.d(TAG, "Turned Wireless debugging on")
+                prefs.edit().putBoolean(WIRELESS_BY_PICODEV, true).apply()
+                scheduleWirelessOff() // also when nothing uses adb afterwards
+            }
             .onFailure { Log.w(TAG, "Turning Wireless debugging on failed: ${it.message}") }
             .isSuccess
+    }
+
+    private const val WIRELESS_BY_PICODEV = "wireless_turned_on_by_picodev"
+    /** Wireless debugging that Pico Dev switched on goes off again after this many minutes without a tool using adb
+     *  (Settings → ADB Connect; 0 = it stays on). */
+    private const val WIRELESS_IDLE_OFF_KEY = "wireless_idle_off_min"
+    const val DEFAULT_WIRELESS_IDLE_OFF_MIN = 10
+    /** The choices offered in Settings → ADB Connect (0 = Off). */
+    val WIRELESS_IDLE_OFF_CHOICES = listOf(0, 5, 10, 15, 30, 60)
+    private var wirelessOffJob: kotlinx.coroutines.Job? = null
+
+    /** Sets the minutes for the above (0 = never) and restarts the wait with the new time. */
+    fun setWirelessIdleOff(minutes: Int) {
+        prefs.edit().putInt(WIRELESS_IDLE_OFF_KEY, minutes).apply()
+        _state.update { it.copy(wirelessIdleOffMin = minutes) }
+        if (prefs.getBoolean(WIRELESS_BY_PICODEV, false)) scheduleWirelessOff() else cancelWirelessOff()
+    }
+
+    @Synchronized
+    private fun cancelWirelessOff() {
+        wirelessOffJob?.cancel()
+        wirelessOffJob = null
+    }
+
+    /**
+     * Wireless debugging stays reachable for everyone on the Wi-Fi (paired keys only, but a leaked adbkey is enough):
+     * when Pico Dev switched it on, it switches it off again once tools have not used adb for a while. When the user
+     * switched it on themselves, it is left alone.
+     */
+    @Synchronized
+    private fun scheduleWirelessOff() {
+        wirelessOffJob?.cancel()
+        wirelessOffJob = null
+        val minutes = prefs.getInt(WIRELESS_IDLE_OFF_KEY, DEFAULT_WIRELESS_IDLE_OFF_MIN)
+        if (minutes <= 0) return // the user chose Off: it stays on
+        wirelessOffJob = scope.launch {
+            delay(minutes * 60_000L)
+            if (!prefs.getBoolean(WIRELESS_BY_PICODEV, false)) return@launch
+            prefs.edit().putBoolean(WIRELESS_BY_PICODEV, false).apply()
+            if (isWirelessDebuggingOn(appContext) && hasSecureSettings()) {
+                runCatching { Settings.Global.putInt(appContext.contentResolver, ADB_WIFI_ENABLED, 0) }
+                    .onSuccess { Log.d(TAG, "Turned Wireless debugging off again (idle)") }
+                    .onFailure { Log.w(TAG, "Turning Wireless debugging off failed: ${it.message}") }
+            }
+        }
     }
 
     private fun report(message: String, isError: Boolean = false) =
@@ -304,10 +372,10 @@ object AdbConnectManager {
 
     private suspend fun serverShell(command: String, timeoutSeconds: Long, onLine: ((String) -> Unit)?): LocalCommandResult = withContext(Dispatchers.IO) {
         val s = RemoteServerManager.controlSession()
-            ?: return@withContext LocalCommandResult(255, "SSH to the server is not connected. Check Settings > Servers.", 0)
+            ?: return@withContext LocalCommandResult(255, L.settings.setup.serverMissing, 0)
         val started = System.currentTimeMillis()
         val (code, out) = runCatching { RemoteServerManager.exec(s, "( $command ) < /dev/null", timeoutSeconds * 1000) }
-            .getOrElse { 255 to (it.message ?: "SSH error") }
+            .getOrElse { 255 to (it.message ?: L.settings.setup.serverFailure) }
         if (onLine != null) out.lineSequence().forEach(onLine)
         LocalCommandResult(code, out, System.currentTimeMillis() - started)
     }
@@ -322,6 +390,28 @@ object AdbConnectManager {
 
     // `timeout` keeps a stuck adb from blocking the output reader forever
     private suspend fun adb(args: String, seconds: Int = 20) = shell("timeout $seconds adb $args", seconds + 5L)
+
+    private fun currentRuntime() = if (remote) "server" else chroot?.path ?: "termux"
+
+    /** Invalidate results from another environment without launching adb or requesting root. */
+    fun reconcileAccess() {
+        val runtime = currentRuntime()
+        val granted = hasSecureSettings()
+        _state.update {
+            if (it.checkedRuntime != null && it.checkedRuntime != runtime && !it.installing && it.busy == null) {
+                it.copy(adbInstalled = null, adbVersion = null, adbBroken = null, devices = emptyList(),
+                    installLog = emptyList(), installError = null, checkedRuntime = null, secureSettings = granted)
+            } else it.copy(secureSettings = granted)
+        }
+    }
+
+    /** Only monitor an established local connection. No implicit remote or elevated shell. */
+    suspend fun refreshConnectedDevices() {
+        if (remote || inChroot || _state.value.connectedDevice == null) return
+        val previous = _state.value.devices
+        val devices = listDevices()
+        if (!remote && !inChroot) _state.update { if (it.devices == previous) it.copy(devices = devices) else it }
+    }
 
     /** [quiet] skips the spinner, for background re-checks. */
     fun refresh(quiet: Boolean = false) = scope.launch {
@@ -351,12 +441,14 @@ object AdbConnectManager {
     }
 
     private suspend fun refreshNow() {
+        val runtime = currentRuntime()
         // Run adb itself: a present binary can still fail to start ("CANNOT LINK EXECUTABLE")
         val found = shell("command -v adb >/dev/null 2>&1 || exit 127; adb version", 15)
         val output = found.output.trim()
         val works = found.exitCode == 0 && output.startsWith("Android Debug Bridge")
-        val broken = if (!works && found.exitCode != 127) output.ifBlank { "adb exited with code ${found.exitCode}" }.take(600) else null
-        _state.update { it.copy(adbInstalled = works, adbBroken = broken, adbVersion = output.lineSequence().firstOrNull()?.takeIf { works }) }
+        val broken = if (!works && found.exitCode != 127) output.ifBlank { L.settings.setup.adbExit(found.exitCode) }.take(600) else null
+        if (runtime != currentRuntime()) return
+        _state.update { it.copy(checkedRuntime = runtime, adbInstalled = works, adbBroken = broken, adbVersion = output.lineSequence().firstOrNull()?.takeIf { works }) }
         if (!works) {
             _state.update { it.copy(devices = emptyList()) }
             return
@@ -373,10 +465,10 @@ object AdbConnectManager {
             .mapNotNull { line -> line.split(Regex("\\s+")).takeIf { it.size >= 2 }?.let { Device(it[0], it[1]) } }
             .toList()
 
-    fun installAdb() {
+    @Synchronized fun installAdb() {
         if (installJob?.isActive == true) return
         installJob = scope.launch {
-            _state.update { it.copy(installing = true, installLog = emptyList(), installError = null) }
+            _state.update { it.copy(installRun = it.installRun + 1, installing = true, installLog = emptyList(), installError = null) }
             if (remote) {
                 appendInstallLog(L.adb.connectManager.installingAdbOnTheServer)
                 val r = AdbTunnel.installServerAdb()
@@ -422,8 +514,8 @@ object AdbConnectManager {
         _state.update { it.copy(installLog = (it.installLog + line).takeLast(400)) }
 
     /** Connects to [port], or finds this device's Wireless debugging port over mDNS when [port] is null. */
-    fun connect(port: Int?) {
-        if (_state.value.busy != null) return
+    @Synchronized fun connect(port: Int?) {
+        if (_state.value.busy != null || connectJob?.isActive == true) return
         connectJob = scope.launch { connectNow(port, quiet = false) }
     }
 
@@ -458,12 +550,19 @@ object AdbConnectManager {
         }
         val host = _state.value.host
         try {
+            var searchError: String? = null
             val target = port ?: run {
                 _state.update { it.copy(busy = L.adb.connectManager.lookingForTheWirelessDebuggingPort) }
-                withTimeoutOrNull(25_000) { localServicePorts(CONNECT_SERVICE).first() }
+                withTimeoutOrNull(25_000) {
+                    // Android can refuse the Wi-Fi search (e.g. no local network permission): report it, don't crash
+                    try { localServicePorts(CONNECT_SERVICE).first() }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { searchError = e.message ?: L.adb.connectManager.mdnsDiscoveryFailed; null }
+                }
             }
             if (target == null) {
-                if (!quiet) report(L.adb.connectManager.couldntFindTheWirelessDebuggingPort, true)
+                // a refused search is shown even when quiet: the user has to change a setting to fix it
+                searchError?.let { report(it, true) } ?: run { if (!quiet) report(L.adb.connectManager.couldntFindTheWirelessDebuggingPort, true) }
                 return false
             }
             _state.update { it.copy(busy = L.adb.connectManager.connectingToHostTarget(host, target)) }
@@ -490,12 +589,15 @@ object AdbConnectManager {
     /** The connected device, connecting first when it was paired and Wireless debugging is on. Null when adb isn't usable. */
     suspend fun ensureConnected(): Device? {
         if (!::appContext.isInitialized) return null
+        // each use of adb by a tool restarts the idle time of a Wireless debugging Pico Dev switched on
+        if (prefs.getBoolean(WIRELESS_BY_PICODEV, false)) scheduleWirelessOff()
         refreshNow()
         _state.value.connectedDevice?.let { return it }
         if (_state.value.adbInstalled != true || !_state.value.pairedOnce) return null
         if (!isWirelessDebuggingOn(appContext)) {
             if (!maybeTurnOnWireless()) return null
             // adbd needs a moment to come up (and Android may still ask about this Wi-Fi network)
+            scheduleWirelessOff()
             withTimeoutOrNull(8_000) { while (!isWirelessDebuggingOn(appContext)) delay(250) } ?: return null
             delay(1500)
         }
@@ -526,35 +628,91 @@ object AdbConnectManager {
 
     // ---------------- pairing ----------------
 
-    fun startPairing(context: Context) {
-        if (pairingJob?.isActive == true) return
+    @MainThread fun startPairing(context: Context): Boolean {
+        if (pairingJob?.isActive == true) return true
+        stopPairing()
+        val attempt = PairingAttempt(foreground = true)
+        activePairing = attempt
         _state.update { it.copy(pairing = Pairing.Searching, message = null) }
-        pairingServiceRunning = true
-        ContextCompat.startForegroundService(context, Intent(context, AdbPairingService::class.java))
+        try {
+            val intent = Intent(context, AdbPairingService::class.java)
+                .setAction(AdbPairingService.ACTION_START)
+                .putExtra(AdbPairingService.EXTRA_ATTEMPT, attempt.id)
+                .putExtra(AdbPairingService.EXTRA_NOTIFICATION, pairingNotification(context, attempt.id))
+            ContextCompat.startForegroundService(context, intent)
+        } catch (e: RuntimeException) {
+            pairingServiceStartFailed(attempt.id, e)
+            return false
+        }
         pairingJob = scope.launch {
             launch {
                 delay(10 * 60_000L)
-                if (_state.value.pairing !is Pairing.InProgress) stopPairing(context)
+                withContext(Dispatchers.Main.immediate) {
+                    if (activePairing === attempt && _state.value.pairing !is Pairing.InProgress) stopPairing()
+                }
             }
             // The pairing dialog advertises a fresh port each time it opens; always use the newest
-            runCatching {
+            try {
                 localServicePorts(PAIRING_SERVICE).collect { port ->
-                    if (_state.value.pairing !is Pairing.InProgress) setPairing(Pairing.Ready(port))
+                    withContext(Dispatchers.Main.immediate) {
+                        if (activePairing === attempt && _state.value.pairing !is Pairing.InProgress) {
+                            setPairing(Pairing.Ready(port))
+                        }
+                    }
                 }
-            }.onFailure { if (it !is kotlinx.coroutines.CancellationException) setPairing(Pairing.Failed(it.message ?: L.adb.connectManager.mdnsDiscoveryFailed, null)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (activePairing === attempt && _state.value.pairing !is Pairing.InProgress) {
+                        setPairing(Pairing.Failed(e.message ?: L.adb.connectManager.mdnsDiscoveryFailed, null))
+                    }
+                }
+            }
         }
+        return true
     }
 
-    fun stopPairing(context: Context) {
-        pairingServiceRunning = false
+    @MainThread fun stopPairing() {
+        val attempt = activePairing
+        activePairing = null
+        attempt?.codeJob?.cancel()
         pairingJob?.cancel()
         pairingJob = null
         _state.update { if (it.pairing is Pairing.Paired) it else it.copy(pairing = Pairing.Idle) }
-        context.stopService(Intent(context, AdbPairingService::class.java))
+        attempt?.stopService?.invoke()
+    }
+
+    @MainThread internal fun attachPairingService(id: String, stop: () -> Unit): Boolean {
+        val attempt = activePairing ?: return false
+        if (attempt.id != id || !attempt.foreground) return false
+        attempt.stopService = stop
+        // Discovery may have found the port before the service could post its initial notification.
+        setPairing(_state.value.pairing)
+        return true
+    }
+
+    @MainThread internal fun isPairingAttempt(id: String?) = id != null && activePairing?.id == id
+
+    @MainThread internal fun pairingServiceStartFailed(id: String, error: RuntimeException) {
+        Log.w(TAG, "Pairing service could not go foreground", error)
+        if (isPairingAttempt(id)) {
+            stopPairing()
+            setPairing(Pairing.Failed(error.message ?: L.adb.connectManager.pairingFailed, null))
+        }
+    }
+
+    @MainThread internal fun pairingServiceDestroyed(id: String) {
+        if (isPairingAttempt(id)) {
+            activePairing?.stopService = null
+            stopPairing()
+        }
     }
 
     /** Takes what was typed in the notification: the 6-digit code, or "port code" when no port was found. */
-    fun submitPairingCode(context: Context, input: String) {
+    @MainThread internal fun submitPairingCode(input: String) {
+        val attempt = activePairing ?: return
+        if (attempt.codeJob?.isActive == true) return
         val numbers = Regex("\\d+").findAll(input).map { it.value }.toList()
         val current = _state.value.pairing
         val knownPort = (current as? Pairing.Ready)?.port ?: (current as? Pairing.Failed)?.port
@@ -571,50 +729,80 @@ object AdbConnectManager {
             setPairing(Pairing.Failed(L.adb.connectManager.pairingPortNotFoundYetTap, null))
             return
         }
-        pair(context, port, code)
+        pair(attempt, port, code)
     }
 
     /** Pairs with a port and code typed in the app (the manual fallback). */
-    fun pairManually(context: Context, port: Int, code: String) {
-        if (_state.value.pairing is Pairing.InProgress) return
-        pair(context, port, code.trim())
+    @MainThread fun pairManually(port: Int, code: String) {
+        val attempt = activePairing ?: PairingAttempt(foreground = false).also { activePairing = it }
+        if (attempt.codeJob?.isActive == true) return
+        pair(attempt, port, code.trim())
     }
 
-    private fun pair(context: Context, port: Int, code: String) = scope.launch {
+    private fun pair(attempt: PairingAttempt, port: Int, code: String) {
         setPairing(Pairing.InProgress(port))
+        attempt.codeJob = scope.launch { completePairing(attempt, port, code) }
+    }
+
+    private suspend fun completePairing(attempt: PairingAttempt, port: Int, code: String) {
         val host = _state.value.host
-        val out = if (remote) AdbTunnel.pairServer(appContext, code, port).fold({ "Successfully paired" }, { it.message ?: L.adb.connectManager.pairingFailed })
-        else adb("pair $host:$port $code", 25).output.trim()
+        val out = try {
+            if (remote) AdbTunnel.pairServer(appContext, code, port).fold({ "Successfully paired" }, { it.message ?: L.adb.connectManager.pairingFailed })
+            else adb("pair $host:$port $code", 25).output.trim()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.message ?: L.adb.connectManager.pairingFailed
+        }
         if (!out.contains("Successfully paired")) {
             // Ubuntu 22.04's adb (29) has no `adb pair`: Wi-Fi pairing needs adb 30 or newer
-            if (out.contains("unknown command", ignoreCase = true)) {
-                setPairing(Pairing.Failed(L.adb.connectManager.thisAdbIsTooOldTo, port))
-                return@launch
+            val failure = if (out.contains("unknown command", ignoreCase = true)) {
+                L.adb.connectManager.thisAdbIsTooOldTo
+            } else {
+                val reason = out.replace(code, "••••••").lineSequence().lastOrNull { it.isNotBlank() }?.removePrefix("error: ") ?: L.adb.connectManager.noResponseFromAdb
+                L.adb.connectManager.reasonCheckTheCodeAndTry(reason)
             }
-            val reason = out.lineSequence().lastOrNull { it.isNotBlank() }?.removePrefix("error: ") ?: L.adb.connectManager.noResponseFromAdb
-            setPairing(Pairing.Failed(L.adb.connectManager.reasonCheckTheCodeAndTry(reason), port))
-            return@launch
+            withContext(Dispatchers.Main.immediate) {
+                if (activePairing === attempt) setPairing(Pairing.Failed(failure, port))
+            }
+            return
         }
-        prefs.edit().putBoolean("paired_once", true).apply()
-        _state.update { it.copy(pairedOnce = true) }
-        setPairing(Pairing.Paired)
-        pairingJob?.cancel()
-        pairingJob = null
-        val connected = connectNow(null, quiet = true)
-        val device = _state.value.connectedDevice?.serial
-        postResult(
-            if (connected) L.adb.connectManager.adbConnected else L.adb.connectManager.adbPaired,
-            if (connected) L.adb.connectManager.connectedToDeviceUseAdbIn(device) else L.adb.connectManager.pairedOpenPicoDevSettingsAdbConnect
-        )
-        if (!connected) report(L.adb.connectManager.pairedButCouldntFindTheWireless, true)
-        if (pairingServiceRunning) stopPairing(context)
+        val paired = withContext(Dispatchers.Main.immediate) {
+            if (activePairing !== attempt) return@withContext false
+            prefs.edit().putBoolean("paired_once", true).apply()
+            _state.update { it.copy(pairedOnce = true) }
+            setPairing(Pairing.Paired)
+            pairingJob?.cancel()
+            pairingJob = null
+            true
+        }
+        if (!paired) return
+        val connected = try {
+            connectNow(null, quiet = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not connect after pairing", e)
+            false
+        }
+        withContext(Dispatchers.Main.immediate) {
+            if (activePairing !== attempt) return@withContext
+            val device = _state.value.connectedDevice?.serial
+            postResult(
+                if (connected) L.adb.connectManager.adbConnected else L.adb.connectManager.adbPaired,
+                if (connected) L.adb.connectManager.connectedToDeviceUseAdbIn(device) else L.adb.connectManager.pairedOpenPicoDevSettingsAdbConnect
+            )
+            if (!connected) report(L.adb.connectManager.pairedButCouldntFindTheWireless, true)
+            attempt.codeJob = null
+            stopPairing()
+        }
     }
 
     private fun setPairing(pairing: Pairing) {
         _state.update { it.copy(pairing = pairing) }
-        if (pairingServiceRunning) {
-            runCatching { notificationManager().notify(PAIRING_NOTIFICATION_ID, pairingNotification(appContext)) }
-        }
+        val attempt = activePairing ?: return
+        if (attempt.stopService == null) return
+        runCatching { notificationManager().notify(PAIRING_NOTIFICATION_ID, pairingNotification(appContext, attempt.id)) }
     }
 
     // ---------------- mDNS ----------------
@@ -634,7 +822,11 @@ object AdbConnectManager {
             override fun onServiceLost(info: NsdServiceInfo) {}
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { close(IllegalStateException("mDNS discovery failed ($errorCode)")) }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                // 7 = FAILURE_PERMISSION_DENIED (Android 17+): the user hasn't allowed searching the local network
+                val message = if (errorCode == 7) L.adb.connectManager.wifiSearchNotAllowed else "mDNS discovery failed ($errorCode)"
+                close(IllegalStateException(message))
+            }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
         }
         nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
@@ -668,7 +860,7 @@ object AdbConnectManager {
         )
     }
 
-    fun pairingNotification(context: Context): android.app.Notification {
+    internal fun pairingNotification(context: Context, attemptId: String): android.app.Notification {
         ensureChannel(context)
         val pairing = _state.value.pairing
         val (title, text) = when (pairing) {
@@ -679,7 +871,7 @@ object AdbConnectManager {
             else -> L.adb.connectManager.waitingForPairingCode to L.adb.connectManager.openWirelessDebuggingPairDeviceWith
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_picodev)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -690,7 +882,7 @@ object AdbConnectManager {
             .setContentIntent(PendingIntent.getActivity(context, 0,
                 Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).putExtra(":settings:fragment_args_key", "toggle_adb_wireless"),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .addAction(0, L.common.stop, servicePendingIntent(context, AdbPairingService.ACTION_STOP, 1, mutable = false))
+            .addAction(0, L.common.stop, servicePendingIntent(context, AdbPairingService.ACTION_STOP, attemptId, 1, mutable = false))
         if (pairing is Pairing.InProgress || pairing is Pairing.Paired) {
             builder.setProgress(0, 0, true)
         } else {
@@ -700,7 +892,7 @@ object AdbConnectManager {
                 .setLabel(if (hasPort) L.adb.connectManager.n6DigitPairingCode else L.adb.connectManager.portAndCodeEG37123)
                 .build()
             builder.addAction(
-                NotificationCompat.Action.Builder(0, label, servicePendingIntent(context, AdbPairingService.ACTION_CODE, 2, mutable = true))
+                NotificationCompat.Action.Builder(0, label, servicePendingIntent(context, AdbPairingService.ACTION_CODE, attemptId, 2, mutable = true))
                     .addRemoteInput(input)
                     .setAllowGeneratedReplies(false)
                     .build()
@@ -709,13 +901,16 @@ object AdbConnectManager {
         return builder.build()
     }
 
-    private fun servicePendingIntent(context: Context, action: String, requestCode: Int, mutable: Boolean): PendingIntent {
+    private fun servicePendingIntent(context: Context, action: String, attemptId: String, requestCode: Int, mutable: Boolean): PendingIntent {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or when {
             mutable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> PendingIntent.FLAG_MUTABLE
             mutable -> 0
             else -> PendingIntent.FLAG_IMMUTABLE
         }
-        return PendingIntent.getService(context, requestCode, Intent(context, AdbPairingService::class.java).setAction(action), flags)
+        val intent = Intent(context, AdbPairingService::class.java).setAction(action)
+            .setData(Uri.fromParts("picodev-adb-pairing", attemptId, null))
+            .putExtra(AdbPairingService.EXTRA_ATTEMPT, attemptId)
+        return PendingIntent.getService(context, requestCode, intent, flags)
     }
 
     private fun postResult(title: String, text: String) = runCatching {
@@ -723,7 +918,7 @@ object AdbConnectManager {
         notificationManager().notify(
             RESULT_NOTIFICATION_ID,
             NotificationCompat.Builder(appContext, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_notif_picodev)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
