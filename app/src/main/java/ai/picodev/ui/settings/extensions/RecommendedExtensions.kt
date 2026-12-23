@@ -15,7 +15,7 @@ data class RecommendedSkillRepo(
 
 /**
  * An MCP server that the MCP pages suggest. [transport] is "http" (the server lives at [url]) or "stdio"
- * (the agent starts [command] with [args]).
+ * (the agent starts [command] with [args]). [headers] (http) and [env] (stdio) carry API key placeholders.
  */
 data class RecommendedMcp(
     val id: String,
@@ -25,7 +25,8 @@ data class RecommendedMcp(
     val url: String = "",
     val command: String = "",
     val args: List<String> = emptyList(),
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val env: Map<String, String> = emptyMap()
 )
 
 /** Curated skill repositories, offered as chips in the skills importer (no subpath: the whole repository). */
@@ -50,7 +51,20 @@ val MCP_SERVERS = listOf(
     RecommendedMcp("sequential-thinking", "settings.recommended.mcp.sequentialThinking", "settings.recommended.mcp.sequentialThinkingHint", "stdio",
         command = "npx", args = listOf("-y", "@modelcontextprotocol/server-sequential-thinking")),
     RecommendedMcp("repomix", "settings.recommended.mcp.repomix", "settings.recommended.mcp.repomixHint", "stdio",
-        command = "npx", args = listOf("-y", "repomix", "--mcp"))
+        command = "npx", args = listOf("-y", "repomix", "--mcp")),
+    // second batch
+    RecommendedMcp("github", "settings.recommended.mcp.github", "settings.recommended.mcp.githubHint", "http",
+        url = "https://api.githubcopilot.com/mcp/", headers = mapOf("Authorization" to "Bearer ")),
+    RecommendedMcp("sentry", "settings.recommended.mcp.sentry", "settings.recommended.mcp.sentryHint", "http",
+        url = "https://mcp.sentry.dev/mcp"),
+    RecommendedMcp("tavily", "settings.recommended.mcp.tavily", "settings.recommended.mcp.tavilyHint", "stdio",
+        command = "npx", args = listOf("-y", "tavily-mcp"), env = mapOf("TAVILY_API_KEY" to "")),
+    RecommendedMcp("firecrawl", "settings.recommended.mcp.firecrawl", "settings.recommended.mcp.firecrawlHint", "stdio",
+        command = "npx", args = listOf("-y", "firecrawl-mcp"), env = mapOf("FIRECRAWL_API_KEY" to "")),
+    RecommendedMcp("exa", "settings.recommended.mcp.exa", "settings.recommended.mcp.exaHint", "stdio",
+        command = "npx", args = listOf("-y", "exa-mcp-server"), env = mapOf("EXA_API_KEY" to "")),
+    RecommendedMcp("brave-search", "settings.recommended.mcp.braveSearch", "settings.recommended.mcp.braveSearchHint", "stdio",
+        command = "npx", args = listOf("-y", "@brave/brave-search-mcp-server", "--transport", "stdio"), env = mapOf("BRAVE_API_KEY" to ""))
 )
 
 /**
@@ -87,5 +101,17 @@ fun recommendedText(key: String): String = when (key) {
     "settings.recommended.mcp.sequentialThinkingHint" -> L.settings.recommended.mcp.sequentialThinkingHint
     "settings.recommended.mcp.repomix" -> L.settings.recommended.mcp.repomix
     "settings.recommended.mcp.repomixHint" -> L.settings.recommended.mcp.repomixHint
+    "settings.recommended.mcp.github" -> L.settings.recommended.mcp.github
+    "settings.recommended.mcp.githubHint" -> L.settings.recommended.mcp.githubHint
+    "settings.recommended.mcp.sentry" -> L.settings.recommended.mcp.sentry
+    "settings.recommended.mcp.sentryHint" -> L.settings.recommended.mcp.sentryHint
+    "settings.recommended.mcp.tavily" -> L.settings.recommended.mcp.tavily
+    "settings.recommended.mcp.tavilyHint" -> L.settings.recommended.mcp.tavilyHint
+    "settings.recommended.mcp.firecrawl" -> L.settings.recommended.mcp.firecrawl
+    "settings.recommended.mcp.firecrawlHint" -> L.settings.recommended.mcp.firecrawlHint
+    "settings.recommended.mcp.exa" -> L.settings.recommended.mcp.exa
+    "settings.recommended.mcp.exaHint" -> L.settings.recommended.mcp.exaHint
+    "settings.recommended.mcp.braveSearch" -> L.settings.recommended.mcp.braveSearch
+    "settings.recommended.mcp.braveSearchHint" -> L.settings.recommended.mcp.braveSearchHint
     else -> key
 }

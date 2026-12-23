@@ -268,13 +268,19 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
         Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.repomix, page = "MCP")
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.repomix, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.github, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.sentry, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.tavily, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.firecrawl, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.exa, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.braveSearch, page = "MCP")
     )
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
         DshMcpPreset(
             tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
             if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
-            if (m.transport == "stdio") DshMcpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "))
+            if (m.transport == "stdio") DshMcpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "), env = dshEnvLines(m.env))
             else DshMcpDraft(name = m.id, url = m.url, headers = dshHeaderLines(m.headers))
         )
     }

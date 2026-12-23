@@ -89,6 +89,9 @@ private class OpenCodeMcpPreset(val tag: Modifier, val name: String, val subtitl
 
 private fun lines(map: Map<String, String>) = map.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 
+/** Environment entries as "KEY=value" lines (the dialog reads them back with [parsePairs]). */
+private fun envLines(map: Map<String, String>) = map.entries.joinToString("\n") { "${it.key}=${it.value}" }
+
 /** "Key: value" / "KEY=value" lines → map (blank lines skipped). */
 private fun parsePairs(text: String, sep: Char): Map<String, String> =
     text.lines().map { it.trim() }.filter { it.isNotEmpty() && it.contains(sep) }
@@ -152,13 +155,19 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
         Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.repomix, page = "MCP")
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.repomix, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.github, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.sentry, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.tavily, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.firecrawl, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.exa, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.braveSearch, page = "MCP")
     )
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
         OpenCodeMcpPreset(
             tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
             if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
-            if (m.transport == "stdio") McpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "))
+            if (m.transport == "stdio") McpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "), env = envLines(m.env))
             else McpDraft(name = m.id, url = m.url, headers = lines(m.headers))
         )
     }

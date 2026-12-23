@@ -134,13 +134,19 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
         Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.repomix, page = "MCP")
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.repomix, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.github, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.sentry, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.tavily, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.firecrawl, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.exa, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.braveSearch, page = "MCP")
     )
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
         ClaudeMcpPreset(
             tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
             if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
-            if (m.transport == "stdio") ClaudeMcpAddRequest(name = m.id, transport = "stdio", command = m.command, args = m.args)
+            if (m.transport == "stdio") ClaudeMcpAddRequest(name = m.id, transport = "stdio", command = m.command, args = m.args, env = m.env)
             else ClaudeMcpAddRequest(name = m.id, transport = "http", url = m.url, headers = m.headers)
         )
     }

@@ -13679,7 +13679,19 @@
     "settings.recommended.mcp.sequentialThinking": "Sequential Thinking",
     "settings.recommended.mcp.sequentialThinkingHint": "Break hard problems into steps",
     "settings.recommended.mcp.repomix": "Repomix",
-    "settings.recommended.mcp.repomixHint": "Pack a whole repository into one file"
+    "settings.recommended.mcp.repomixHint": "Pack a whole repository into one file",
+    "settings.recommended.mcp.github": "GitHub",
+    "settings.recommended.mcp.githubHint": "Issues, pull requests and code search",
+    "settings.recommended.mcp.sentry": "Sentry",
+    "settings.recommended.mcp.sentryHint": "Errors, issues and project context",
+    "settings.recommended.mcp.tavily": "Tavily",
+    "settings.recommended.mcp.tavilyHint": "Web search built for agents",
+    "settings.recommended.mcp.firecrawl": "Firecrawl",
+    "settings.recommended.mcp.firecrawlHint": "Scrape and crawl websites",
+    "settings.recommended.mcp.exa": "Exa",
+    "settings.recommended.mcp.exaHint": "Semantic web search",
+    "settings.recommended.mcp.braveSearch": "Brave Search",
+    "settings.recommended.mcp.braveSearchHint": "Web and local search"
   },
   "notes": {
     "settings.language.aiOff": "Segmented button: the agent picks its reply language",

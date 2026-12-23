@@ -93,13 +93,19 @@ internal fun AntigravityMcp(
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.deepwiki),
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.memory),
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.sequentialThinking),
-                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.repomix)
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.repomix),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.github),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.sentry),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.tavily),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.firecrawl),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.exa),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.braveSearch)
             )
             val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
                 McpPreset(
                     tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
                     if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
-                    if (m.transport == "stdio") McpServerSpec(serverName = m.id, command = m.command, args = m.args)
+                    if (m.transport == "stdio") McpServerSpec(serverName = m.id, command = m.command, args = m.args, env = m.env)
                     else McpServerSpec(serverName = m.id, serverUrl = m.url, headers = m.headers)
                 )
             }
