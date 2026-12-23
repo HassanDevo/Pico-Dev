@@ -859,7 +859,7 @@ private fun SessionSurface(
 }
 
 @Composable
-private fun RowScope.SessionTitle(
+internal fun RowScope.SessionTitle(
     title: String, selected: Boolean, subtitle: String?, status: String? = null,
     statusColor: Color = MaterialTheme.colorScheme.primary
 ) {
@@ -1276,7 +1276,8 @@ internal fun ChatHeaderActionsMenu(
     deleteTarget?.let { target ->
         DeleteChatDialog(target, onDismiss = { deleteTarget = null }, onDelete = onDeleteConversation)
     }
-    val windowHeight = chatMenuWindowSize().height
+    val reserved = ai.picodev.ui.components.embeddedTabClearance()
+    val windowHeight = chatMenuWindowSize().height - with(LocalDensity.current) { reserved.roundToPx() }
     val halfWindow = with(LocalDensity.current) { windowHeight.toDp() / 2 }
     ChatDropdownMenu(
         anchor = anchor,
