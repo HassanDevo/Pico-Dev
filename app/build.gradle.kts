@@ -63,6 +63,8 @@ val netcapArch = if (isX86) "amd64" else "arm64"
 // the pinned file of this APK's CPU: only builds that download the engine need it (checkNetcapPin)
 val netcapAsset = (netcapPin["assets"] as? Map<*, *>)?.get(netcapArch) as? Map<*, *>
 val netcapSha256 = netcapAsset?.get("sha256") as? String
+// the executable's hash: the release workflow writes it with the archive's (empty until it does)
+val netcapBinarySha256 = netcapAsset?.get("binarySha256") as? String ?: ""
 val netcapSize = (netcapAsset?.get("size") as? Number)?.toLong() ?: 0L
 val netcapUrl = "https://github.com/HassanDevo/Pico-Dev/releases/download/netcap-v$netcapVersion/netcap-$netcapVersion-android-$netcapArch.xz"
 
@@ -97,6 +99,8 @@ android {
         buildConfigField("String", "NETCAP_VERSION", "\"$netcapVersion\"")
         buildConfigField("String", "NETCAP_URL", "\"$netcapUrl\"")
         buildConfigField("String", "NETCAP_SHA256", "\"${netcapSha256 ?: ""}\"")
+        // the packed executable's SHA-256 (NetcapBinary checks it before every engine start)
+        buildConfigField("String", "NETCAP_BINARY_SHA256", "\"$netcapBinarySha256\"")
         buildConfigField("long", "NETCAP_SIZE", "${netcapSize}L")
         buildConfigField("boolean", "IS_BETA", "$isBetaBuild")
         buildConfigField("boolean", "IS_ALPHA", "$isAlphaBuild")
@@ -560,7 +564,10 @@ abstract class LinuxBridgeAssetTask : DefaultTask() {
     }
 }
 
-/** The Network Interceptor engine for the builds that pack it, xz-compressed into <outputDir>/bin/netcap.xz. */
+/**
+ * The Network Interceptor engine for the builds that pack it: xz-compressed into <outputDir>/bin/netcap.xz, with the
+ * executable's SHA-256 in <outputDir>/bin/netcap.sha256 (NetcapBinary checks the installed engine against it).
+ */
 abstract class NetcapAssetTask : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
@@ -574,11 +581,23 @@ abstract class NetcapAssetTask : DefaultTask() {
         val bin = outputDir.get().asFile.resolve("bin")
         bin.deleteRecursively()
         bin.mkdirs()
-        val xz = ProcessBuilder("xz", "-6", "-T1", "-c", rawEngine.get().asFile.absolutePath)
+        val raw = rawEngine.get().asFile
+        val xz = ProcessBuilder("xz", "-6", "-T1", "-c", raw.absolutePath)
             .redirectOutput(File(bin, "netcap.xz"))
             .redirectError(ProcessBuilder.Redirect.INHERIT)
             .start()
-        if (xz.waitFor() != 0) throw GradleException("xz failed to compress ${rawEngine.get().asFile}")
+        if (xz.waitFor() != 0) throw GradleException("xz failed to compress $raw")
+        // the hash of the executable packed above (xz keeps its bytes), so the app never trusts a replaced file
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        raw.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        File(bin, "netcap.sha256").writeText(digest.digest().joinToString("") { "%02x".format(it) })
     }
 }
 

@@ -271,7 +271,7 @@ object NetcapManager {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val packed = bundled(context)
         // The executable's hash comes from the packed asset, or from the verified download that installed it.
-        val expected = if (packed) bundledSha(context) else prefs.getString(KEY_BINARY_SHA256, null)
+        val expected = if (packed) NetcapBinary.bundledSha(context) else prefs.getString(KEY_BINARY_SHA256, null)
             ?.takeIf { prefs.getString(KEY_INSTALLED, null) == pinned }
         val target = if (expected != null) {
             binary.ensure(expected) { tmp ->
@@ -299,30 +299,6 @@ object NetcapManager {
         prefs.edit().putString(KEY_INSTALLED, if (packed) "bundled" else pinned)
             .putString(KEY_BINARY_SHA256, sha256(target)).remove("binary_from").apply()
         return target
-    }
-
-    /** SHA-256 of the engine packed into this build: the asset's stored hash, or computed from the asset. */
-    @Volatile private var bundledHash: String? = null
-
-    private fun bundledSha(context: Context): String {
-        bundledHash?.let { return it }
-        val stored = runCatching {
-            context.assets.open("bin/netcap.sha256").bufferedReader().use { it.readText().trim() }
-        }.getOrNull()
-        val sha = stored?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: run {
-            val md = java.security.MessageDigest.getInstance("SHA-256")
-            org.tukaani.xz.XZInputStream(java.io.BufferedInputStream(context.assets.open("bin/$ASSET"), 64 * 1024)).use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    md.update(buf, 0, n)
-                }
-            }
-            md.digest().joinToString("") { "%02x".format(it) }
-        }
-        bundledHash = sha
-        return sha
     }
 
     private fun sha256(file: File): String {

@@ -1,5 +1,9 @@
 package ai.picodev.data.netcap
 
+import ai.picodev.BuildConfig
+import android.content.Context
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -41,5 +45,44 @@ internal class NetcapBinary(private val binDir: File) {
         }
     } catch (_: IOException) {
         false
+    }
+
+    companion object {
+        private const val ASSET = "netcap.xz"
+        private val SHA256 = Regex("[0-9a-f]{64}")
+
+        /** The packed engine doesn't change while the app runs. */
+        @Volatile private var cachedBundledSha: String? = null
+
+        /**
+         * SHA-256 of the engine packed into this build: the hash next to bin/netcap.xz (written when it was packed),
+         * else the build's pin (BuildConfig.NETCAP_BINARY_SHA256, from netcap/release.json), else computed from the
+         * archive. The packed hash goes first because a locally built engine (debug: version "-local") differs from
+         * the published one the pin describes.
+         */
+        fun bundledSha(context: Context): String {
+            cachedBundledSha?.let { return it }
+            val stored = runCatching {
+                context.assets.open("bin/netcap.sha256").bufferedReader().use { it.readText().trim() }
+            }.getOrNull()?.takeIf { it.matches(SHA256) }
+            val pinned = BuildConfig.NETCAP_BINARY_SHA256.takeIf { it.matches(SHA256) }
+            val sha = stored ?: pinned ?: packedSha(context)
+            cachedBundledSha = sha
+            return sha
+        }
+
+        /** Fallback for a packed engine without a hash file or pin: hash the archive's contents. */
+        private fun packedSha(context: Context): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            XZInputStream(BufferedInputStream(context.assets.open("bin/$ASSET"), 64 * 1024)).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
     }
 }
