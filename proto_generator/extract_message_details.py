@@ -83,7 +83,7 @@ def extract_all_messages():
     with open(binary_path, "rb") as f:
         data = f.read()
 
-    proto_tag_matches = [m.start() for m in re.finditer(b'\x0a[a-zA-Z0-9_/.-]+\.proto', data)]
+    proto_tag_matches = [m.start() for m in re.finditer(rb'\x0a[a-zA-Z0-9_/.-]+\.proto', data)]
     all_msgs = {}
     all_enums = {}
 

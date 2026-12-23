@@ -19,7 +19,7 @@ func localOwner(t *testing.T, role string) (*Runtime, net.Conn) {
 		t.Fatal(err)
 	}
 	// Short path for Darwin's sockaddr_un.
-	o.State, err = os.MkdirTemp("/tmp", "dl-")
+	o.State, err = os.MkdirTemp("", "dl-")
 	if err != nil {
 		t.Fatal(err)
 	}

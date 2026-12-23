@@ -82,9 +82,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /*
- * Settings → Pets → Pet Store: pets published on GitHub (the Pico Dev Pets repository, plus any repository the user adds
- * by link). Tabs All / Installed / Updates (swipe between them); a pet is downloaded once with Get, then Use; Update
- * appears when the store has a newer zip than the one installed from it.
+ * Settings → Pets → Pet Store: pets published on GitHub (Pico Dev's resource repository, plus any repository the user
+ * adds by link). Tabs All / Installed / Updates (swipe between them); a pet is downloaded once with Get, then Use;
+ * Update appears when the store has a newer zip than the one installed from it.
  */
 
 private const val TAB_ALL = 0
@@ -324,7 +324,7 @@ private fun StoreStatus(
     }
 }
 
-/** Where the store's pets live: the Pico Dev Pets repository on GitHub, how to make and share your own pet there. */
+/** Where the store's pets live: Pico Dev's resource repository on GitHub, how to make and share your own pet there. */
 @Composable
 private fun RepoCard() {
     val context = LocalContext.current

@@ -153,13 +153,13 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := m.cfg.load()
 	version := m.Version()
 	resp := map[string]interface{}{
-		"success":              true,
-		"platform":             runtime.GOOS + "/" + runtime.GOARCH,
-		"android":              m.android(),
-		"installed":            m.Installed(),
-		"version":              version,
-		"pinned_version":       pinnedDshVersion,
-		"update_available":     m.BinPath == "" && version != "" && version != pinnedDshVersion,
+		"success":          true,
+		"platform":         runtime.GOOS + "/" + runtime.GOARCH,
+		"android":          m.android(),
+		"installed":        m.Installed(),
+		"version":          version,
+		"pinned_version":   pinnedDshVersion,
+		"update_available": m.BinPath == "" && version != "" && version != pinnedDshVersion,
 		// installed with npm (before 2026-12-05): the app asks the user to reinstall; the install job (Check & repair)
 		// installs it again with pnpm
 		"reinstall_needed":     m.BinPath == "" && version != "" && !pnpmInstalled(m.l.versionDir(version)),
@@ -297,13 +297,13 @@ func (m *Manager) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Provider        *string           `json:"provider"`
-		Model           *string           `json:"model"`
-		ReasoningEffort *string           `json:"reasoning_effort"`
-		MaxTokens       *int              `json:"max_tokens"`
-		Keys            map[string]string `json:"keys"`
-		CustomProviders *[]CustomProvider `json:"custom_providers"`
-		Mcp             *[]McpServer      `json:"mcp"`
+		Provider           *string           `json:"provider"`
+		Model              *string           `json:"model"`
+		ReasoningEffort    *string           `json:"reasoning_effort"`
+		MaxTokens          *int              `json:"max_tokens"`
+		Keys               map[string]string `json:"keys"`
+		CustomProviders    *[]CustomProvider `json:"custom_providers"`
+		Mcp                *[]McpServer      `json:"mcp"`
 		ModelTitles        *bool             `json:"model_titles"`
 		IdleStopMinutes    *int              `json:"idle_stop_minutes"`
 		ResponseTimeoutSec *int              `json:"response_timeout_sec"`

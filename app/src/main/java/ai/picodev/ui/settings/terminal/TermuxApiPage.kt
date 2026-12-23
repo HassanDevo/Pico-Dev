@@ -169,7 +169,7 @@ internal fun TermuxApiPage(open: (SettingsSection) -> Unit) {
             Text(if (available.app) L.common.installed else L.common.notInstalled)
             Hint(L.settings.shell.apiPermissions(api))
             if (!available.app) SearchableSetting(SettingsSection.TERMUX_API, L.settings.dialog.getTheApp) {
-                DownloadLink(L.settings.dialog.getTheApp, "https://github.com/HassanDevo/Pico-Dev-RSS/releases")
+                DownloadLink(L.settings.dialog.getTheApp, "https://github.com/HassanDevo/Pico-Dev-RSS/raw/main/Companions/Pico%20Dev-termux-api-v0.53.0.apk")
             }
         }
     }

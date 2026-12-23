@@ -198,15 +198,24 @@ object PetStore {
         val result = try {
             val req = Request.Builder().url(s.indexUrl).header("Cache-Control", "no-cache").header("User-Agent", "Pico Dev").build()
             val text = client.newCall(req).execute().use { r ->
-                if (r.code == 404) throw IllegalStateException("no index.json there")
-                if (!r.isSuccessful) throw IllegalStateException("the server answered ${r.code}")
-                val body = r.body ?: throw IllegalStateException("empty answer")
-                if (body.contentLength() > MAX_INDEX) throw IllegalStateException("the list is too big")
-                body.string()
+                if (r.code == 404 && s.builtIn) null
+                else {
+                    if (r.code == 404) throw IllegalStateException("no index.json there")
+                    if (!r.isSuccessful) throw IllegalStateException("the server answered ${r.code}")
+                    val body = r.body ?: throw IllegalStateException("empty answer")
+                    if (body.contentLength() > MAX_INDEX) throw IllegalStateException("the list is too big")
+                    body.string()
+                }
             }
-            val entries = parse(s, text)
-            cacheFile(s)?.let { f -> f.parentFile?.mkdirs(); f.writeText(text) }
-            Catalog(entries, null, System.currentTimeMillis(), false)
+            if (text == null) {
+                // Pico-Dev-RSS has no Pets folder published yet: show the built-in source as empty instead of an error.
+                cacheFile(s)?.delete()
+                Catalog(emptyList(), null, System.currentTimeMillis(), false)
+            } else {
+                val entries = parse(s, text)
+                cacheFile(s)?.let { f -> f.parentFile?.mkdirs(); f.writeText(text) }
+                Catalog(entries, null, System.currentTimeMillis(), false)
+            }
         } catch (e: Exception) {
             Catalog(old?.entries.orEmpty(), e.message ?: e.javaClass.simpleName, old?.fetchedAt ?: 0L, false)
         }

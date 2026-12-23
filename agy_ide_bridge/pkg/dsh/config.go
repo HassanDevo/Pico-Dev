@@ -584,19 +584,19 @@ func publicConfig(c Config) map[string]interface{} {
 		keyEnvs[p.ID] = customKeyEnv(p.ID)
 	}
 	return map[string]interface{}{
-		"provider":          c.Provider,
-		"model":             c.Model,
-		"reasoning_effort":  c.ReasoningEffort,
-		"max_tokens":        c.MaxTokens,
-		"keys_set":          set,
-		"custom_providers":  custom,
-		"custom_key_envs":   keyEnvs,
-		"mcp":               mcp,
+		"provider":             c.Provider,
+		"model":                c.Model,
+		"reasoning_effort":     c.ReasoningEffort,
+		"max_tokens":           c.MaxTokens,
+		"keys_set":             set,
+		"custom_providers":     custom,
+		"custom_key_envs":      keyEnvs,
+		"mcp":                  mcp,
 		"model_titles":         c.modelTitles(),
 		"idle_stop_minutes":    c.idleStopMinutes(),
 		"response_timeout_sec": c.ResponseTimeoutSec,
 		"web":                  c.Web,
-		"web_port":          c.WebPort,
-		"providers":         Providers,
+		"web_port":             c.WebPort,
+		"providers":            Providers,
 	}
 }

@@ -62,7 +62,7 @@ object X11DesktopManager {
 
     private const val RSS_RAW = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main"
     private const val FORK_REPO = "HassanDevo/Pico-Dev-RSS"
-    const val FORK_RELEASES_PAGE = "https://github.com/$FORK_REPO/releases/tag/v1.0.0"
+    const val FORK_RELEASES_PAGE = "https://github.com/$FORK_REPO/tree/main/Companions"
     private const val FORK_APK_URL = "$RSS_RAW/Companions/Pico%20Dev-termux-x11-sharedUid.apk"
     private const val FORK_RELEASE_API = "$RSS_RAW/Metadata/termux-x11-latest.json"
 

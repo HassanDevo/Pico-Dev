@@ -37,7 +37,9 @@ func (h scriptHost) Finding(f script.Finding) {
 	h.s.Current().Store.AddFinding(store.Finding{Script: f.Script, Severity: f.Severity, Title: f.Title, Detail: f.Detail, Flow: f.Flow})
 }
 
-func (h scriptHost) Query(filter string, o script.QueryOptions) (any, error) { return h.s.scriptQuery(filter, o) }
+func (h scriptHost) Query(filter string, o script.QueryOptions) (any, error) {
+	return h.s.scriptQuery(filter, o)
+}
 
 func (h scriptHost) Send(ctx context.Context, r script.SendRequest) (*script.SendResponse, error) {
 	return h.s.scriptSend(ctx, r)
@@ -230,7 +232,9 @@ func (s *Service) applyScriptResponse(ctx context.Context, f *flow.Flow, req *ht
 }
 
 // wantsReqBodyLater: an onResponse script may read the request body (kept from the request phase).
-func (s *Service) wantsReqBodyLater() bool { return s.Scripts != nil && len(s.Scripts.For("response")) > 0 }
+func (s *Service) wantsReqBodyLater() bool {
+	return s.Scripts != nil && len(s.Scripts.For("response")) > 0
+}
 
 // ---- WebSocket messages ----
 

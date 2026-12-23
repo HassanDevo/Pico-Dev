@@ -33,7 +33,7 @@ func fixture(t *testing.T) []string {
 	if os.Geteuid() == 0 {
 		t.Skip("unprivileged service")
 	}
-	home, err := os.MkdirTemp("/tmp", "vps-")
+	home, err := os.MkdirTemp("", "vps-")
 	if err != nil {
 		t.Fatal(err)
 	}

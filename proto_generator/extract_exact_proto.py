@@ -110,7 +110,7 @@ def scan_file_descriptors():
 
     # Search for \n<filename>.proto (tag 1: 0x0a = 1 << 3 | 2)
     # in protobuf FileDescriptorProto: field 1 is name (string) -> starts with 0x0a, length, name
-    proto_tag_matches = [m.start() for m in re.finditer(b'\x0a[a-zA-Z0-9_/.-]+\.proto', data)]
+    proto_tag_matches = [m.start() for m in re.finditer(rb'\x0a[a-zA-Z0-9_/.-]+\.proto', data)]
     
     discovered = {}
     for offset in proto_tag_matches:

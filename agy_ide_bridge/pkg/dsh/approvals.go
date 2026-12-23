@@ -39,7 +39,9 @@ type Approvals struct {
 	Allow    map[string][]string `json:"allow"`
 }
 
-func validApprovalMode(m string) bool { return m == ApprovalAsk || m == ApprovalEdits || m == ApprovalFull }
+func validApprovalMode(m string) bool {
+	return m == ApprovalAsk || m == ApprovalEdits || m == ApprovalFull
+}
 
 func (l layout) approvalsFile() string { return filepath.Join(l.rtDir(), "approvals.json") }
 

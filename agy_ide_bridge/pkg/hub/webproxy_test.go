@@ -199,7 +199,7 @@ func TestWebProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var frame struct {
-		Headers map[string][]string `json:"headers"`
+		Headers map[string][]string   `json:"headers"`
 		Payload struct{ Text string } `json:"payload"`
 	}
 	if err := json.Unmarshal(echo, &frame); err != nil {

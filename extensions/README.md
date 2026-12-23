@@ -2,7 +2,7 @@
 
 Place an unpacked extension at `~/extensions/<folder>/manifest.json`. Extensions provide MCP tools through one app-managed Node host. Workers and content scripts can use the supported Chrome APIs; extension popups, options pages, side panels and toolbar icons are not supported.
 
-The APK bundles the `google-flow` extension. A home-directory extension with the same ID takes precedence over the bundled copy.
+The `google-flow` extension source lives in `extensions/google-flow` for development and tests; it is not bundled in the APK. Extensions installed in the home folder (`~/extensions/<id>/`) are loaded by the app-managed host.
 
 The shared runtime is app infrastructure: its source lives in `app/src/main/assets/browser-runtime/`, and the APK extracts it to the app's private `files/browser-runtime/` directory. Nothing in `~/extensions/runtime` is needed. Deleting or editing user extensions does not change the runtime; the app restores its bundled runtime when the app process starts.
 
@@ -20,7 +20,7 @@ Each preset connects to `http://127.0.0.1:8865/mcp?extension=EXTENSION_ID` with 
 
 See [extension_docs](../extension_docs/README.md) for the complete implemented API reference, package format, lifecycle, MCP protocol and runnable example.
 
-The original `flow_mcp/` source remains as a compatibility reference and worker smoke test. It is not loaded or bundled as an active extension.
+A local, git-ignored `flow_mcp/` checkout (when present) is used as a compatibility reference and worker smoke test. The runtime tests run it when the folder exists and test `extensions/google-flow` either way.
 
 
 ## Supported foundation

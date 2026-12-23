@@ -212,7 +212,7 @@ type FileNode struct {
 // CreateProjectReq represents a new project creation request.
 type CreateProjectReq struct {
 	Name     string `json:"name"`
-	Template string `json:"template"` // python, node, web, kotlin, cpp, blank
+	Template string `json:"template"`       // python, node, web, kotlin, cpp, blank
 	Path     string `json:"path,omitempty"` // custom parent or target directory
 }
 
@@ -245,4 +245,3 @@ type SearchMatch struct {
 	LineNumber int    `json:"lineNumber"`
 	LineText   string `json:"lineText"`
 }
-

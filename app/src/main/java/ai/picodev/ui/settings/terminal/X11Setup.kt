@@ -134,7 +134,7 @@ internal fun ManualSetup(state: X11.State) {
             Hint(L.settings.x11Desktop.n2EnableX11Repo)
             Command("pkg install x11-repo")
             Hint(L.settings.x11Desktop.n3InstallTheTermuxX11Command)
-            Command("apt install ./picodev-termux-x11-*-all.deb")
+            Command("apt install ./Pico?Dev-termux-x11-*-all.deb")
             Hint(L.settings.x11Desktop.n4UpdateYourPackagesThenInstall)
             Command("pkg upgrade -y && pkg install dbus ${desktop.packages}")
             Hint(L.settings.x11Desktop.n5StartItThenOpenTermux)

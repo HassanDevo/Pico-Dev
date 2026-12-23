@@ -97,16 +97,16 @@ func FormatToolCommand(name string, args map[string]interface{}) string {
 }
 
 type rawStep struct {
-	StepIndex       *int                   `json:"step_index"`
-	Source          string                 `json:"source"`
-	Type            string                 `json:"type"`
-	Status          string                 `json:"status"`
-	CreatedAt       string                 `json:"created_at"`
-	Content         string                 `json:"content"`
-	Thinking        string                 `json:"thinking"`
-	DurationSeconds *float64               `json:"duration_seconds"`
-	ToolCalls       []rawToolCall          `json:"tool_calls"`
-	Usage           *rawUsage              `json:"usage"`
+	StepIndex       *int          `json:"step_index"`
+	Source          string        `json:"source"`
+	Type            string        `json:"type"`
+	Status          string        `json:"status"`
+	CreatedAt       string        `json:"created_at"`
+	Content         string        `json:"content"`
+	Thinking        string        `json:"thinking"`
+	DurationSeconds *float64      `json:"duration_seconds"`
+	ToolCalls       []rawToolCall `json:"tool_calls"`
+	Usage           *rawUsage     `json:"usage"`
 }
 
 type rawToolCall struct {

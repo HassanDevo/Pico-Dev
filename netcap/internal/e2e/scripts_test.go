@@ -351,7 +351,10 @@ func TestScriptWebSocket(t *testing.T) {
 	e := setup(t)
 	var ext string
 	srv := httptest.NewTLSServer(websocket.Server{
-		Handshake: func(cfg *websocket.Config, r *http.Request) error { ext = r.Header.Get("Sec-WebSocket-Extensions"); return nil },
+		Handshake: func(cfg *websocket.Config, r *http.Request) error {
+			ext = r.Header.Get("Sec-WebSocket-Extensions")
+			return nil
+		},
 		Handler: func(ws *websocket.Conn) {
 			var msg string
 			for websocket.Message.Receive(ws, &msg) == nil {

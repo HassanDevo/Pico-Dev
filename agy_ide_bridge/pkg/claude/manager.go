@@ -240,8 +240,8 @@ type SessionState struct {
 // Session is one conversation and (when spawned) its claude process.
 type Session struct {
 	commands commands.Tracker
-	ID  string
-	mgr *Manager
+	ID       string
+	mgr      *Manager
 
 	mu            sync.Mutex
 	cmd           *exec.Cmd

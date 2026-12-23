@@ -111,7 +111,7 @@ type Manager struct {
 }
 
 type snapshot struct {
-	all                                   []*Script // sorted: priority, name
+	all                                  []*Script // sorted: priority, name
 	request, response, message, complete []*Script // enabled, loaded, with that hook
 }
 
@@ -518,7 +518,9 @@ func (s *Script) Running() bool { return s.Enabled() && s.Err == "" }
 func (s *Script) OffReason() string { v, _ := s.offReason.Load().(string); return v }
 
 // Matches reports whether the @match filter takes this flow.
-func (s *Script) Matches(f *flow.Flow, b query.Bodies) bool { return s.filter == nil || s.filter.Match(f, b) }
+func (s *Script) Matches(f *flow.Flow, b query.Bodies) bool {
+	return s.filter == nil || s.filter.Match(f, b)
+}
 
 // Filter is the compiled @match.
 func (s *Script) Filter() *query.Filter { return s.filter }

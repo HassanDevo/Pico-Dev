@@ -20,7 +20,7 @@ func TestLightweightStopsBeforeFullInitialization(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("BIND", "0.0.0.0")
-	state, err := os.MkdirTemp("/tmp", "link-")
+	state, err := os.MkdirTemp("", "link-")
 	if err != nil {
 		t.Fatal(err)
 	}

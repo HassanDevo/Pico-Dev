@@ -5,12 +5,14 @@ package devicelink
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,7 +24,7 @@ func serviceOptions(t *testing.T) Options {
 	if os.Geteuid() == 0 {
 		t.Skip("operator requires an unprivileged UID")
 	}
-	base, err := os.MkdirTemp("/tmp", "dl08-")
+	base, err := os.MkdirTemp("", "dl08-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +306,9 @@ func TestOperatorRejectsExposedOrLinkedStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Link(filepath.Join(o.Identity, "installation.p256"), filepath.Join(o.State, "copy")); err != nil {
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EXDEV) {
+			t.Skipf("hard links unavailable on this filesystem: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if bad, err := Start(t.Context(), o); err == nil {

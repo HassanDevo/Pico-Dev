@@ -255,20 +255,20 @@ func (h *extHook) log(text string) {
 
 // hookReply is a line from the hook: an answer ({"id","action",…}) or a log / finding.
 type hookReply struct {
-	ID       string         `json:"id"`
-	Type     string         `json:"type"`
-	Action   string         `json:"action"`
-	Patch    Patch          `json:"patch"`
-	Response *hookResponse  `json:"response"`
-	Data     *string        `json:"data"`
-	DataB64  string         `json:"data_base64"`
-	Tag      string         `json:"tag"`
-	Note     string         `json:"note"`
-	Text     string         `json:"text"`
-	Severity string         `json:"severity"`
-	Title    string         `json:"title"`
-	Detail   string         `json:"detail"`
-	Flow     string         `json:"flow"`
+	ID       string        `json:"id"`
+	Type     string        `json:"type"`
+	Action   string        `json:"action"`
+	Patch    Patch         `json:"patch"`
+	Response *hookResponse `json:"response"`
+	Data     *string       `json:"data"`
+	DataB64  string        `json:"data_base64"`
+	Tag      string        `json:"tag"`
+	Note     string        `json:"note"`
+	Text     string        `json:"text"`
+	Severity string        `json:"severity"`
+	Title    string        `json:"title"`
+	Detail   string        `json:"detail"`
+	Flow     string        `json:"flow"`
 }
 
 type hookResponse struct {

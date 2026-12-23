@@ -47,8 +47,8 @@ type Broadcaster interface {
 }
 
 type Handler struct {
-	Cfg        *config.Config
-	HubManager *hub.HubManager
+	Cfg             *config.Config
+	HubManager      *hub.HubManager
 	Hub             Broadcaster
 	OnShutdown      func()
 	OnResetWebProxy func()

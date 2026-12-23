@@ -140,12 +140,12 @@ func variantsForModel(kind, modelID string, efforts []string) []map[string]inter
 }
 
 type CustomProvider struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Kind       string            `json:"kind"`
-	BaseURL    string            `json:"base_url"`
-	APIKey     string            `json:"api_key,omitempty"`
-	Headers    map[string]string `json:"headers,omitempty"`
+	ID      string            `json:"id"`
+	Name    string            `json:"name"`
+	Kind    string            `json:"kind"`
+	BaseURL string            `json:"base_url"`
+	APIKey  string            `json:"api_key,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 	// TimeoutSec is the response header / stream chunk timeout in seconds; 0 = OpenCode's default.
 	TimeoutSec int           `json:"timeout_sec,omitempty"`
 	Models     []CustomModel `json:"models"`

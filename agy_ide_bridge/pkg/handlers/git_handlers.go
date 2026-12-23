@@ -484,9 +484,9 @@ func (h *Handler) GitCommitFileDiffHandler(w http.ResponseWriter, r *http.Reques
 	diffOut, err := git.GetCommitFileDiff(projectDir, hash, file)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"hash": hash,
-			"file": file,
-			"diff": "",
+			"hash":  hash,
+			"file":  file,
+			"diff":  "",
 			"error": err.Error(),
 		})
 		return
