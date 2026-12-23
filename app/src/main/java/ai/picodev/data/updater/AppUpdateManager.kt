@@ -2,6 +2,8 @@ package ai.picodev.data.updater
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -15,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import ai.picodev.i18n.L
 
@@ -305,6 +308,14 @@ class AppUpdateManager(private val context: Context) {
                 }
             }
 
+            // The file is only handed to the installer once it is provably the next Pico Dev: an APK from
+            // another package or with another signing key would be a tampered or wrong download.
+            val problem = verifyUpdateApk(apkFile)
+            if (problem != null) {
+                Log.e(TAG, "Refusing the downloaded update: $problem")
+                apkFile.delete()
+                return@withContext Result.failure(Exception(problem))
+            }
             Result.success(apkFile)
         } catch (e: Exception) {
             Log.e(TAG, "Download APK error: ${e.message}", e)
@@ -317,10 +328,67 @@ class AppUpdateManager(private val context: Context) {
     }
 
     /**
+     * Checks an APK against the running app before it is installed: the package name must be this app's and
+     * the signing certificate(s) must be the ones this app is signed with. Android checks the signature
+     * again while installing, but this refuses a wrong or tampered file before the installer is opened.
+     * Returns null when it matches, otherwise what is wrong with it.
+     */
+    @Suppress("DEPRECATION")
+    fun verifyUpdateApk(apkFile: File): String? {
+        if (!apkFile.isFile) return "The downloaded update file is missing"
+        val pm = context.packageManager
+        // GET_SIGNING_CERTIFICATES from Android 9; older systems only have the deprecated GET_SIGNATURES
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            ?: return "The downloaded file is not a valid APK"
+        if (archive.packageName != context.packageName)
+            return "The downloaded APK is for ${archive.packageName}, not ${context.packageName}"
+        val self = try {
+            pm.getPackageInfo(context.packageName, flags)
+        } catch (_: PackageManager.NameNotFoundException) {
+            return "Could not read this app's signing information"
+        }
+        val archiveSigners = signerDigests(archive)
+        val selfSigners = signerDigests(self)
+        if (archiveSigners.isEmpty() || selfSigners.isEmpty())
+            return "The downloaded APK or this app has no signing certificate"
+        // every signer of the file must be one of this app's: a file signed by someone else is refused
+        if (archiveSigners != selfSigners)
+            return "The downloaded APK is signed with a different key than this app: refusing it"
+        return null
+    }
+
+    /** SHA-256 of each certificate that signed an APK (array of signatures, or the SigningInfo of Android 9+). */
+    @Suppress("DEPRECATION")
+    private fun signerDigests(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // the keys that actually signed this APK, not the rotation history: an update must use the current key
+            info.signingInfo?.apkContentsSigners.orEmpty().toList()
+        } else {
+            info.signatures.orEmpty().toList()
+        }
+        return signatures.mapTo(LinkedHashSet()) { signature ->
+            MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+        }
+    }
+
+    /**
      * Launches the system Package Installer using FileProvider.
      */
     fun installApk(apkFile: File): Boolean {
         return try {
+            // A file of ours (an update, or the chroot build) must still be the next Pico Dev when it is
+            // installed: it may have been swapped since it was downloaded. Other packages (Termux:X11)
+            // are checked by their own caller.
+            val archivePackage = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName
+            if (archivePackage == context.packageName) {
+                verifyUpdateApk(apkFile)?.let { problem ->
+                    Log.e(TAG, "Refusing to install the APK: $problem")
+                    return false
+                }
+            }
             val authority = "${context.packageName}.fileprovider"
             val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
 

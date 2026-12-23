@@ -13,11 +13,17 @@ fi
 # ==============================================================================
 # Agent Chats Backup: Antigravity (AGY), Claude Code, Codex, OpenCode
 #
-# Usage: backup_chats [--agents agy,claude,codex,opencode,dsh] [--password PASS] [output.zip | output-folder]
-#   --agents    which agents (default: agy). An agent with nothing on this phone is skipped.
-#   --password  encrypt the zip with this password
-#   output      a .zip file, or a folder to save chats_backup_<time>.zip in (default: Download/PicoDev/backups)
+# Usage: backup_chats [--agents agy,claude,codex,opencode,dsh] [--encrypt | --password PASS | --no-encrypt] [output.zip | output-folder]
+#   --agents      which agents (default: agy). An agent with nothing on this phone is skipped.
+#   --encrypt     ask for the password (hidden input) and encrypt the zip; in a terminal this is the default
+#   --password    encrypt the zip with PASS (for the app and old calls: PASS is visible in the process list)
+#   --no-encrypt  write a plain zip: only with this flag, because the archive holds the agents' sign-ins
+#   output        a .zip file, or a folder to save chats_backup_<time>.zip in (default: Download/PicoDev/backups)
 # The old form `backup_chats [output.zip] [password]` (AGY only) still works.
+#
+# An encrypted zip uses the classic ZipCrypto encryption of Info-ZIP's zip, which takes the password on its
+# command line. For stronger or fully hidden encryption, restore with `unzip` and encrypt the result yourself,
+# e.g.: gpg -c chats_backup.zip (or age -p chats_backup.zip).
 #
 # Each agent's own folders in $HOME go in with their paths (restore_chats puts them back in the same place): chats,
 # settings, skills, plugins and sign-ins. Programs, caches and logs are left out. The zip is written as
@@ -32,13 +38,18 @@ TIMESTAMP="$(date +"%Y-%m-%d-%H-%M-%S")"
 
 AGENTS=""
 ZIP_PASSWORD=""
+ENCRYPT=""
+NO_ENCRYPT=""
 OUTPUT_ZIP=""
 POSITIONAL=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --agents) AGENTS="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
         --agents=*) AGENTS="${1#--agents=}"; shift ;;
+        --encrypt) ENCRYPT=1; shift ;;
+        --no-encrypt|--plain) NO_ENCRYPT=1; shift ;;
         --password) ZIP_PASSWORD="${2:-}"; shift; if [ $# -gt 0 ]; then shift; fi ;;
+        --password=*) ZIP_PASSWORD="${1#--password=}"; shift ;;
         *) POSITIONAL+=("$1"); shift ;;
     esac
 done
@@ -46,6 +57,48 @@ done
 if [ ${#POSITIONAL[@]} -ge 1 ]; then OUTPUT_ZIP="${POSITIONAL[0]}"; fi
 if [ ${#POSITIONAL[@]} -ge 2 ] && [ -z "$ZIP_PASSWORD" ]; then ZIP_PASSWORD="${POSITIONAL[1]}"; fi
 [ -n "$AGENTS" ] || AGENTS="agy"
+
+if [ -n "$ENCRYPT" ] && [ -n "$ZIP_PASSWORD" ]; then
+    echo "❌ Error: use either --encrypt or --password, not both."
+    exit 1
+fi
+if [ -n "$ENCRYPT" ] && [ -n "$NO_ENCRYPT" ]; then
+    echo "❌ Error: use either --encrypt or --no-encrypt, not both."
+    exit 1
+fi
+if [ -n "$NO_ENCRYPT" ] && [ -n "$ZIP_PASSWORD" ]; then
+    echo "❌ Error: use either --password or --no-encrypt, not both."
+    exit 1
+fi
+# The archive holds the agents' sign-ins, so a plain zip is only written when the user explicitly asks for it.
+if [ -z "$ZIP_PASSWORD" ] && [ -z "$ENCRYPT" ] && [ -z "$NO_ENCRYPT" ]; then
+    if [ -t 0 ]; then
+        ENCRYPT=1
+    else
+        echo "❌ Error: this backup would hold your agents' sign-ins, so it is not written unencrypted."
+        echo "   Use --encrypt (asks for a password), --password PASS, or --no-encrypt (plain zip, not recommended)."
+        exit 1
+    fi
+fi
+if [ -n "$ENCRYPT" ]; then
+    if [ ! -t 0 ]; then
+        echo "❌ Error: --encrypt needs a terminal to ask for the password."
+        echo "   Without one, use --password PASS (it can be seen in the process list) or --no-encrypt."
+        exit 1
+    fi
+    read -rsp "Password for the backup: " ZIP_PASSWORD
+    echo
+    read -rsp "Again: " CONFIRM_PASSWORD
+    echo
+    if [ "$ZIP_PASSWORD" != "$CONFIRM_PASSWORD" ]; then
+        echo "❌ Error: the passwords differ."
+        exit 1
+    fi
+    if [ -z "$ZIP_PASSWORD" ]; then
+        echo "❌ Error: the password is empty."
+        exit 1
+    fi
+fi
 
 if [ -z "$OUTPUT_ZIP" ]; then
     OUTPUT_ZIP="${BACKUP_DIR}/chats_backup_${TIMESTAMP}.zip"
@@ -107,7 +160,7 @@ echo "Timestamp  : $TIMESTAMP"
 if [ -n "$ZIP_PASSWORD" ]; then
     echo "Encryption : Password protected"
 else
-    echo "Encryption : None (plain zip)"
+    echo "Encryption : None (plain zip, --no-encrypt)"
 fi
 echo "================================================"
 
@@ -179,6 +232,9 @@ rm -f "$PARTIAL_ZIP"
 echo "[2/4] Creating compressed archive..."
 ZIP_CMD=(zip -r -y)
 if [ -n "$ZIP_PASSWORD" ]; then
+    # Info-ZIP has no safe way to take a password in a script: -P puts it in zip's command line.
+    echo "⚠️ The password is passed to zip on its command line: another process can see it for a moment."
+    echo "   Safer: encrypt the finished .zip yourself (gpg -c, age -p) instead of relying on zip's password."
     ZIP_CMD+=(-P "$ZIP_PASSWORD")
 fi
 ZIP_CMD+=("$PARTIAL_ZIP" "${INCLUDE_PATHS[@]}" -x "${EXCLUDE_PATTERNS[@]}")
@@ -246,4 +302,8 @@ SIZE="$(du -h "$OUTPUT_ZIP" 2>/dev/null | cut -f1 || true)"
 echo ""
 echo "🎉 Chats backup complete (${SIZE:-?}): $DONE_AGENTS"
 echo "      ✅ Saved to: $OUTPUT_ZIP"
-echo "      ⚠️ It holds your agents' sign-ins: keep it private."
+if [ -n "$ZIP_PASSWORD" ]; then
+    echo "      ⚠️ It holds your agents' sign-ins: keep it private and remember the password (there is no recovery)."
+else
+    echo "      ⚠️ It holds your agents' sign-ins in a PLAIN zip (--no-encrypt): keep it private, or encrypt it now."
+fi

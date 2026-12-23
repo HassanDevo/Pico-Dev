@@ -28,10 +28,12 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import ai.picodev.i18n.L
 
@@ -65,6 +67,15 @@ object X11DesktopManager {
     const val FORK_RELEASES_PAGE = "https://github.com/$FORK_REPO/tree/main/Companions"
     private const val FORK_APK_URL = "$RSS_RAW/Companions/Pico%20Dev-termux-x11-sharedUid.apk"
     private const val FORK_RELEASE_API = "$RSS_RAW/Metadata/termux-x11-latest.json"
+
+    /**
+     * The only hosts companion files (and their metadata) may be downloaded from: the fork's GitHub pages
+     * and release downloads. A URL anywhere else is refused before a request is made.
+     */
+    private val DOWNLOAD_HOSTS = setOf("github.com", "objects.githubusercontent.com", "raw.githubusercontent.com")
+
+    /** A published SHA-256 (hex). */
+    private val SHA256 = Regex("^[0-9a-f]{64}$")
 
     private const val DISPLAY = ":0"
 
@@ -353,12 +364,14 @@ object X11DesktopManager {
     /** Downloads Pico Dev's Termux:X11 build and opens the system installer. */
     fun installApp() = runTask(Task.APP) {
         val url = FORK_APK_URL
+        // the SHA-256 the fork's metadata publishes for this file; without it the download is only host-checked
+        val expected = publishedSha256("picodev-termux-x11-sharedUid.apk")
         appendLog(L.x11.desktopManager.downloadingPicoDevsTermuxX11Build)
         appendLog(url)
         // private cache: on Android 10 and older other apps could swap a file in externalCacheDir before it installs
         val dir = File(appContext.cacheDir, "x11").apply { mkdirs() }
         val apk = File(dir, "termux-x11.apk")
-        download(url, apk) { pct -> _state.update { it.copy(progress = L.x11.desktopManager.downloadingTermuxX11Pct(pct)) } }
+        download(url, apk, expected) { pct -> _state.update { it.copy(progress = L.x11.desktopManager.downloadingTermuxX11Pct(pct)) } }
         appendLog(L.x11.desktopManager.downloadedValueKb(apk.length() / 1024))
         val opened = withContext(Dispatchers.Main) { AppUpdateManager(appContext).installApk(apk) }
         if (opened) {
@@ -387,9 +400,9 @@ object X11DesktopManager {
         val enableRepo = "apt-get update && apt-get install -y $KEEP_CONFIGS x11-repo && apt-get update"
         val deb = File(LocalEnvironmentManager.getTmpDir(appContext), "$COMPANION_PICO_DEV.deb")
         appendLog(L.x11.desktopManager.findingTheLatestCompanionPicoDevPackage(COMPANION_PICO_DEV))
-        val url = latestForkDebUrl()
-        appendLog(url)
-        download(url, deb) { pct -> _state.update { it.copy(progress = L.x11.desktopManager.downloadingNamePct(COMPANION_PICO_DEV, pct)) } }
+        val asset = latestForkDebAsset()
+        appendLog(asset.url)
+        download(asset.url, deb, asset.sha256) { pct -> _state.update { it.copy(progress = L.x11.desktopManager.downloadingNamePct(COMPANION_PICO_DEV, pct)) } }
         appendLog(L.x11.desktopManager.downloadedValueKb(deb.length() / 1024))
         // A path (not a name) makes apt install the file and pull its dependency (xkeyboard-config) from x11-repo;
         // it also removes termux-x11-nightly, which it conflicts with
@@ -759,32 +772,78 @@ object X11DesktopManager {
 
     private fun userAgent() = "PicoDev/${BuildConfig.VERSION_NAME}"
 
-    /** The companion .deb of the fork's latest release (its file name carries the version). */
-    private suspend fun latestForkDebUrl(): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(FORK_RELEASE_API)
+    /** A file of the fork's latest release: where it is, and the SHA-256 published for it (null when none is). */
+    private class ForkAsset(val url: String, val sha256: String?)
+
+    /** The fork's release metadata (its assets and their digests). */
+    private suspend fun forkRelease(): JSONObject = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(trustedUrl(FORK_RELEASE_API))
             .header("User-Agent", userAgent())
             .header("Accept", "application/vnd.github+json")
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException(L.x11.desktopManager.couldNotReadTheLatestRelease(response.code))
-            val assets = JSONObject(response.body?.string().orEmpty()).optJSONArray("assets")
-                ?: throw IllegalStateException(L.x11.desktopManager.theLatestReleaseHasNoFiles)
-            (0 until assets.length()).map { assets.getJSONObject(it) }
-                .firstOrNull { it.optString("name").let { n -> n.startsWith(COMPANION_PICO_DEV) && n.endsWith("-all.deb") } }
-                ?.optString("browser_download_url")
-                ?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException(L.x11.desktopManager.theLatestReleaseHasNoName(COMPANION_PICO_DEV))
+            JSONObject(response.body?.string().orEmpty())
         }
     }
 
-    private suspend fun download(url: String, target: File, onProgress: (String) -> Unit) = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url).header("User-Agent", userAgent()).build()
+    private fun forkAssets(release: JSONObject): List<JSONObject> {
+        val assets = release.optJSONArray("assets")
+            ?: throw IllegalStateException(L.x11.desktopManager.theLatestReleaseHasNoFiles)
+        return (0 until assets.length()).map { assets.getJSONObject(it) }
+    }
+
+    /** The SHA-256 an asset publishes (GitHub's "digest" field, or a plain sha256 one), or null. */
+    private fun digestOf(asset: JSONObject): String? =
+        sequenceOf(asset.optString("digest"), asset.optString("sha256"))
+            .map { it.removePrefix("sha256:").trim().lowercase() }
+            .firstOrNull { SHA256.matches(it) }
+
+    /** The published SHA-256 for a named asset, or null when the metadata (or the digest) is not available. */
+    private suspend fun publishedSha256(name: String): String? = try {
+        forkAssets(forkRelease()).firstOrNull { it.optString("name") == name }?.let(::digestOf)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "No published SHA-256 for $name: ${e.message}")
+        null
+    }
+
+    /** The companion .deb of the fork's latest release (its file name carries the version), with its published SHA-256. */
+    private suspend fun latestForkDebAsset(): ForkAsset {
+        val asset = forkAssets(forkRelease())
+            .firstOrNull { it.optString("name").let { n -> n.startsWith(COMPANION_PICO_DEV) && n.endsWith("-all.deb") } }
+            ?: throw IllegalStateException(L.x11.desktopManager.theLatestReleaseHasNoName(COMPANION_PICO_DEV))
+        val url = asset.optString("browser_download_url").takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException(L.x11.desktopManager.theLatestReleaseHasNoName(COMPANION_PICO_DEV))
+        return ForkAsset(url, digestOf(asset))
+    }
+
+    /** The URL, checked: https on one of [DOWNLOAD_HOSTS]. */
+    private fun trustedUrl(url: String): okhttp3.HttpUrl {
+        val parsed = url.toHttpUrlOrNull()
+            ?: throw IllegalStateException("Not a valid download address: $url")
+        if (parsed.scheme != "https")
+            throw IllegalStateException("Refusing a download that is not HTTPS: $url")
+        if (parsed.host.lowercase() !in DOWNLOAD_HOSTS)
+            throw IllegalStateException("Refusing a download from ${parsed.host}: only ${DOWNLOAD_HOSTS.joinToString(", ")} are allowed")
+        return parsed
+    }
+
+    /**
+     * Downloads [url] to [target] (through a .part file) and checks it: the host must be allowlisted, and when
+     * [expectedSha256] is known the file must have exactly that hash. Without a published hash the computed one
+     * is logged, so it can be compared by hand.
+     */
+    private suspend fun download(url: String, target: File, expectedSha256: String? = null, onProgress: (String) -> Unit) = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(trustedUrl(url)).header("User-Agent", userAgent()).build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException(L.x11.desktopManager.downloadFailedHttpCode(response.code))
             val body = response.body ?: throw IllegalStateException(L.x11.desktopManager.downloadFailedEmptyResponse)
             val total = body.contentLength()
             target.parentFile?.mkdirs()
             val partial = File(target.parentFile, target.name + ".part")
+            val digest = MessageDigest.getInstance("SHA-256")
             body.byteStream().use { input ->
                 partial.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -794,6 +853,7 @@ object X11DesktopManager {
                         val n = input.read(buffer)
                         if (n < 0) break
                         output.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
                         done += n
                         val pct = if (total > 0) (done * 100 / total).toInt() else -1
                         if (pct != lastPct) {
@@ -803,6 +863,14 @@ object X11DesktopManager {
                     }
                 }
             }
+            val actual = digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+            if (expectedSha256 != null && !actual.equals(expectedSha256, ignoreCase = true)) {
+                partial.delete()
+                throw IllegalStateException("The downloaded file is not the published one (SHA-256 $actual, expected $expectedSha256)")
+            }
+            if (expectedSha256 != null) Log.i(TAG, "SHA-256 verified for $url: $actual")
+            else Log.i(TAG, "No published SHA-256 for $url: downloaded file is $actual")
+            appendLog(if (expectedSha256 != null) "SHA-256 verified: $actual" else "SHA-256 (not published, not verified): $actual")
             if (!partial.renameTo(target)) {
                 partial.copyTo(target, overwrite = true)
                 partial.delete()

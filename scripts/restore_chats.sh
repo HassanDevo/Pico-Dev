@@ -15,6 +15,8 @@ fi
 #
 # Usage: restore_chats <backup.zip> [password] [--agents agy,claude,codex,opencode,dsh]
 #   --agents  which agents to restore (default: every agent in the backup)
+#   Without a password, unzip asks for it itself on a terminal (twice: to check, then to extract).
+#   A password on the command line can be seen by other processes for a moment: prefer the prompt.
 #
 # Reads backups of backup_chats, also the older AGY-only ones (.gemini, or the inside of .gemini). Only the agents'
 # own folders leave the archive: anything else in it is ignored. Each folder it replaces is kept first as
@@ -85,24 +87,41 @@ if ! command -v unzip >/dev/null 2>&1; then
     exit 1
 fi
 
-# 1. Test the archive and the password BEFORE touching any file (stdin closed: unzip never waits for a password)
+# 1. Test the archive and the password BEFORE touching any file. Without a password unzip asks for it
+# itself, but only on a terminal; otherwise stdin is closed so it never waits.
 echo "[1/5] Verifying backup archive and password..."
+if [ -z "$PASSWORD" ] && [ -t 0 ]; then
+    echo "      If the archive is encrypted, unzip asks for its password now (and again to extract)."
+fi
+if [ -n "$PASSWORD" ]; then
+    echo "⚠️ The password is passed to unzip on its command line: another process can see it for a moment."
+    echo "   Safer: leave it out on a terminal and let unzip ask for it."
+fi
 TEST_CMD=(unzip -tqq)
 if [ -n "$PASSWORD" ]; then
     TEST_CMD+=(-P "$PASSWORD")
 fi
-if ! TEST_OUT="$("${TEST_CMD[@]}" "$INPUT_ZIP" 2>&1 </dev/null)"; then
+fail_archive() {
     if grep -qi "password" <<< "$TEST_OUT"; then
         if [ -z "$PASSWORD" ]; then
             echo "❌ Error: This backup is protected with a password. Enter its password and try again."
         else
             echo "❌ Error: Incorrect password! Failed to decrypt the backup."
         fi
+    elif [ -n "$PASSWORD" ]; then
+        # unzip -tqq prints nothing for a wrong ZipCrypto password, so it cannot be told apart from damage
+        echo "❌ Error: The backup could not be read: the password is wrong, or the file is damaged."
+        tail -n 10 <<< "$TEST_OUT"
     else
         echo "❌ Error: The backup file is damaged or not a zip archive:"
         tail -n 10 <<< "$TEST_OUT"
     fi
     exit 1
+}
+if [ -z "$PASSWORD" ] && [ -t 0 ]; then
+    TEST_OUT="$("${TEST_CMD[@]}" "$INPUT_ZIP" 2>&1)" || fail_archive
+else
+    TEST_OUT="$("${TEST_CMD[@]}" "$INPUT_ZIP" 2>&1 </dev/null)" || fail_archive
 fi
 echo "      ✅ Archive and password verified."
 
@@ -117,9 +136,16 @@ UNZIP_CMD=(unzip -o -q)
 if [ -n "$PASSWORD" ]; then
     UNZIP_CMD+=(-P "$PASSWORD")
 fi
-if ! "${UNZIP_CMD[@]}" "$INPUT_ZIP" -d "$STAGE_DIR" </dev/null; then
-    echo "❌ Failed to extract the archive (is there enough free space?). Nothing was changed."
-    exit 1
+extract_archive() {
+    if ! "${UNZIP_CMD[@]}" "$INPUT_ZIP" -d "$STAGE_DIR"; then
+        echo "❌ Failed to extract the archive (is there enough free space?). Nothing was changed."
+        exit 1
+    fi
+}
+if [ -z "$PASSWORD" ] && [ -t 0 ]; then
+    extract_archive
+else
+    extract_archive </dev/null
 fi
 
 # An older AGY backup zipped from inside .gemini: its folder becomes .gemini

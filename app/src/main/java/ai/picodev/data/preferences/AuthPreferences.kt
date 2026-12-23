@@ -436,12 +436,16 @@ class AuthPreferences(private val context: Context) {
         val settingsResetNotice = MutableStateFlow(false)
         private const val SETTINGS_RESET_NOTICE = "settings_reset_notice"
 
-        /** Settings that also live in the SharedPreferences copy, with the same names and types. */
+        /**
+         * Settings that also live in the SharedPreferences copy, with the same names and types.
+         * SECURITY_TOKEN is deliberately not here: the sync copy is only kept for legacy synchronous readers,
+         * and a damaged settings file must not get the token copied back into it from that copy.
+         */
         private val MIRRORED_STRINGS = listOf(
             NAV_STYLE, NAV_PINS, NAV_CHATS, NAV_ORDER, NAV_SIZE, FLOATING_SWITCHER_STYLE, EDGE_DESIGN, EDGE_EXPANSION,
             AGY_BINARY_PATH, AGY_BRIDGE_BINARY_PATH, AGY_BRIDGE_HTTP_URL, AGY_HUB_URL, APP_THEME_MODE, CHAT_HEADER_ITEMS,
             CHROOT_USERNAME, CLAUDE_BINARY_PATH, ENVIRONMENT_TYPE, FLOATING_SWITCHER_HANDLE_ICON, FLOATING_SWITCHER_ITEMS,
-            FLOATING_SWITCHER_ORIENTATION, PAGE_OVERVIEW_LAYOUT, PAGE_OVERVIEW_MODE, SECURITY_TOKEN, TERMINAL_CURSOR_STYLE,
+            FLOATING_SWITCHER_ORIENTATION, PAGE_OVERVIEW_LAYOUT, PAGE_OVERVIEW_MODE, TERMINAL_CURSOR_STYLE,
             TERMINAL_DRAWER_SWIPE_AREA, TERMINAL_EXTRA_KEYS, TERMINAL_SESSION_SHORTCUTS, TERMINAL_THEME,
         )
         private val MIRRORED_BOOLEANS = listOf(
