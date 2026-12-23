@@ -74,8 +74,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import ai.picodev.i18n.L
 import ai.picodev.ui.components.label
 import ai.picodev.ui.settings.McpDeviceIdWarning
+import ai.picodev.ui.settings.MCP_SERVERS
 import ai.picodev.ui.settings.SettingsSection
 import ai.picodev.ui.settings.currentMcpDeviceId
+import ai.picodev.ui.settings.recommendedText
 import ai.picodev.ui.settings.search.searchableSetting
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -126,6 +128,22 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
     // the Network Interceptor preset only while it is on (Settings → Network Interceptor)
     val netcapOn by ai.picodev.data.netcap.NetcapFeature.active.collectAsState()
     ai.picodev.ui.settings.search.searchDependency(!netcapOn, "common.quickPresets", L.common.quickPresets) { it == "netcap.preset.title" }
+    // Recommended third-party servers: the tags are plain L texts (the settings search index reads them)
+    val recommendedTags = listOf(
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.context7, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.repomix, page = "MCP")
+    )
+    val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+        ClaudeMcpPreset(
+            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
+            if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+            if (m.transport == "stdio") ClaudeMcpAddRequest(name = m.id, transport = "stdio", command = m.command, args = m.args)
+            else ClaudeMcpAddRequest(name = m.id, transport = "http", url = m.url, headers = m.headers)
+        )
+    }
     val presets = listOfNotNull(
         ClaudeMcpPreset(Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.common.pluginDeveloper, page = "MCP"),
             L.common.pluginDeveloper, L.claude.settings.buildTestPicoDevPlugins, Icons.Outlined.DeveloperMode, local(bridge.DEVELOPER_MCP_NAME, "/extension_developer")),
@@ -152,7 +170,7 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
         ClaudeMcpPreset(Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.common.stitch, page = "MCP"),
             L.common.stitch, L.claude.settings.googleStitchUiDesignApiKey, Icons.Outlined.Palette,
             ClaudeMcpAddRequest(name = "stitch", transport = "http", url = "https://stitch.googleapis.com/mcp", headers = mapOf("X-Goog-Api-Key" to "")))
-    )
+    ) + recommendedPresets
     var chooseWebViewExtension by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showReaDialog by ai.picodev.ui.settings.rememberReaEditor()
     // REA servers: stdio servers running the rea-mcp launcher (name → env)

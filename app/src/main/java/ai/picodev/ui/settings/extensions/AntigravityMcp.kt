@@ -87,6 +87,22 @@ internal fun AntigravityMcp(
             // the Network Interceptor preset only while it is on (Settings → Network Interceptor)
             val netcapOn by ai.picodev.data.netcap.NetcapFeature.active.collectAsState()
             ai.picodev.ui.settings.search.searchDependency(!netcapOn, "settings.dialog.quickPresetsTemplates", L.settings.dialog.quickPresetsTemplates) { it == "netcap.preset.title" }
+            // Recommended third-party servers: the tags are plain L texts (the settings search index reads them)
+            val recommendedTags = listOf(
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.context7),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.deepwiki),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.memory),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.sequentialThinking),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.repomix)
+            )
+            val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+                McpPreset(
+                    tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
+                    if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+                    if (m.transport == "stdio") McpServerSpec(serverName = m.id, command = m.command, args = m.args)
+                    else McpServerSpec(serverName = m.id, serverUrl = m.url, headers = m.headers)
+                )
+            }
             val presets = listOfNotNull(
                 McpPreset(Modifier.searchableSetting(SettingsSection.MCP, L.common.customPluginMcp,
                     hint = L.common.pickAnInstalledPlugin), L.common.customPluginMcp, L.common.pickAnInstalledPlugin,
@@ -125,7 +141,7 @@ internal fun AntigravityMcp(
                     L.settings.extensions.rea, L.settings.dialog.reverseEngineeringApkNative, Icons.Outlined.BugReport, null,
                     onClick = { showReaDialog = true },
                     added = mcpServers.any { it.spec?.serverUrl.isNullOrBlank() && ai.picodev.data.rea.ReaManager.isReaCommand(it.spec?.command) })
-            ).filterNotNull()
+            ).filterNotNull() + recommendedPresets
             McpPresets(presets, mcpServers.size, serverList, L.settings.dialog.quickPresetsTemplates,
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.dialog.quickPresetsTemplates,
                     keywords = "browser terminal notes stitch built-in")) { p ->

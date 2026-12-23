@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -195,6 +197,13 @@ fun AgentSkillsPanel(agent: AgentKind, onEditing: (Boolean, Boolean) -> Unit = {
         AgentKind.DSH -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
         else -> Modifier
     }
+    val recommendedTag = when (agent) {
+        AgentKind.CLAUDE -> Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
+        AgentKind.CODEX -> Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
+        AgentKind.OPENCODE -> Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
+        AgentKind.DSH -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
+        else -> Modifier
+    }
     ClaudeCard(importTag) {
         ToolTarget(agent, project = null)
         PanelTitle(L.settings.agentSkills.addSkillsFromGithub)
@@ -214,6 +223,25 @@ fun AgentSkillsPanel(agent: AgentKind, onEditing: (Boolean, Boolean) -> Unit = {
                 colors = ButtonDefaults.buttonColors(containerColor = accent)
             ) {
                 if (inspecting) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text(L.settings.agentSkills.find)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(L.settings.recommended.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(
+            recommendedTag.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SKILL_REPOS.forEach { rec ->
+                AssistChip(
+                    onClick = {
+                        source = rec.repo
+                        found = null
+                        findError = null
+                        picked.clear()
+                    },
+                    label = { Text(recommendedText(rec.labelKey), fontSize = 11.5.sp) },
+                    enabled = !installing && !inspecting
+                )
             }
         }
         if (inspecting) PanelHint(L.settings.agentSkills.lookingForSkillsInTheRepository, Modifier.padding(top = 6.dp))

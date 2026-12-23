@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeveloperMode
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.NetworkCheck
@@ -62,8 +63,10 @@ import ai.picodev.data.rea.ReaManager
 import ai.picodev.data.remote.McpDeviceId
 import ai.picodev.i18n.L
 import ai.picodev.ui.settings.McpDeviceIdWarning
+import ai.picodev.ui.settings.MCP_SERVERS
 import ai.picodev.ui.settings.SettingsSection
 import ai.picodev.ui.settings.currentMcpDeviceId
+import ai.picodev.ui.settings.recommendedText
 import ai.picodev.ui.settings.search.searchableSetting
 import ai.picodev.theme.AppColors
 import ai.picodev.ui.claude.ClaudeCard
@@ -259,6 +262,22 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
     // the Network Interceptor preset only while it is on (Settings → Network Interceptor)
     val netcapOn by ai.picodev.data.netcap.NetcapFeature.active.collectAsState()
     ai.picodev.ui.settings.search.searchDependency(!netcapOn, "common.quickPresets", L.common.quickPresets) { it == "netcap.preset.title" }
+    // Recommended third-party servers: the tags are plain L texts (the settings search index reads them)
+    val recommendedTags = listOf(
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.context7, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.repomix, page = "MCP")
+    )
+    val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+        DshMcpPreset(
+            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
+            if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+            if (m.transport == "stdio") DshMcpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "))
+            else DshMcpDraft(name = m.id, url = m.url, headers = dshHeaderLines(m.headers))
+        )
+    }
     val presets = listOfNotNull(
         DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.common.customPluginMcp, page = "MCP"),
             L.common.customPluginMcp, L.common.pickAnInstalledPlugin, Icons.Outlined.Extension, null),
@@ -292,7 +311,7 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
             L.settings.extensions.rea, L.codex.mcp.reverseEngineeringApkNative, Icons.Outlined.BugReport, null, rea = true),
         DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.codex.mcp.customServer, page = "MCP"),
             L.codex.mcp.customServer, L.codex.mcp.anyRemoteHttpOrLocalCommand, Icons.Outlined.Add, DshMcpDraft())
-    )
+    ) + recommendedPresets
     // REA servers: local servers running the rea-mcp launcher (name → env)
     val reaServers = remember(servers) {
         servers.filter { it.transport == DSH_MCP_STDIO && ReaManager.isReaCommand(it.command) }.associate { it.name to it.env }

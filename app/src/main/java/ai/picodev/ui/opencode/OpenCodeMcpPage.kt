@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.DeveloperMode
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Translate
@@ -66,8 +67,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import ai.picodev.i18n.L
 import ai.picodev.ui.settings.McpDeviceIdWarning
+import ai.picodev.ui.settings.MCP_SERVERS
 import ai.picodev.ui.settings.SettingsSection
 import ai.picodev.ui.settings.currentMcpDeviceId
+import ai.picodev.ui.settings.recommendedText
 import ai.picodev.ui.settings.search.searchableSetting
 
 /** A server being added or edited: remote (URL + headers) or local (a command OpenCode starts). */
@@ -143,6 +146,22 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
     // the Network Interceptor preset only while it is on (Settings → Network Interceptor)
     val netcapOn by ai.picodev.data.netcap.NetcapFeature.active.collectAsState()
     ai.picodev.ui.settings.search.searchDependency(!netcapOn, "common.quickPresets", L.common.quickPresets) { it == "netcap.preset.title" }
+    // Recommended third-party servers: the tags are plain L texts (the settings search index reads them)
+    val recommendedTags = listOf(
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.context7, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.repomix, page = "MCP")
+    )
+    val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+        OpenCodeMcpPreset(
+            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
+            if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+            if (m.transport == "stdio") McpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "))
+            else McpDraft(name = m.id, url = m.url, headers = lines(m.headers))
+        )
+    }
     val presets = listOfNotNull(
         OpenCodeMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.customPluginMcp, page = "MCP"),
             L.common.customPluginMcp, L.common.pickAnInstalledPlugin, Icons.Outlined.Extension, null),
@@ -176,7 +195,7 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
             L.settings.extensions.rea, L.opencode.mcp.reverseEngineeringApkNative, Icons.Outlined.BugReport, null),
         OpenCodeMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.opencode.mcp.customServer, page = "MCP"),
             L.opencode.mcp.customServer, L.opencode.mcp.anyRemoteHttpOrLocalCommand, Icons.Outlined.Add, McpDraft())
-    ).filterNotNull()
+    ).filterNotNull() + recommendedPresets
     // REA servers: local servers running the rea-mcp launcher (name → env)
     val reaServers = servers.mapNotNull { srv ->
         val c = srv.config ?: return@mapNotNull null
