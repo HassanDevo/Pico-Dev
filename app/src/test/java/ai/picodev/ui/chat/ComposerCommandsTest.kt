@@ -13,8 +13,8 @@ class ComposerCommandsTest {
         val other = SlashCommandItem("help", "/help", "Show available commands", "command")
         val items = listOf(plugin, other, guide)
         assertEquals(items, slashMatches(items, ""))
-        assertEquals(listOf(guide, plugin), slashMatches(items, "Pico Dev"))
-        assertEquals(listOf(guide, plugin), slashMatches(items, "anti"))
+        assertEquals(listOf(guide, plugin), slashMatches(items, "Pico"))
+        assertEquals(listOf(guide, plugin), slashMatches(items, "pico"))
         assertTrue(slashMatches(items, "unrelated").isEmpty())
     }
 
