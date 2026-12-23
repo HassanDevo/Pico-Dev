@@ -1,13 +1,13 @@
-# Pico Dev — change log (3.0.0 port)
+# Pico Dev — change log (1.5.0 port)
 
-## 3.0.0: the v3 feature port
+## 1.5.0: the feature port
 
-- Rebuilt from the v3 source line and rebranded to Pico Dev: the redesigned UI, Teams, pets, mini apps, Network
-  Interceptor, virtual screen, desktop app, DeepSeek Harness and the rest of the v3 feature set.
+- Rebuilt from the newer source line and rebranded to Pico Dev: the redesigned UI, Teams, pets, mini apps, Network
+  Interceptor, virtual screen, desktop app, DeepSeek Harness and the rest of the feature set.
 - Self-contained: the Termux terminal and am sources are vendored; there are no Git submodules.
 - Resources come from Pico-Dev-RSS; updates come from `Updates/version.json`.
 
-Current release: **3.0.0** (version code 174). Visible license: **© 2026 HassanDevo • Licensed under the GNU General Public License v3.0**. Logo: `docs/readme/icon.png` / `docs/readme/icon.svg`.
+Current release: **1.5.0** (version code 175). Visible license: **© 2026 HassanDevo • Licensed under the GNU General Public License v3.0**. Logo: `docs/readme/icon.png` / `docs/readme/icon.svg`.
 
 ## Key changes in this port
 
@@ -22,11 +22,11 @@ Current release: **3.0.0** (version code 174). Visible license: **© 2026 Hassan
 - Local environment: the official bootstrap uses the Pico Dev rootfs assets with pinned sizes and SHA-256 hashes.
 - Donation page: replaced the previous support/donation wording with GitHub star, share and support links.
 - Docs: README, feature inventory, privacy/support pages, website, issue templates and workflows updated for
-  Pico Dev 3.0.0 (code 174).
+  Pico Dev 1.5.0 (code 175).
 
 ## Verification
 
 - JSON/XML/YAML validation passed for `en.json`, `version.json`, `Updates/version.json`, manifests, resources,
   themes and GitHub workflows.
-- `scripts/release_version.py` reports `3.0.0` / `174` / `stable`.
+- `scripts/release_version.py` reports `1.5.0` / `175` / `stable`.
 - No residual legacy brand tokens remain in source, resource, documentation or binary file names.

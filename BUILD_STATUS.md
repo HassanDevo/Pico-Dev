@@ -2,12 +2,12 @@
 
 ## Current release
 
-- Version: **3.0.0**
-- Version code: **174**
+- Version: **1.5.0**
+- Version code: **175**
 - Package: `ai.picodev`
 - App label: `Pico Dev`
 - Update URL: `https://raw.githubusercontent.com/HassanDevo/Pico-Dev/main/Updates/version.json`
-- APK assets: `PicoDev-v3.0.0.apk`, `PicoDev-v3.0.0-chroot.apk`, `PicoDev-v3.0.0-x86_64.apk`
+- APK assets: `PicoDev-v1.5.0.apk`, `PicoDev-v1.5.0-chroot.apk`, `PicoDev-v1.5.0-x86_64.apk`
 
 ## Source state
 

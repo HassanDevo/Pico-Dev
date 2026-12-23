@@ -1,9 +1,9 @@
 {
-  "version_code": 174,
-  "version_name": "3.0.0",
+  "version_code": 175,
+  "version_name": "1.5.0",
   "min_supported_version_code": 1,
   "changelog": [
-    "Pico Dev 3.0.0 brings the full v3 feature set to Pico Dev, with Pico Dev's own package, resources and update system",
+    "Pico Dev 1.5.0 brings the full feature set to Pico Dev, with Pico Dev's own package, resources and update system",
     "A redesigned UI across the app, with opt-in Liquid Glass, custom fonts and refreshed navigation pills",
     "Chat wallpaper: 18 built-in scenes, light and dark variants, or your own photo",
     "Read aloud with voices from Fish Audio, ElevenLabs or a custom API; chat and Jarvis can use different voices",

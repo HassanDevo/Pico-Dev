@@ -1,6 +1,6 @@
 # Pico Dev — feature inventory
 
-> **3.0.0 note:** this inventory was made for Pico Dev 1.0.0. The 3.0.0 port adds the v3 modules
+> **1.5.0 note:** this inventory was made for Pico Dev 1.0.0. The 1.5.0 release adds the newer modules
 > (Teams, pets, mini apps, Network Interceptor, virtual screen, desktop, DeepSeek Harness, EGM and more);
 > see `README.md` and `CHANGELOG.md` for the current feature set.
 
