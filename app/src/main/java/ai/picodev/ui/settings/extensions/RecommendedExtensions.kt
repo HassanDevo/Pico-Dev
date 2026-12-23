@@ -64,7 +64,40 @@ val MCP_SERVERS = listOf(
     RecommendedMcp("exa", "settings.recommended.mcp.exa", "settings.recommended.mcp.exaHint", "stdio",
         command = "npx", args = listOf("-y", "exa-mcp-server"), env = mapOf("EXA_API_KEY" to "")),
     RecommendedMcp("brave-search", "settings.recommended.mcp.braveSearch", "settings.recommended.mcp.braveSearchHint", "stdio",
-        command = "npx", args = listOf("-y", "@brave/brave-search-mcp-server", "--transport", "stdio"), env = mapOf("BRAVE_API_KEY" to ""))
+        command = "npx", args = listOf("-y", "@brave/brave-search-mcp-server", "--transport", "stdio"), env = mapOf("BRAVE_API_KEY" to "")),
+    // third batch
+    RecommendedMcp("serena", "settings.recommended.mcp.serena", "settings.recommended.mcp.serenaHint", "stdio",
+        command = "uvx", args = listOf("--from", "serena-agent", "serena", "start-mcp-server", "--context", "ide", "--project-from-cwd")),
+    RecommendedMcp("fetch", "settings.recommended.mcp.fetch", "settings.recommended.mcp.fetchHint", "stdio",
+        command = "uvx", args = listOf("mcp-server-fetch")),
+    RecommendedMcp("time", "settings.recommended.mcp.time", "settings.recommended.mcp.timeHint", "stdio",
+        command = "uvx", args = listOf("mcp-server-time")),
+    RecommendedMcp("git", "settings.recommended.mcp.git", "settings.recommended.mcp.gitHint", "stdio",
+        command = "uvx", args = listOf("mcp-server-git", "--repository", ".")),
+    RecommendedMcp("filesystem", "settings.recommended.mcp.filesystem", "settings.recommended.mcp.filesystemHint", "stdio",
+        command = "npx", args = listOf("-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder")),
+    RecommendedMcp("postgres", "settings.recommended.mcp.postgres", "settings.recommended.mcp.postgresHint", "stdio",
+        command = "uvx", args = listOf("postgres-mcp", "--access-mode=restricted"), env = mapOf("DATABASE_URI" to "")),
+    RecommendedMcp("supabase", "settings.recommended.mcp.supabase", "settings.recommended.mcp.supabaseHint", "stdio",
+        command = "npx", args = listOf("-y", "@supabase/mcp-server-supabase@latest", "--read-only"), env = mapOf("SUPABASE_ACCESS_TOKEN" to "")),
+    RecommendedMcp("firebase", "settings.recommended.mcp.firebase", "settings.recommended.mcp.firebaseHint", "stdio",
+        command = "npx", args = listOf("-y", "firebase-tools@latest", "mcp")),
+    RecommendedMcp("notion", "settings.recommended.mcp.notion", "settings.recommended.mcp.notionHint", "http",
+        url = "https://mcp.notion.com/mcp"),
+    RecommendedMcp("linear", "settings.recommended.mcp.linear", "settings.recommended.mcp.linearHint", "http",
+        url = "https://mcp.linear.app/mcp"),
+    RecommendedMcp("slack", "settings.recommended.mcp.slack", "settings.recommended.mcp.slackHint", "stdio",
+        command = "npx", args = listOf("-y", "slack-mcp-server@latest", "--transport", "stdio"), env = mapOf("SLACK_MCP_XOXP_TOKEN" to "")),
+    RecommendedMcp("playwright", "settings.recommended.mcp.playwright", "settings.recommended.mcp.playwrightHint", "stdio",
+        command = "npx", args = listOf("@playwright/mcp@latest")),
+    RecommendedMcp("chrome-devtools", "settings.recommended.mcp.chromeDevTools", "settings.recommended.mcp.chromeDevToolsHint", "stdio",
+        command = "npx", args = listOf("-y", "chrome-devtools-mcp@latest")),
+    RecommendedMcp("godot", "settings.recommended.mcp.godot", "settings.recommended.mcp.godotHint", "stdio",
+        command = "npx", args = listOf("--yes", "@tugcantopaloglu/godot-mcp@latest")),
+    RecommendedMcp("blender", "settings.recommended.mcp.blender", "settings.recommended.mcp.blenderHint", "stdio",
+        command = "uvx", args = listOf("mcp-for-blender")),
+    RecommendedMcp("unity", "settings.recommended.mcp.unity", "settings.recommended.mcp.unityHint", "stdio",
+        command = "uvx", args = listOf("--from", "mcpforunityserver", "mcp-for-unity", "--transport", "stdio"))
 )
 
 /**
@@ -113,5 +146,37 @@ fun recommendedText(key: String): String = when (key) {
     "settings.recommended.mcp.exaHint" -> L.settings.recommended.mcp.exaHint
     "settings.recommended.mcp.braveSearch" -> L.settings.recommended.mcp.braveSearch
     "settings.recommended.mcp.braveSearchHint" -> L.settings.recommended.mcp.braveSearchHint
+    "settings.recommended.mcp.serena" -> L.settings.recommended.mcp.serena
+    "settings.recommended.mcp.serenaHint" -> L.settings.recommended.mcp.serenaHint
+    "settings.recommended.mcp.fetch" -> L.settings.recommended.mcp.fetch
+    "settings.recommended.mcp.fetchHint" -> L.settings.recommended.mcp.fetchHint
+    "settings.recommended.mcp.time" -> L.settings.recommended.mcp.time
+    "settings.recommended.mcp.timeHint" -> L.settings.recommended.mcp.timeHint
+    "settings.recommended.mcp.git" -> L.settings.recommended.mcp.git
+    "settings.recommended.mcp.gitHint" -> L.settings.recommended.mcp.gitHint
+    "settings.recommended.mcp.filesystem" -> L.settings.recommended.mcp.filesystem
+    "settings.recommended.mcp.filesystemHint" -> L.settings.recommended.mcp.filesystemHint
+    "settings.recommended.mcp.postgres" -> L.settings.recommended.mcp.postgres
+    "settings.recommended.mcp.postgresHint" -> L.settings.recommended.mcp.postgresHint
+    "settings.recommended.mcp.supabase" -> L.settings.recommended.mcp.supabase
+    "settings.recommended.mcp.supabaseHint" -> L.settings.recommended.mcp.supabaseHint
+    "settings.recommended.mcp.firebase" -> L.settings.recommended.mcp.firebase
+    "settings.recommended.mcp.firebaseHint" -> L.settings.recommended.mcp.firebaseHint
+    "settings.recommended.mcp.notion" -> L.settings.recommended.mcp.notion
+    "settings.recommended.mcp.notionHint" -> L.settings.recommended.mcp.notionHint
+    "settings.recommended.mcp.linear" -> L.settings.recommended.mcp.linear
+    "settings.recommended.mcp.linearHint" -> L.settings.recommended.mcp.linearHint
+    "settings.recommended.mcp.slack" -> L.settings.recommended.mcp.slack
+    "settings.recommended.mcp.slackHint" -> L.settings.recommended.mcp.slackHint
+    "settings.recommended.mcp.playwright" -> L.settings.recommended.mcp.playwright
+    "settings.recommended.mcp.playwrightHint" -> L.settings.recommended.mcp.playwrightHint
+    "settings.recommended.mcp.chromeDevTools" -> L.settings.recommended.mcp.chromeDevTools
+    "settings.recommended.mcp.chromeDevToolsHint" -> L.settings.recommended.mcp.chromeDevToolsHint
+    "settings.recommended.mcp.godot" -> L.settings.recommended.mcp.godot
+    "settings.recommended.mcp.godotHint" -> L.settings.recommended.mcp.godotHint
+    "settings.recommended.mcp.blender" -> L.settings.recommended.mcp.blender
+    "settings.recommended.mcp.blenderHint" -> L.settings.recommended.mcp.blenderHint
+    "settings.recommended.mcp.unity" -> L.settings.recommended.mcp.unity
+    "settings.recommended.mcp.unityHint" -> L.settings.recommended.mcp.unityHint
     else -> key
 }

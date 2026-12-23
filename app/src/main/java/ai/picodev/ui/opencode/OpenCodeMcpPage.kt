@@ -161,7 +161,23 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
         Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.tavily, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.firecrawl, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.exa, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.braveSearch, page = "MCP")
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.braveSearch, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.serena, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.fetch, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.time, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.git, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.filesystem, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.postgres, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.supabase, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.firebase, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.notion, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.linear, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.slack, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.playwright, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.chromeDevTools, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.godot, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.blender, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.unity, page = "MCP")
     )
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
         OpenCodeMcpPreset(

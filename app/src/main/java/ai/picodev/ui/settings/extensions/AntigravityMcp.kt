@@ -99,7 +99,23 @@ internal fun AntigravityMcp(
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.tavily),
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.firecrawl),
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.exa),
-                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.braveSearch)
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.braveSearch),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.serena),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.fetch),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.time),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.git),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.filesystem),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.postgres),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.supabase),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.firebase),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.notion),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.linear),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.slack),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.playwright),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.chromeDevTools),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.godot),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.blender),
+                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.unity)
             )
             val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
                 McpPreset(
