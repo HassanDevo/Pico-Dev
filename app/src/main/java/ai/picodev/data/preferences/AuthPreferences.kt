@@ -168,6 +168,13 @@ class AuthPreferences(private val context: Context) {
         val FLOATING_SWITCHER_AUTO_COLLAPSE_SEC = androidx.datastore.preferences.core.intPreferencesKey("floating_switcher_auto_collapse_sec")
         val FLOATING_SWITCHER_POS_X = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_pos_x")
         val FLOATING_SWITCHER_POS_Y = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_pos_y")
+        val NAV_STYLE = stringPreferencesKey("navigation_style")
+        val NAV_PINS = stringPreferencesKey("navigation_pins")
+        val NAV_CHATS = stringPreferencesKey("navigation_chats")
+        val NAV_ORDER = stringPreferencesKey("navigation_page_order")
+        val NAV_SIZE = stringPreferencesKey("navigation_size")
+        val NAV_HIDE_IME = androidx.datastore.preferences.core.booleanPreferencesKey("navigation_hide_ime")
+        val NAV_HAPTICS = androidx.datastore.preferences.core.booleanPreferencesKey("navigation_haptics")
         val PAGE_OVERVIEW_MODE = stringPreferencesKey("page_overview_mode")
         val FLOATING_SWITCHER_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("floating_switcher_scale")
         val OVERVIEW_PILL_SCALE = androidx.datastore.preferences.core.floatPreferencesKey("overview_pill_scale")
@@ -431,13 +438,14 @@ class AuthPreferences(private val context: Context) {
 
         /** Settings that also live in the SharedPreferences copy, with the same names and types. */
         private val MIRRORED_STRINGS = listOf(
-            FLOATING_SWITCHER_STYLE, EDGE_DESIGN, EDGE_EXPANSION,
+            NAV_STYLE, NAV_PINS, NAV_CHATS, NAV_ORDER, NAV_SIZE, FLOATING_SWITCHER_STYLE, EDGE_DESIGN, EDGE_EXPANSION,
             AGY_BINARY_PATH, AGY_BRIDGE_BINARY_PATH, AGY_BRIDGE_HTTP_URL, AGY_HUB_URL, APP_THEME_MODE, CHAT_HEADER_ITEMS,
             CHROOT_USERNAME, CLAUDE_BINARY_PATH, ENVIRONMENT_TYPE, FLOATING_SWITCHER_HANDLE_ICON, FLOATING_SWITCHER_ITEMS,
             FLOATING_SWITCHER_ORIENTATION, PAGE_OVERVIEW_LAYOUT, PAGE_OVERVIEW_MODE, SECURITY_TOKEN, TERMINAL_CURSOR_STYLE,
             TERMINAL_DRAWER_SWIPE_AREA, TERMINAL_EXTRA_KEYS, TERMINAL_SESSION_SHORTCUTS, TERMINAL_THEME,
         )
         private val MIRRORED_BOOLEANS = listOf(
+            NAV_HIDE_IME, NAV_HAPTICS,
             AUTO_SHOW_FLOATING_BUBBLE_ON_MINIMIZE, GROUP_AGENT_STEPS, IS_FLOATING_BUBBLE_ENABLED, IS_FLOATING_DIAGNOSTICS_ENABLED,
             IS_FLOATING_NETWORK_INSPECTOR_ENABLED, IS_FLOATING_SWITCHER_ENABLED, IS_NETWORK_INSPECTOR_ENABLED, FLOATING_SWITCHER_KEEP_ABOVE_INPUT,
             FLOATING_SWITCHER_LOCKED,
@@ -709,6 +717,13 @@ class AuthPreferences(private val context: Context) {
         syncPrefs.edit().putBoolean("terminal_char_based_input", enabled).apply()
         context.dataStore.edit { it[TERMINAL_CHAR_BASED_INPUT] = enabled }
     }
+
+    // Terminal and Connection show the same destination. Keep passwords in the editor only.
+    internal data class TerminalDestination(val ssh: Boolean, val host: String, val port: Int, val user: String)
+    internal val terminalDestination = context.dataStore.data.map {
+        TerminalDestination(it[USE_SSH_TERMINAL] ?: false, it[TERMUX_SSH_HOST] ?: "127.0.0.1",
+            it[TERMUX_SSH_PORT]?.toIntOrNull() ?: 8022, it[TERMUX_SSH_USER] ?: "root")
+    }.distinctUntilChanged()
 
     // a PC in use (Connect to PC) is the SSH server; its login is this phone's key, never a password
     // Keep a single version of all four fields when seeding a direct-SSH edit.
@@ -1516,8 +1531,49 @@ class AuthPreferences(private val context: Context) {
         context.dataStore.edit { it[PAGE_OVERVIEW_MODE] = mode }
     }
 
+    private fun navigationFrom(p: Preferences) = BottomNavigation.restore(
+        p[NAV_STYLE], p[NAV_PINS], p[NAV_SIZE], p[NAV_HIDE_IME], p[NAV_HAPTICS], p[NAV_ORDER], p[NAV_CHATS]
+    )
+
+    internal val bottomNavigation = context.dataStore.data.map(::navigationFrom).distinctUntilChanged()
+
+    internal fun bottomNavigationSync() = BottomNavigation.restore(
+        syncPrefs.getString(NAV_STYLE.name, null), syncPrefs.getString(NAV_PINS.name, null),
+        syncPrefs.getString(NAV_SIZE.name, null),
+        syncPrefs.getBoolean(NAV_HIDE_IME.name, true), syncPrefs.getBoolean(NAV_HAPTICS.name, true),
+        syncPrefs.getString(NAV_ORDER.name, null), syncPrefs.getString(NAV_CHATS.name, null)
+    )
+
+    internal suspend fun editBottomNavigation(change: (BottomNavigation) -> BottomNavigation) {
+        var changed = false
+        var removedImages = emptySet<String>()
+        val saved = context.dataStore.edit { p ->
+            val previous = navigationFrom(p)
+            val next = change(previous)
+            if (previous == next) return@edit
+            changed = true
+            removedImages = previous.chats.values.mapNotNull { it.image }.toSet() -
+                next.chats.values.mapNotNull { it.image }.toSet()
+            p[NAV_STYLE] = next.style.name
+            p[NAV_PINS] = next.pins.joinToString(",")
+            p[NAV_CHATS] = next.savedChats()
+            p[NAV_ORDER] = next.overview.joinToString(",")
+            p[NAV_SIZE] = next.size.name
+            p[NAV_HIDE_IME] = next.hideWithKeyboard
+            p[NAV_HAPTICS] = next.haptics
+        }
+        if (!changed) return
+        syncPrefs.edit().apply {
+            listOf(NAV_STYLE, NAV_PINS, NAV_CHATS, NAV_ORDER, NAV_SIZE).forEach { putString(it.name, saved[it]) }
+            listOf(NAV_HIDE_IME, NAV_HAPTICS).forEach { putBoolean(it.name, saved[it] == true) }
+        }.apply()
+        if (removedImages.isNotEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            removedImages.forEach { navigationImageFile(context, it)?.delete() }
+        }
+    }
+
     /** The page overview can be opened, so page pictures are worth taking. */
-    fun isPageOverviewInUseSync(): Boolean = getPageOverviewModeSync() != "OFF"
+    fun isPageOverviewInUseSync(): Boolean = getPageOverviewModeSync() != "OFF" || bottomNavigationSync().enabled
 
     /** Size of the overview's own pill ("OWN_PILL" mode); 1 = normal. */
     val overviewPillScale: Flow<Float> = context.dataStore.data

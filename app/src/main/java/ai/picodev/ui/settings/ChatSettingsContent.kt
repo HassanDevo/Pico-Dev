@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import ai.picodev.ui.settings.appearance.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import ai.picodev.ui.settings.SettingsSection.*
 import ai.picodev.ui.settings.navigation.SettingsAvailability
@@ -70,6 +71,12 @@ internal fun ChatSettingsContent(
         jarvisEnabled = JarvisPreferences.enabled.state.homeValue(),
         voiceAssistant = JarvisPreferences.voiceAssistant.state.homeValue()
     )
+    val settingsScope = rememberCoroutineScope()
+    val pets = remember(vm) { PetPreferences(vm.authPreferences, settingsScope) }
+    val terminal = remember(vm) { TerminalSettingsState() }
+    if (windowVisible && LocalSettingsPresented.current) LaunchedEffect(vm) {
+        vm.authPreferences.terminalDestination.collect { terminal.destination = it }
+    }
     val jarvisChecks = remember { mutableStateMapOf<ai.picodev.domain.model.AgentKind, Boolean>() }
     var reaPresetVisit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
     SettingsScreen(launch, access, {
@@ -103,6 +110,7 @@ internal fun ChatSettingsContent(
                             vm.isDevModeEnabled.homeValue(), vm.floatingSwitcherHandleIcon.homeValue(),
                             vm.floatingSwitcherItems.homeValue(), vm.floatingSwitcherOrientation.homeValue())
                     }
+                BATTERY -> BatteryPage(nav::open)
                 NOTIFICATIONS -> ai.picodev.ui.settings.notifications.NotificationsPage(nav::open)
                 LANGUAGE, LANGUAGE_STORE, LANGUAGE_CREATE -> LanguageScreen(section, nav::open) { nav.open(SettingsRoute.LanguageTexts(it)) }
                 LANGUAGE_TEXTS -> ai.picodev.ui.settings.language.LanguageTextsScreen((route as SettingsRoute.LanguageTexts).id,
@@ -110,7 +118,7 @@ internal fun ChatSettingsContent(
                     nav.open(SettingsRoute.LanguageTexts(it))
                 }
                 PETS, MY_PETS, PET_ADD, PET_BEHAVIOR, PET_OUTSIDE, PET_POWER, PET_STORE, PET_EDIT ->
-                    PetDestination(route, nav::open, { nav.open(SettingsRoute.Pet(it)) }, nav::done,
+                    PetDestination(pets, route, nav::open, { nav.open(SettingsRoute.Pet(it)) }, nav::done,
                         { if (nav.visit.id == visit.id && !nav.searchOpen) nav.back() },
                         { nav.missingEntity(visit.id) })
                 THEMES -> ThemesPage(vm.themeMode.homeValue(), vm::setThemeMode)
@@ -126,6 +134,7 @@ internal fun ChatSettingsContent(
                 }
                 READ_ALOUD -> ai.picodev.ui.settings.speech.ReadAloudSettings()
                 CHAT_JUMP -> ai.picodev.ui.settings.chat.JumpButtonPage { nav.back() }
+                BOTTOM_NAVIGATION -> ai.picodev.ui.settings.chat.BottomNavigationPage(vm.authPreferences)
                 MESSAGE_DETAILS, AGENT_STEPS, CHAT_LINKS, AGENT_PICKER, CHAT_HEADER, CHAT_SIDEBAR -> ai.picodev.ui.settings.chat.ChatNavigationPage(
                     section = section,
                     floating = floating, telemetry = vm.isDevModeEnabled.homeValue(),
@@ -168,12 +177,12 @@ internal fun ChatSettingsContent(
                 TERMINAL, TERMINAL_TEXT, TERMINAL_SESSIONS, TERMINAL_KEYBOARD, TERMINAL_KEYS,
                 TERMINAL_CONNECTION, TERMINAL_GESTURES -> TerminalPage(
                     section, remember(visit.id) { terminalDrafts.getOrPut(visit.id) { TerminalDraft() } },
-                    vm.authPreferences, vm.viewModelScope, vm::setUseSshTerminal, nav::open
+                    vm.authPreferences, terminal, installed, vm.viewModelScope, vm::setUseSshTerminal, nav::open
                 ) { if (nav.visit.id == visit.id && !nav.searchOpen) onOpenTerminal() }
                 TERMINAL_LINUX -> LinuxIntegrations(chroot == true, nav::open)
                 TERMUX_SUPPORT -> TermuxSupport(nav::open)
-                TERMUX_API -> TermuxApiPage(nav::open)
-                X11_DESKTOP -> X11DesktopPage(nav::open)
+                TERMUX_API -> TermuxApiPage(terminal, nav::open)
+                X11_DESKTOP -> X11DesktopPage(vm.authPreferences, nav::open)
                 BACKUPS -> when {
                     access.allows(BACKUPS) && ai.picodev.data.local.LocalEnvironmentManager.isTermuxInstalled(context) -> BackupsSubScreen({ nav.open(SERVERS) }) { LocalServerManager.stopServer() }
                     access.localInstalled == null && !access.remote && !access.pcActive -> LegacySettingsBody { androidx.compose.material3.Text(L.common.loading) }
@@ -291,8 +300,8 @@ private fun SettingsDestination(
     ) {
         when (target) {
             SERVER_ADDRESSES, SERVER_SSH, SERVER_CONTROL, SERVER_FORWARDS, SERVER_SECURITY, SERVER_PATHS, UBUNTU_SESSION, UBUNTU_STORAGE, UBUNTU_NETWORK, UBUNTU_PACKAGES, UBUNTU_BACKUP, UBUNTU_MAINTENANCE, GITHUB_ACCOUNT, GITHUB_IDENTITY, GITHUB_REPOS, GITLAB_ACCOUNT, GITLAB_IDENTITY, GITLAB_REPOS, APP_RESET, CONNECT_PC, UBUNTU_CHROOT, GITHUB, GITLAB,
-            TERMUX_ONLY, MAIN, AGENTS, CONNECTIONS, DEVICE_TOOLS, EXTENSIONS, AGENT_TOOLS, DATA_RECOVERY, ABOUT_HELP, NOTIFICATIONS,
-            READ_ALOUD, MESSAGE_DETAILS, AGENT_STEPS, CHAT_LINKS, AGENT_PICKER, CHAT_HEADER, CHAT_SIDEBAR, CHAT_JUMP,
+            TERMUX_ONLY, MAIN, AGENTS, CONNECTIONS, DEVICE_TOOLS, EXTENSIONS, AGENT_TOOLS, DATA_RECOVERY, ABOUT_HELP, BATTERY, NOTIFICATIONS,
+            READ_ALOUD, MESSAGE_DETAILS, AGENT_STEPS, CHAT_LINKS, AGENT_PICKER, CHAT_HEADER, CHAT_SIDEBAR, CHAT_JUMP, BOTTOM_NAVIGATION,
             PILL_HANDLE, PILL_PAGES, PILL_OVERVIEW, PILL_POSITION,
             LANGUAGE_STORE, LANGUAGE_CREATE,
             HOME_WIDGETS, HOME_LOOK, HOME_CHATS, HOME_MENU, HOME_SCRIPTS, HOME_TERMINAL, HOME_SECURITY,

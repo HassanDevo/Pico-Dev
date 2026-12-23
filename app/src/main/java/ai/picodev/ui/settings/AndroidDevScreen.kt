@@ -73,11 +73,7 @@ fun AndroidDevScreen(
     val busy = state.busy
 
     // Installs and first builds take minutes: keep the screen on while one runs (the manager also holds a wake lock)
-    val view = LocalView.current
-    if (LocalSettingsPresented.current) DisposableEffect(busy) {
-        view.keepScreenOn = busy
-        onDispose { view.keepScreenOn = false }
-    }
+    ai.picodev.ui.components.KeepScreenOn(LocalSettingsPresented.current && busy)
 
     val scroll = rememberScrollState()
     var confirm by remember(state.source, state.runtimePath, state.containerName, busy) { mutableStateOf<String?>(null) }

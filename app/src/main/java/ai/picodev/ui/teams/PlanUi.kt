@@ -1,5 +1,7 @@
 package ai.picodev.ui.teams
 
+import ai.picodev.ui.components.pageImePadding
+
 import android.net.Uri
 import ai.picodev.ui.components.rememberFilePickerLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -111,7 +113,7 @@ fun TeamPlanPage(vm: ChatViewModel, imported: TeamPlan?, onBack: () -> Unit, onC
     var purpose by remember(plan) { mutableStateOf(plan.teams.firstOrNull()?.purpose.orEmpty()) }
     val hasMemory = plan.members.any { it.self.isNotBlank() || it.people.isNotBlank() || it.memory.isNotBlank() }
     var withMemory by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+    Box(Modifier.fillMaxSize().statusBarsPadding().pageImePadding()) {
         Column(Modifier.fillMaxSize()) {
             TeamsTopBar(title = if (imported == null) L.teams.planUi.newTeamFromATemplate else L.teams.planUi.importATeam, onBack = onBack)
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 110.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -1015,7 +1015,11 @@ fun IdeScreen(
                     )
                 )
             },
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = when {
+                ai.picodev.ui.components.LocalBottomBar.current == null -> MaterialTheme.colorScheme.background
+                runnerSession != null -> ai.picodev.theme.ThemeTerminal.bg
+                else -> ai.picodev.theme.AppColors.editorBg
+            },
             // Navigation bars too, so the editor, viewers and run terminal never sit under 3-button navigation
             contentWindowInsets = WindowInsets.statusBars.union(WindowInsets.navigationBars)
         ) { paddingValues ->
@@ -1990,6 +1994,7 @@ fun IdeScreen(
 
             // In-IDE Full Working Isolated Terminal Overlay (Bottom Sheet / Maximize)
             runnerSession?.let { session ->
+                ai.picodev.ui.components.TerminalBottomEdge(ai.picodev.AppViewMode.IDE)
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()

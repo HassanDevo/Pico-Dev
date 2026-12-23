@@ -1,10 +1,15 @@
 package ai.picodev.ui.chat
 
+import ai.picodev.AppViewMode
 import ai.picodev.data.agent.agy.AgyProvider
 import ai.picodev.theme.ChatType
 import ai.picodev.theme.EtaSurface
 import ai.picodev.theme.LocalChatScheme
 import ai.picodev.ui.components.ChatWindow
+import ai.picodev.ui.components.BottomBarSidePadding
+import ai.picodev.ui.components.BottomBarVerticalPadding
+import ai.picodev.ui.components.pageImeTarget
+import ai.picodev.ui.components.EmbeddedTabs
 import ai.picodev.ui.components.ChatHeaderBand
 import ai.picodev.ui.components.ChatToast
 import ai.picodev.ui.components.ChatToastType
@@ -536,20 +541,7 @@ fun ChatScreen(
     val hubStatus by viewModel.hubStatus.collectAsState()
     val systemConnectionState by viewModel.systemConnectionState.collectAsState()
     val isNetworkConnected by viewModel.isNetworkConnectedState.collectAsState()
-    val isAnyGenerationOrTaskActive by viewModel.isAnyGenerationOrTaskActive.collectAsState()
     val screenAwakeReasons by viewModel.screenAwakeReasons.collectAsState()
-
-    DisposableEffect(isAnyGenerationOrTaskActive) {
-        val window = (context as? Activity)?.window
-        if (isAnyGenerationOrTaskActive) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
 
     // The account refresh only needs a completed opening, not a recomposition of the chat.
     val notifyHistoryOpen by rememberUpdatedState(onHistoryOpenChanged)
@@ -1764,6 +1756,7 @@ fun ChatScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val newChat: () -> Unit = {
+        navigation.rememberMainChat()
         drawerState.closeForChat()
         ai.picodev.ui.teams.TeamsNav.closeMainChat()
         conversationBackStack.clear()
@@ -1801,7 +1794,7 @@ fun ChatScreen(
                     !newChatEmpty && it.id.isNotBlank() && ai.picodev.ui.drawer.conversationHasActions(it)
                 },
                 agents = agentEntries, showStatus = showStatus,
-                awakeReasons = screenAwakeReasons.takeIf { isAnyGenerationOrTaskActive },
+                awakeReasons = screenAwakeReasons.takeIf { it.isNotEmpty() },
                 shortcuts = shortcuts, floating = isInFloatingWindow, telemetry = isDevModeEnabled,
                 drawerOpen = drawerState.revealed, showMenuTip = !isInFloatingWindow && !showSettingsDialog,
                 onBack = navigateBackConversation.takeIf { conversationBackStack.isNotEmpty() },
@@ -1912,15 +1905,7 @@ fun ChatScreen(
             isOpen = drawerState.revealed,
             waitingForUser = waitingForUser,
             loadHistoryMessages = viewModel::loadHistoryMessages,
-            onSelectConversation = { id ->
-                drawerState.closeForChat()
-                Log.d("CHAT_OPEN_DEBUG", "🎯 [ChatScreen] User selected conversation: id=$id")
-                ai.picodev.ui.teams.TeamsNav.closeMainChat()
-                conversationBackStack.clear()
-                if (viewModel.currentConversation.value?.id != id || !conversationError.isNullOrBlank()) {
-                    viewModel.selectConversation(id)
-                }
-            },
+            onSelectConversation = { id -> navigation.selectHistoryChat(id) },
             onNewChat = newChat,
             onDeleteConversation = { id ->
                 FeedWindow.forget(id)
@@ -2528,7 +2513,10 @@ fun ChatScreen(
 
     val chatFooter: @Composable ColumnScope.() -> Unit = {
         if (isReadOnlyChat) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), content = chatAccessories)
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()), content = chatAccessories)
+            EmbeddedTabs(AppViewMode.CHAT, Modifier.padding(
+                horizontal = BottomBarSidePadding, vertical = BottomBarVerticalPadding
+            ))
         } else ChatInputBar(
             accessories = chatAccessories,
             pickerVisible = showModelSelector || showAttachmentSelector,
@@ -4278,7 +4266,8 @@ fun ChatScreen(
                 onDismiss = { currentToast = null },
                 modifier = Modifier
                     .navigationBarsPadding()
-                    .windowInsetsPadding(WindowInsets.imeAnimationTarget)
+                    .windowInsetsPadding(pageImeTarget())
+                    .padding(bottom = ai.picodev.ui.components.LocalBottomSpace.current)
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             )
         }
@@ -4290,7 +4279,8 @@ fun ChatScreen(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            .windowInsetsPadding(WindowInsets.imeAnimationTarget)
+            .windowInsetsPadding(pageImeTarget())
+            .padding(bottom = ai.picodev.ui.components.LocalBottomSpace.current)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .zIndex(99999f)
     ) { data ->
@@ -4329,7 +4319,7 @@ fun ChatScreen(
             themeMode = themeMode,
             onSetThemeMode = { viewModel.setThemeMode(it) },
             onClose = { showThemePanel = false },
-            modifier = Modifier.align(Alignment.BottomCenter).zIndex(9999f)
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = ai.picodev.ui.components.LocalBottomSpace.current).zIndex(9999f)
         )
     }
             } // Chat, drawer and their popups

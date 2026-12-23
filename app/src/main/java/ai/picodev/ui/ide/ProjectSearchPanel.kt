@@ -1,5 +1,6 @@
 package ai.picodev.ui.ide
 
+import ai.picodev.ui.components.pageImePadding
 import ai.picodev.data.daemon.FileReadOutcome
 import ai.picodev.data.daemon.IdeApiClient
 import ai.picodev.data.daemon.IdeDaemonManager
@@ -112,7 +113,7 @@ internal fun ProjectSearchPanel(
     val groups = hits?.files.orEmpty()
 
     LazyColumn(
-        modifier = modifier.fillMaxWidth().imePadding(),
+        modifier = modifier.fillMaxWidth().pageImePadding(),
         contentPadding = PaddingValues(bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {

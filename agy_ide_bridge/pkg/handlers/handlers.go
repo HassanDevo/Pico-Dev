@@ -34,6 +34,7 @@ import (
 	"gemini-server/pkg/models"
 	"gemini-server/pkg/procgroup"
 	"gemini-server/pkg/scanner"
+	"gemini-server/pkg/storage"
 	"gemini-server/pkg/transcript"
 )
 
@@ -47,6 +48,8 @@ type Broadcaster interface {
 }
 
 type Handler struct {
+	storageOnce     sync.Once
+	storageHost     *storage.Host
 	Cfg             *config.Config
 	HubManager      *hub.HubManager
 	Hub             Broadcaster
@@ -1357,11 +1360,12 @@ func (h *Handler) FsBrowseHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, models.FsBrowseResult{
-		CurrentPath: dir,
-		ParentPath:  parent,
-		HomePath:    homeDir,
-		Directories: subdirs,
-		Items:       items,
+		StorageInstance: h.fileStorage().Instance(),
+		CurrentPath:     dir,
+		ParentPath:      parent,
+		HomePath:        homeDir,
+		Directories:     subdirs,
+		Items:           items,
 	})
 }
 

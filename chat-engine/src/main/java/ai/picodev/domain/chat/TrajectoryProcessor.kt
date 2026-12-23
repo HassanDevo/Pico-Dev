@@ -201,6 +201,9 @@ abstract class TrajectoryProcessor(
     /** The trajectory's step count as the daemon last reported it. */
     @Volatile var totalStepsLength: Int = 0
         private set
+    /** Exclusive end of the steps actually delivered, independent of a page's advertised total. */
+    @Volatile var receivedStepsLength: Int = 0
+        private set
 
     /** The hub's latest context window reading for the chat (`/context`); null until it sent one. */
     var contextUsage: exa.language_server_pb.ContextWindowUsage? = null
@@ -395,6 +398,7 @@ abstract class TrajectoryProcessor(
         isWaitingInteraction = false
         fullyIdle = true
         totalStepsLength = 0
+        receivedStepsLength = 0
         pendingAgentMessages = emptyList()
         seenClientTags.clear()
         contextUsage = null
@@ -512,7 +516,11 @@ abstract class TrajectoryProcessor(
         val effectiveSteps = stepsUpdate?.steps ?: emptyList()
         val effectiveIndices = stepsUpdate?.indices?.takeIf { it.isNotEmpty() } ?: effectiveSteps.indices.toList()
         val totalLength = stepsUpdate?.total_length ?: effectiveSteps.size
-        if (stepsUpdate != null) totalStepsLength = totalLength
+        if (stepsUpdate != null) {
+            totalStepsLength = totalLength
+            val end = if (effectiveSteps.isEmpty()) 0 else (effectiveIndices.maxOrNull() ?: -1) + 1
+            receivedStepsLength = if (initialPage) end else maxOf(end, minOf(receivedStepsLength, totalLength))
+        }
         for (s in effectiveSteps) {
             s.user_input?.tags?.forEach { if (it.startsWith(CLIENT_MSG_TAG_PREFIX)) seenClientTags.add(it) }
         }

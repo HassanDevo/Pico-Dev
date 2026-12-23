@@ -1,7 +1,9 @@
 package ai.picodev.ui.drawer
 
 import ai.picodev.data.attention.AttentionHub
+import ai.picodev.data.preferences.NavigationChat
 import ai.picodev.data.preferences.PinnedChats
+import ai.picodev.ui.components.LocalChatPinActions
 import ai.picodev.data.teams.ChatKind
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.ui.components.rememberBouncyLazyScroll
@@ -55,6 +57,8 @@ import androidx.compose.material.icons.outlined.AppShortcut
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.BookmarkRemove
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -67,6 +71,7 @@ import ai.picodev.ui.components.ChatToastType
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -914,7 +919,8 @@ private fun ChatHistoryItemRow(
     val menuAnchor = rememberChatAnchor(conv.id)
     val member = if (nested || isJarvis) null else ai.picodev.data.teams.TeamCore.memberOfListedChat(conv.id)
     val agentLabel = conv.agent.label()
-    val title = if (nested) conv.subagentRole?.takeIf { it.isNotBlank() } ?: conv.title else conv.title
+    val title = conv.subagentRole?.takeIf { nested && it.isNotBlank() }
+        ?: conv.title.ifBlank { L.drawer.chatHistoryDrawer.noTitle }
     val rowTitle = if (member != null) "${member.name} · $title" else title
     val time = formatRelativeTime(conv.updatedAt)
     val details = marker != ModernUi.Marker.HIDDEN
@@ -930,7 +936,7 @@ private fun ChatHistoryItemRow(
     val description = listOfNotNull(
         agentLabel, if (isJarvis) L.common.jarvis else null, if (conv.isCloud) L.drawer.chatHistoryDrawer.cloudChat else null,
         if (isPinned) L.drawer.chatHistoryDrawer.pinned else null,
-        conv.title.takeIf { nested && it != title }, project, time.takeIf { !details && it.isNotBlank() },
+        conv.title.takeIf { nested && it.isNotBlank() && it != title }, project, time.takeIf { !details && it.isNotBlank() },
         if (running && status == null) L.common.running else null
     ).joinToString(", ")
     Box {
@@ -982,7 +988,7 @@ private fun ChatHistoryItemRow(
             }
             if (activeInst != null) {
                 Box(
-                    Modifier.clip(CircleShape).clickable(role = Role.Button) { onTerminateInstance(activeInst, conv.title) }
+                    Modifier.clip(CircleShape).clickable(role = Role.Button) { onTerminateInstance(activeInst, rowTitle) }
                         .semantics { contentDescription = L.drawer.chatHistoryDrawer.activeCliProcess }
                         .a11yMinTouchTarget(LocalTalkBackOn.current).size(36.dp),
                     contentAlignment = Alignment.Center
@@ -1055,6 +1061,7 @@ internal fun chatActionGroups(
     val isClaudeConv = conv.agent == ai.picodev.domain.model.AgentKind.CLAUDE
     // Claude Code and OpenCode chats: renamed, exported and shared through claudeActions (routed by agent)
     val isAgentConv = conv.agent != ai.picodev.domain.model.AgentKind.AGY
+    val chatPins = LocalChatPinActions.current
     fun action(icon: ImageVector, label: String, danger: Boolean = false, run: () -> Unit) =
         ChatAction(icon, label, danger) {
             onClose()
@@ -1066,6 +1073,16 @@ internal fun chatActionGroups(
             onTogglePin()
             AppToastHelper.showToast(if (isPinned) L.drawer.chatHistoryDrawer.chatUnpinned else L.drawer.chatHistoryDrawer.chatPinned, ChatToastType.SUCCESS)
         })
+        if (chatPins != null && conv.id.isNotBlank()) {
+            val existing = chatPins.chats[NavigationChat.keyFor(conv.id)]?.takeIf { it.agent == conv.agent }
+            val label = if (existing == null) L.settings.bottomNav.pinChat else L.settings.bottomNav.changeIcon
+            add(action(Icons.Outlined.BookmarkBorder, label) {
+                chatPins.edit(existing?.copy(title = conv.title) ?: NavigationChat(conv.id, conv.title, conv.agent))
+            })
+            if (existing != null) add(action(Icons.Outlined.BookmarkRemove, L.settings.bottomNav.unpinChat) {
+                chatPins.unpin(existing)
+            })
+        }
         // every agent: AGY renames go to the daemon annotations
         if (claudeActions != null) add(action(Icons.Outlined.Edit, L.common.rename, run = onRename))
         if (claudeActions != null && !conv.readOnly) add(action(
@@ -1500,6 +1517,7 @@ private fun TeamChatDrawerRow(
         else -> L.teams.drawer.sideChats
     }
     val muted = chat.mutedUntil > System.currentTimeMillis()
+    val rowTitle = chat.title.ifBlank { L.drawer.chatHistoryDrawer.noTitle }
     var showMenu by remember(chat.id) { mutableStateOf(false) }
     val menuAnchor = rememberChatAnchor(chat.id)
     val hasActions = onTogglePin != null || onToggleMute != null || onRequestDelete != null || onOpenTeamsHub != null
@@ -1509,64 +1527,72 @@ private fun TeamChatDrawerRow(
         if (isPinned) L.drawer.chatHistoryDrawer.pinned else null,
         formatRelativeTime(chat.updatedAt).takeIf { marker == ModernUi.Marker.HIDDEN && it.isNotBlank() }
     ).joinToString(", ")
-    Box {
-        SessionSurface(
-            state, rowKey, menuAnchor, isSelected, description, showMenu,
-            onOpenMenu = if (hasActions) ({ showMenu = true }) else null, onSelect = onSelect
-        ) {
-            val details = marker != ModernUi.Marker.HIDDEN
-            SessionTitle(chat.title, isSelected, if (details) formatRelativeTime(chat.updatedAt) else null)
-            if (details) {
-                TeamMarker(marker, kindLabel) { size ->
-                    val faces = remember(chat.memberIds) {
-                        chat.memberIds.asSequence().mapNotNull { ai.picodev.data.teams.TeamCore.member(it) }.take(3).toList()
+    var expanded by rememberSaveable(chat.id) { mutableStateOf(false) }
+    Column {
+        Box {
+            SessionSurface(
+                state, rowKey, menuAnchor, isSelected, description, showMenu,
+                onOpenMenu = if (hasActions) ({ showMenu = true }) else null, onSelect = onSelect
+            ) {
+                val details = marker != ModernUi.Marker.HIDDEN
+                SessionTitle(rowTitle, isSelected, if (details) formatRelativeTime(chat.updatedAt) else null)
+                if (details) {
+                    TeamMarker(marker, kindLabel) { size ->
+                        val faces = remember(chat.memberIds) {
+                            chat.memberIds.asSequence().mapNotNull { ai.picodev.data.teams.TeamCore.member(it) }.take(3).toList()
+                        }
+                        StackedMemberFaces(faces = faces, size = size)
                     }
-                    StackedMemberFaces(faces = faces, size = size)
+                }
+                if (isSpeaking) StatusDot(MaterialTheme.colorScheme.primary)
+                if (unread > 0) StatusDot(ai.picodev.ui.teams.TeamsAccent)
+                IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(40.dp)) {
+                    Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        L.teams.teamChat.memberChats, modifier = Modifier.size(18.dp))
                 }
             }
-            if (isSpeaking) StatusDot(MaterialTheme.colorScheme.primary)
-            if (unread > 0) StatusDot(ai.picodev.ui.teams.TeamsAccent)
-        }
 
-        ChatContextMenu(
-            anchor = menuAnchor,
-            expanded = showMenu,
-            title = chat.title,
-            agentLabel = kindLabel,
-            icon = { TeamsEmblemIcon(16.dp) },
-            onDismiss = { showMenu = false }
-        ) {
-            if (onTogglePin != null) {
-                ChatMenuRow(
-                    if (isPinned) L.drawer.chatHistoryDrawer.unpin else L.drawer.chatHistoryDrawer.pinToTop,
-                    Icons.Outlined.PushPin
-                ) {
-                    showMenu = false
-                    onTogglePin()
+            ChatContextMenu(
+                anchor = menuAnchor,
+                expanded = showMenu,
+                title = rowTitle,
+                agentLabel = kindLabel,
+                icon = { TeamsEmblemIcon(16.dp) },
+                onDismiss = { showMenu = false }
+            ) {
+                if (onTogglePin != null) {
+                    ChatMenuRow(
+                        if (isPinned) L.drawer.chatHistoryDrawer.unpin else L.drawer.chatHistoryDrawer.pinToTop,
+                        Icons.Outlined.PushPin
+                    ) {
+                        showMenu = false
+                        onTogglePin()
+                    }
                 }
-            }
-            if (onToggleMute != null) {
-                ChatMenuRow(
-                    if (muted) L.teams.teamChat.unmute else L.teams.teamChat.muteUntilIUnmute,
-                    if (muted) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff
-                ) {
-                    showMenu = false
-                    onToggleMute()
+                if (onToggleMute != null) {
+                    ChatMenuRow(
+                        if (muted) L.teams.teamChat.unmute else L.teams.teamChat.muteUntilIUnmute,
+                        if (muted) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff
+                    ) {
+                        showMenu = false
+                        onToggleMute()
+                    }
                 }
-            }
-            if (onOpenTeamsHub != null) {
-                ChatMenuRow(L.teams.drawer.openTeams, Icons.Outlined.Groups) {
-                    showMenu = false
-                    onOpenTeamsHub()
+                if (onOpenTeamsHub != null) {
+                    ChatMenuRow(L.teams.drawer.openTeams, Icons.Outlined.Groups) {
+                        showMenu = false
+                        onOpenTeamsHub()
+                    }
                 }
-            }
-            if (onRequestDelete != null) {
-                if (onTogglePin != null || onToggleMute != null || onOpenTeamsHub != null) ChatMenuDivider()
-                ChatMenuRow(L.teams.teamChat.deleteChat, Icons.Default.Delete, danger = true) {
-                    showMenu = false
-                    onRequestDelete()
+                if (onRequestDelete != null) {
+                    if (onTogglePin != null || onToggleMute != null || onOpenTeamsHub != null) ChatMenuDivider()
+                    ChatMenuRow(L.teams.teamChat.deleteChat, Icons.Default.Delete, danger = true) {
+                        showMenu = false
+                        onRequestDelete()
+                    }
                 }
             }
         }
+        if (expanded) ai.picodev.ui.teams.DrawerMemberChats(chat.id)
     }
 }

@@ -225,12 +225,14 @@ internal fun SwitcherPageOverviewOptions(
     val scope = rememberCoroutineScope()
     val layout by prefs.pageOverviewLayout.collectAsState(initial = prefs.getPageOverviewLayoutSync())
     val keepScroll by prefs.pageOverviewKeepScroll.collectAsState(initial = prefs.getPageOverviewKeepScrollSync())
+    val bottomNavigation by prefs.bottomNavigation.collectAsState(initial = remember(prefs) { prefs.bottomNavigationSync() })
+    val overviewAvailable = mode.hasOverview || bottomNavigation.enabled
     val twoFingerTap by prefs.pageOverviewTwoFingerTap.collectAsState(initial = prefs.getPageOverviewTwoFingerTapSync())
     val overviewPillScale by prefs.overviewPillScale.collectAsState(initial = prefs.getOverviewPillScaleSync())
     ai.picodev.ui.settings.search.searchDependency(true, "settings.switcherOverviewSettings.pageOverview",
         L.settings.switcherOverviewSettings.pageOverview) {
         (!mode.separateOverview && it == "settings.switcherOverviewSettings.overviewPillSize") ||
-            (!mode.hasOverview && it in setOf("settings.switcherOverviewSettings.overviewLayout",
+            (!overviewAvailable && it in setOf("settings.switcherOverviewSettings.overviewLayout",
                 "settings.switcherOverviewSettings.keepScrollPosition", "settings.switcherOverviewSettings.twoFingerTap"))
     }
     SettingsCardRow {

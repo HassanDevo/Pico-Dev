@@ -1,5 +1,7 @@
 package ai.picodev.ui.netcap
 
+import ai.picodev.ui.components.pageImePadding
+
 import ai.picodev.ui.components.AppDropdownMenu
 import ai.picodev.theme.pageWallpaper
 import androidx.activity.compose.BackHandler
@@ -217,7 +219,7 @@ fun NetworkScreen(
 
     CompositionLocalProvider(LocalNetHost provides host) {
         // the chat's wallpaper, faded more for the dense traffic text (Settings → Chat wallpaper; none: the background)
-        Box(Modifier.fillMaxSize().background(AppColors.background).pageWallpaper(dense = true).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Box(Modifier.fillMaxSize().background(AppColors.background).pageWallpaper(dense = true).statusBarsPadding().navigationBarsPadding().pageImePadding()) {
             val dest = stack.lastOrNull() ?: NetDest.Home
             val covered = stack.isNotEmpty()
             // the list stays built underneath (going back is instant, its scroll and filters stay); hidden from

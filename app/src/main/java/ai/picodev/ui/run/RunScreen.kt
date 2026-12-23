@@ -1,5 +1,8 @@
 package ai.picodev.ui.run
 
+import ai.picodev.ui.components.pageImePadding
+import ai.picodev.ui.components.LocalBottomSpace
+import ai.picodev.ui.components.pageDrawingInsets
 import ai.picodev.ui.components.AppDropdownMenu
 import android.content.Context
 import androidx.activity.compose.BackHandler
@@ -111,12 +114,7 @@ fun RunBubbleHost(isRunScreen: Boolean) {
     val runs by RunManager.runs.collectAsState()
     val seen by RunPanel.seen.collectAsState()
     val anyRunning = runs.any { it.status == RunStatus.RUNNING }
-    // keepScreenOn on any view of the window keeps it on, without touching the flag other screens set
-    androidx.compose.ui.viewinterop.AndroidView(
-        factory = { android.view.View(it) },
-        update = { it.keepScreenOn = anyRunning },
-        modifier = Modifier.size(1.dp)
-    )
+    ai.picodev.ui.components.KeepScreenOn(anyRunning)
     val showBubble = !isRunScreen && runs.any { it.status == RunStatus.RUNNING || RunPanel.key(it) !in seen }
     if (showBubble) RunBubble(runs, seen)
 }
@@ -393,7 +391,7 @@ private fun CommandsView(
     val hiddenIdeOnly = projectConfigs.size - usableProject.size
     val suggestedCount = suggested.sumOf { it.templates.size }
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().navigationBarsPadding().pageImePadding()) {
         FolderRow(folder, activeProjectPath, ideProjects, recent, onPickFolder, onBrowse)
 
         Row(
@@ -758,6 +756,7 @@ private fun RunsView(
         }
         return
     }
+    ai.picodev.ui.components.TerminalBottomEdge(ai.picodev.AppViewMode.RUN)
     Column(Modifier.fillMaxSize()) {
         // one tab per run (Metro and a build side by side)
         Row(
@@ -888,10 +887,14 @@ private fun RunBubble(runs: List<RunEntry>, seen: Set<String>) {
         else -> AppColors.success
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val navigation = LocalBottomSpace.current
+    val clearance = if (navigation > 0.dp) Modifier
+        .windowInsetsPadding(pageDrawingInsets().only(WindowInsetsSides.Bottom))
+        .padding(bottom = navigation) else Modifier
+    BoxWithConstraints(Modifier.fillMaxSize().then(clearance)) {
         val sizePx = with(density) { 56.dp.toPx() }
-        val maxX = constraints.maxWidth - sizePx
-        val maxY = constraints.maxHeight - sizePx
+        val maxX = (constraints.maxWidth - sizePx).coerceAtLeast(0f)
+        val maxY = (constraints.maxHeight - sizePx).coerceAtLeast(0f)
         val startX = with(density) { 12.dp.toPx() }
         val startY = constraints.maxHeight * 0.62f
         Box(

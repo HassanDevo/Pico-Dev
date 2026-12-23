@@ -216,11 +216,7 @@ private fun CallContent(
     val showLog = panel == CallPanel.LOG
 
     // a call keeps the screen on; a light tap when the agent picks up and when the call drops
-    val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
+    ai.picodev.ui.components.KeepScreenOn(st.active)
     val haptics = LocalHapticFeedback.current
     var wasLive by remember { mutableStateOf(false) }
     LaunchedEffect(st.phase) {

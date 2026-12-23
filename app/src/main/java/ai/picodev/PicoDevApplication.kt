@@ -102,6 +102,7 @@ class PicoDevApplication : Application(), coil.ImageLoaderFactory, androidx.work
         ai.picodev.data.agent.agy.AgyProvider.init(this, ai.picodev.data.preferences.AuthPreferences(this))
         // Load the shared Compose state for Developer options before any screen takes a snapshot.
         ai.picodev.data.debug.DeveloperOptions.init(this)
+        ai.picodev.data.power.WorkPower.init(this)
         // whether replies show their cost (Settings → Appearance), from the prefs file just read
         ai.picodev.data.preferences.ReplyCostSetting.init(this)
         // jump-to-bottom button position, opacity, idle fade and gap above the input box

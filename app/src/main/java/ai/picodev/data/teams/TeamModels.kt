@@ -265,7 +265,11 @@ data class ChatLine(
     val level: Int = 0,
     /** The user line (seq) this line belongs to (one round of answers). */
     val round: Long? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** The member session that wrote this reply (its saved work steps are keyed by it). */
+    val workSession: String? = null,
+    /** How long that turn took, for the reply's work chip. */
+    val workMs: Long = 0
 )
 
 /** Everything that makes a member act (docs/teams/02-runtime.md § Letters and mailboxes). */

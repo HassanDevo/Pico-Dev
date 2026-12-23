@@ -1,5 +1,7 @@
 package ai.picodev.ui.privatespace
 
+import ai.picodev.ui.components.pageImePadding
+
 import ai.picodev.theme.chatPartBackground
 import androidx.activity.compose.BackHandler
 import ai.picodev.theme.ChatType
@@ -86,7 +88,7 @@ internal fun SpaceHome(onClose: () -> Unit) {
 
     ToolScaffold(
         allowCapture = false,
-        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding().imePadding()) }
+        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding().pageImePadding()) }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (val p = page) {
@@ -703,7 +705,7 @@ private fun ItemEditor(id: String?, type: SpaceItemType, onSaved: (String) -> Un
         }
         Column(
             Modifier.align(Alignment.CenterHorizontally).widthIn(max = 820.dp).fillMaxSize()
-                .imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
+                .pageImePadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             OutlinedTextField(

@@ -57,8 +57,10 @@ object NetcapManager {
     private const val TAG = "Netcap"
     private const val ASSET = "netcap.xz"
     private const val PREFS = "netcap_prefs"
-    /** "<version>/<sha256>" of the downloaded engine in bin/netcap, or "bundled". */
+    /** Last installed archive, used only to decide whether to offer the download in the UI. */
     private const val KEY_INSTALLED = "engine_installed"
+    /** SHA-256 of the executable that archive installed: checked against the file at every start. */
+    private const val KEY_BINARY_SHA256 = "engine_binary_sha256"
     /** Debug builds only: download the engine from this URL instead (testing the download against a local server). */
     private const val KEY_DEV_URL = "dev_engine_url"
 
@@ -138,12 +140,12 @@ object NetcapManager {
         return job.await()
     }
 
-    /** True when the engine is on the phone (packed into this build, or downloaded for its pinned version). */
+    /** A previous install can start automatically. Always verify the actual file in ensureBinary. */
     fun engineInstalled(context: Context): Boolean {
         init(context)
         if (bundled(appContext)) return true
-        val target = File(LocalEnvironmentManager.getBinDir(appContext), "netcap")
-        return target.canExecute() && appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_INSTALLED, null) == pinned
+        return appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_INSTALLED, null) == pinned &&
+            NetcapBinary(LocalEnvironmentManager.getBinDir(appContext)).hasCandidate()
     }
 
     /** Size of the download, for the settings page. */
@@ -263,26 +265,77 @@ object NetcapManager {
         _state.update { State() }
     }
 
-    /** The engine in bin/netcap: unpacked from this build's assets (after an install or update), else downloaded. */
+    /** Pin the executable itself. Package updates can replace files without changing our preferences. */
     private fun ensureBinary(context: Context): File {
-        val binDir = LocalEnvironmentManager.getBinDir(context).apply { mkdirs() }
-        val target = File(binDir, "netcap")
+        val binary = NetcapBinary(LocalEnvironmentManager.getBinDir(context))
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!bundled(context)) {
-            if (target.canExecute() && prefs.getString(KEY_INSTALLED, null) == pinned) return target
-            download(context, binDir, target)
-            prefs.edit().putString(KEY_INSTALLED, pinned).apply()
-            return target
+        val packed = bundled(context)
+        // The executable's hash comes from the packed asset, or from the verified download that installed it.
+        val expected = if (packed) bundledSha(context) else prefs.getString(KEY_BINARY_SHA256, null)
+            ?.takeIf { prefs.getString(KEY_INSTALLED, null) == pinned }
+        val target = if (expected != null) {
+            binary.ensure(expected) { tmp ->
+                if (packed) {
+                    unpack(context.assets.open("bin/$ASSET"), tmp)
+                } else {
+                    // A replaced executable can still have a matching preference. Show download progress and retry.
+                    prefs.edit().remove(KEY_INSTALLED).apply()
+                    download(context, tmp)
+                }
+            }
+        } else {
+            // First install of this pin: the archive's SHA-256 is checked while downloading, then the executable's
+            // hash is recorded so the next start verifies the file itself.
+            val unpacked = File.createTempFile("picodev-netcap-", ".bin", context.cacheDir)
+            try {
+                download(context, unpacked)
+                binary.ensure(sha256(unpacked)) { tmp ->
+                    unpacked.inputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                }
+            } finally {
+                unpacked.delete()
+            }
         }
-        val updated = runCatching {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        }.getOrDefault(0L)
-        if (target.exists() && target.canExecute() && prefs.getLong("binary_from", -1L) == updated &&
-            prefs.getString(KEY_INSTALLED, null) == "bundled") return target
-        unpack(context.assets.open("bin/$ASSET"), binDir, target)
-        prefs.edit().putLong("binary_from", updated).putString(KEY_INSTALLED, "bundled").apply()
+        prefs.edit().putString(KEY_INSTALLED, if (packed) "bundled" else pinned)
+            .putString(KEY_BINARY_SHA256, sha256(target)).remove("binary_from").apply()
         return target
+    }
+
+    /** SHA-256 of the engine packed into this build: the asset's stored hash, or computed from the asset. */
+    @Volatile private var bundledHash: String? = null
+
+    private fun bundledSha(context: Context): String {
+        bundledHash?.let { return it }
+        val stored = runCatching {
+            context.assets.open("bin/netcap.sha256").bufferedReader().use { it.readText().trim() }
+        }.getOrNull()
+        val sha = stored?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: run {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            org.tukaani.xz.XZInputStream(java.io.BufferedInputStream(context.assets.open("bin/$ASSET"), 64 * 1024)).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }
+        bundledHash = sha
+        return sha
+    }
+
+    private fun sha256(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private class DownloadException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -295,11 +348,11 @@ object NetcapManager {
      * Downloads the pinned engine (BuildConfig.NETCAP_URL, from scripts/netcap_release) and unpacks it only when its
      * SHA-256 is the one this build was made with: the engine holds the CA and sees decrypted traffic.
      */
-    private fun download(context: Context, binDir: File, target: File) {
+    private fun download(context: Context, target: File) {
         val dev = if (BuildConfig.DEBUG) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_DEV_URL, null) else null
         val url = dev?.takeIf { it.isNotBlank() } ?: BuildConfig.NETCAP_URL
         val total = BuildConfig.NETCAP_SIZE
-        val part = File(binDir, "netcap.xz.part")
+        val part = File.createTempFile("picodev-netcap-", ".xz.part", context.cacheDir)
         _state.update { it.copy(engine = Engine.DOWNLOADING, error = null, downloaded = 0, downloadTotal = total) }
         try {
             val md = java.security.MessageDigest.getInstance("SHA-256")
@@ -331,7 +384,7 @@ object NetcapManager {
             if (sha != BuildConfig.NETCAP_SHA256) {
                 throw DownloadException("the downloaded file is not the engine ${BuildConfig.NETCAP_VERSION} this app was built for (SHA-256 $sha), so it was not used")
             }
-            unpack(part.inputStream(), binDir, target)
+            unpack(part.inputStream(), target)
         } catch (e: DownloadException) {
             throw e
         } catch (e: IOException) {
@@ -341,17 +394,10 @@ object NetcapManager {
         }
     }
 
-    private fun unpack(raw: java.io.InputStream, binDir: File, target: File) {
-        val tmp = File(binDir, "netcap.tmp")
+    private fun unpack(raw: java.io.InputStream, tmp: File) {
         org.tukaani.xz.XZInputStream(java.io.BufferedInputStream(raw, 64 * 1024)).use { input ->
             tmp.outputStream().use { input.copyTo(it) }
         }
-        tmp.setExecutable(true, false)
-        if (!tmp.renameTo(target)) {
-            target.delete()
-            if (!tmp.renameTo(target)) throw IOException("cannot write $target")
-        }
-        target.setExecutable(true, false)
     }
 
     // ---- control channel ----

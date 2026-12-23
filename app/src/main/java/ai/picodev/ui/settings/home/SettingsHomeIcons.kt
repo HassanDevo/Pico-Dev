@@ -46,10 +46,21 @@ internal object SettingsHomeIcons {
         close()
     }
 
+    val Battery = icon("Battery") {
+        box(2f, 6f, 18f, 12f, 2.5f)
+        moveTo(22.5f, 10f); verticalLineTo(14f)
+        moveTo(12f, 8.5f); lineTo(9f, 12.5f); horizontalLineTo(13f); lineTo(10f, 15.5f)
+    }
+
     val Sidebar = icon("Sidebar") {
         box(2.5f, 4f, 19f, 16f, 3f)
         moveTo(9f, 4f); verticalLineTo(20f)
         moveTo(5.5f, 8f); horizontalLineTo(6f)
+    }
+    val BottomBar = icon("BottomBar") {
+        box(3f, 3f, 18f, 18f, 4f)
+        box(6f, 14f, 12f, 4f, 2f)
+        moveTo(8.5f, 16f); horizontalLineTo(10f)
     }
     val Jump = icon("Jump") {
         moveTo(12f, 3f); verticalLineTo(16f)

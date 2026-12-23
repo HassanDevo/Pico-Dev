@@ -169,11 +169,12 @@ type FsItemNode struct {
 
 // FsBrowseResult represents directory navigation contents.
 type FsBrowseResult struct {
-	CurrentPath string           `json:"currentPath"`
-	ParentPath  string           `json:"parentPath"`
-	HomePath    string           `json:"homePath"`
-	Directories []ProjectSummary `json:"directories"`
-	Items       []FsItemNode     `json:"items"`
+	StorageInstance string           `json:"storageInstance,omitempty"`
+	CurrentPath     string           `json:"currentPath"`
+	ParentPath      string           `json:"parentPath"`
+	HomePath        string           `json:"homePath"`
+	Directories     []ProjectSummary `json:"directories"`
+	Items           []FsItemNode     `json:"items"`
 }
 
 // MkdirReq represents a request to create a directory.
