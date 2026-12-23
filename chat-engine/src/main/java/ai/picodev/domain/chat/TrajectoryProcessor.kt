@@ -528,7 +528,11 @@ abstract class TrajectoryProcessor(
         update.context_window_usage?.let { contextUsage = it }
 
         if (effectiveSteps.isNotEmpty()) {
-            val isInitialFullSync = initialPage || (effectiveIndices.firstOrNull() == 0) || (completedTurns.isEmpty() && activeStepsMap.isEmpty())
+            // Live deltas can include the first prompt. Only a complete replay
+            // can replace the transcript. Paged snapshots are explicit.
+            val fullReplay = effectiveSteps.size == totalLength && effectiveIndices.size == totalLength &&
+                effectiveIndices.indices.all { effectiveIndices[it] == it }
+            val isInitialFullSync = initialPage || fullReplay || (completedTurns.isEmpty() && activeStepsMap.isEmpty())
             effectiveSteps.forEachIndexed { i, st ->
                 val idx = effectiveIndices.getOrNull(i) ?: return@forEachIndexed
                 val done = st.status == CortexStepStatus.CORTEX_STEP_STATUS_DONE
@@ -767,6 +771,13 @@ abstract class TrajectoryProcessor(
             val step = steps[i]
 
             if (step.type == CortexStepType.CORTEX_STEP_TYPE_USER_INPUT || step.user_input != null) {
+                // A replayed prompt is an edit to its own row, not the start
+                // of a new reply. Keep the active turn, its id and its usage.
+                if (stepIndex < activeTurnStartStep) {
+                    val existing = completedTurns.indexOfFirst { it is ChatTurn.User && it.stepIndex == stepIndex }
+                    if (existing >= 0) completedTurns[existing] = userTurnOf(step, stepIndex)
+                    continue
+                }
                 finalizeActiveTurn()
                 savedUsage.clear()
                 pendingUserTurn = null
