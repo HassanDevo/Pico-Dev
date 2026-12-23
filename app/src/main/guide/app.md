@@ -5,8 +5,8 @@ Open the sidebar from chat to see conversation history. The gear opens Settings.
 Use the navigation pills, bottom bar or page overview to switch between chat and tools. Back follows the pages you actually visited. In a floating chat, a shortcut opens in that window.
 
 ## Bottom navigation
-Open Settings → Chat & navigation → Bottom navigation. Set Navigation style to Bottom bar or Both. Choose Floating pills to turn the bar off and return to your saved pills. This setting controls the main Android window.
-Under Pinned pages and chats, choose at least three pages. You can pin every available page. Drag the handles to change their order. Try the bottom bar is a local preview.
+Open Settings → Chat & navigation → Bottom navigation. Set Navigation style to Bottom bar or Both. Choose Floating pills to turn the bar off and return to your saved pills. Bar size, Hide with keyboard and Haptic feedback adjust the bar itself. This setting controls the main Android window.
+Under Pinned pages and chats, keep at least three pages. You can pin every available page. Drag the handles to change their order. Try the bottom bar is a local preview.
 Tap an icon to open a page. Swipe sideways to see more icons. To select by dragging, hold an icon first, slide across the row and release on the page you want.
 In chat, the icons share the message box. The sidebar slides over them. Tap outside the three-dot menu to dismiss it before switching pages.
 In Browser, use the upper row for browser controls and the lower row to switch app pages. Tap the tab count to see open web pages. The app icons stay below the tab overview controls.
@@ -24,6 +24,11 @@ Open Settings → Chat & navigation → Bottom navigation → Pinned pages and c
 ## Chat wallpaper
 Chat starts with no wallpaper. Open Settings → Appearance → Chat wallpaper and scroll below Fade. Tap a scene to apply it immediately. The selected scene has a checkmark. Choose None for a plain chat or Follow light and dark mode for Mountain Mist in light mode and Nebula in dark mode.
 Use Choose picture to pick a photo. Pico Dev keeps a local copy that you can select again with My picture. Adjust Fade below the preview to make text easier to read. Photos and built-in scenes have separate fade settings. Soften the picture blurs the whole photo. For blur behind the chat controls, use Settings → Appearance → Glass & motion → Glass effects on a supported device.
+
+## Battery and background work
+Open Settings → Battery & background. Check Battery optimization at the top. If it says On (Android may stop Pico Dev in the background), tap Manage battery optimization and allow Pico Dev. Also check the phone maker's battery settings in Pico Dev's app info.
+Turn on Keep working with the screen off to hold a CPU wake lock during agent replies, Teams work or Read Aloud. Automatic timeout sets its limit. Keep the screen on during work only keeps the display on while Pico Dev is visible. For terminal jobs use Hold a manual CPU wake lock with Manual wake lock timeout. Wi-Fi performance lock is only for streams that need low latency.
+If Android kills terminal or agent processes, open Child process restrictions. In Developer options turn on Disable child process restrictions when it is offered. With ADB connected you can also use Turn off the limit. This affects every app on the phone.
 
 ## New chat, agent and project
 Start a new chat with the new conversation button or the sidebar. Choose the agent before sending the first message. A conversation keeps its agent. To enable a missing one, open Settings → Agents → Manage agents. The agent picker layout is under Settings → Chat & navigation → Agent picker.
@@ -53,6 +58,11 @@ Type / at the start of a message. For help with the app, tap /picodev at the top
 If a tool is missing, check the active agent's MCP page, whether the server is enabled and connected, and any required Android permission. Refresh tools or start a fresh chat after setup if needed. A browser tool controls the supported browser. Android Automation controls the phone through separate permissions.
 Settings → Extensions → Agent tools groups shortcuts by enabled agent. Use it to compare MCP servers, skills and supported plugins across agents. Configuring one agent does not automatically configure the rest.
 
+## Recommended skills and MCP servers
+Each agent has its own Skills and MCP servers pages under Settings → Agents → the agent. On Skills, the Recommended row sits above the URL field in Add skills from GitHub. Tap a chip such as Superpowers or Android Skills, tap Find, tick the skills you want and tap the Add button. Start a new chat so the agent loads them.
+On MCP servers, recommended third-party servers are part of the Quick presets grid, from Context7 and DeepWiki to GitHub, Playwright and Unity. Tap a tile, review the fields and save. Some presets ask for a key or token, and stdio presets need Node.js or Python in the terminal environment. A server already configured shows Added.
+Add a skill or server separately for each agent. One agent's page does not change the others.
+
 ## Examples of common requests
 “Where can I change Codex approvals?” For the current chat use the sliders menu and look for Permissions. For new chats open Settings → Agents → Codex → Permissions → Approvals.
 “How can I get a different default answer style?” For shared instructions see Settings → Agents → Global context. For one tool or agent, check its own instructions and defaults first. For a reusable prompt you choose when to run, create a custom command.
@@ -65,6 +75,12 @@ Check where agents run under Settings → Connections → Where agents run. The 
 To work with an existing PC session, use Settings → Connections → Connect to PC. For terminal-only access, look for Terminal connection. For keyboard layout, extra keys and shortcuts use Settings → Terminal → Keyboard & shortcuts.
 Check Git identity and account sign-in separately. A successful sign-in does not select a repository, branch or commit author. Review the diff before committing, especially when the agent and editor have both modified a file.
 
+## Storage Analyzer and Recycle bin
+In Files, tap Places at the start of the path bar, then Storage Analyzer. Pick a location chip and let the scan open Overview. Chips switch between Overview, Folder contents, Largest files, Largest folders, Cleanup suggestions, What grew and Storage map. In a folder, the top-right More menu also has Analyze this folder.
+Long-press an item, or tap its icon, to select it, then tap Delete. In Review selection choose Move to Recycle bin or Delete permanently. Moved items still use space until you empty the bin or they expire.
+Open Places → Recycle bin to Restore items, use Restore to… for another folder, or Delete permanently. Choose 7 days, 15 days, 30 days or Never for automatic deletion, or tap Empty Recycle bin.
+If Storage Analyzer could not reach this machine, reconnect it or update its Pico Dev bridge. Reconnect a missing SD card before restoring its files.
+
 ## Android device tools
 Open Settings → Device tools for ADB Connect, Android Automation, Android Development, Network Interceptor and REA. Availability depends on the build and device. ADB Connect concerns shell access. Android Automation has its own permission and setup steps. Prefer the least access required for the task.
 Android Development concerns building apps. REA handles inspection of app packages. Network Interceptor concerns traffic inspection. Captures can contain private data. Avoid asking for unredacted captures, tokens or logs.
@@ -76,6 +92,12 @@ Notes and to-dos are for everyday material. Private Space has separate protectio
 ## Voice, Jarvis and Teams
 Read aloud plays an answer. Dictation turns speech into a draft. Live calls depend on agent and account support. Jarvis has separate voice, listening, wake and task preferences. When audio is missing check the relevant voice profile, quiet mode, microphone permission and playback route.
 Teams groups AI members with roles, tasks and their own conversations. Member preferences and knowledge can differ from an ordinary chat. Jarvis can coordinate tasks when its tools are configured. Never assume a task finished without a result.
+
+## Teams live work and member sessions
+Open Teams Hub from the chat drawer. While a member answers in a Teams chat, a strip under the header shows its face, a pulsing dot and the current step, such as Thinking, Writing a reply, Waiting for approval or a tool name. Tap the strip to open its work sheet.
+The sheet opens on Live and follows the turn. Open full chat gives it more room. Close it with the X, Close activity. For finished work, tap the work row under a reply; its chevron is labeled View work. The header then shows Read-only or Reply details, with Earlier steps and Next steps.
+In the chat drawer, expand a Teams chat with the Member chats arrow to list each member's session. Tap one to review it, and use Earlier sessions, Newer sessions and Older sessions to page. No member sessions yet means no member has answered there.
+If a member shows Can't work, open its page and check its agent, sign-in, model and permissions.
 
 ## Missing options, errors and recovery
 First identify the agent, model, connection and exact message. Check whether the relevant agent or feature is enabled. Some controls depend on installed components, the CPU architecture, release channel, account, permissions or server mode.

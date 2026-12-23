@@ -6,14 +6,17 @@ To open Settings: Tap the **Gear icon (⚙️)** in the Chat Drawer or the IDE s
 
 ---
 
-## 🧭 The Settings Map (38 Sections)
+## 🧭 The Settings Map
 
-The settings hierarchy is organized into 38 authoritative `SettingsSection` destinations:
+The settings hierarchy is organized into authoritative `SettingsSection` destinations:
 
 ```
 Settings & Preferences (MAIN)
 ├── Themes (THEMES)
 ├── Appearance (APPEARANCE)
+├── Chat & navigation (CHAT_NAVIGATION)
+│   └── Bottom navigation (BOTTOM_NAVIGATION)
+├── Battery & background (BATTERY)
 ├── Servers & Connectivity (SERVERS)
 ├── Custom Pico Dev Plugins (WEBVIEW_EXTENSIONS)
 ├── Slash Commands (SLASH_COMMANDS)
@@ -528,6 +531,25 @@ Installs Gradle, the Android SDK, Flutter and Node.js in the proot-distro Ubuntu
 - **Check the tools**: **Check** prints every tool's version.
 - **Set up in the terminal**: the same steps as copyable commands.
 - **Free space / remove**: **Clean Gradle cache**, **Remove Flutter**, **Remove all** (keeps the container, Java, Node.js and projects).
+
+## 29. Battery & background (`BATTERY`)
+*Subtitle: "Battery optimization, screen and CPU wake locks, Wi-Fi and child processes"*
+- **Battery optimization**: shows **Off (unrestricted)** or **On (Android may stop Pico Dev in the background)**. **Manage battery optimization** opens Android's setting for Pico Dev. The page also reminds you to check the phone maker's own battery or background power setting in the app info.
+- **Keep working with the screen off**: holds an automatic CPU wake lock during agent replies, Teams work and Read Aloud. **Automatic timeout** sets how long it may last (1 min to 24 h, default 10 min). The display timer starts with work; the CPU timer starts when you leave Pico Dev or lock the screen. Each stops early when work ends.
+- **Keep the screen on during work**: keeps the display on while Pico Dev is visible. You can still lock the screen.
+- **Manual wake lock timeout** and **Hold a manual CPU wake lock**: a separate lock (1 min to 24 h, default 1 h) for terminal work, **Acquire wakelock** in the notification and `termux-wake-lock`. The screen can turn off.
+- **Wi-Fi performance lock**: keeps Wi-Fi at low latency for automatic and manual locks. On Android 10 and later, low latency works only while Pico Dev is visible with the screen on.
+- **Child process restrictions**: explains Android's child process limit. **Open Developer options** and **Check ADB tools** help you confirm it. With a connected device you can **Turn off the limit** or **Remove the ADB override**. This changes a phone-wide setting, so only do it on your own phone.
+
+## 30. Chat & navigation → Bottom navigation (`BOTTOM_NAVIGATION`)
+*Subtitle: "Floating glass bar with pinned icons, drag to switch, keyboard and vibration"*
+- **Navigation style**: **Floating pills**, **Bottom bar** or **Both**. Choosing Floating pills turns the bottom bar off.
+- **Bar size**, **Hide with keyboard** and **Haptic feedback**: size, keyboard and vibration options for the bar.
+- **Pinned pages and chats**: the shortcuts shown in the bar. Keep at least 3 pages; drag to reorder. Tap a chat icon to change it, or uncheck the chat to remove just its shortcut.
+- **Try the bottom bar**: a local preview.
+- Pinning a chat: long-press a conversation in the drawer or open its ⋮ menu, then **Pin to bottom navigation bar**. Choose an icon or **Choose picture**, then **Save**. **Unpin from bottom navigation bar** removes the shortcut; the conversation and its sidebar pin stay.
+- In chat the icons share space with the message box and the sidebar slides over them. In Browser the lower row switches app pages. Settings hides the bar and the pills.
+- **Two-finger tap**: when enabled under **Navigation pills → Tap action & overview → Two-finger tap**, it opens Pages. With TalkBack, focus a tab and choose Pages from its actions instead.
 
 ## 🛠️ Troubleshooting Settings Issues
 

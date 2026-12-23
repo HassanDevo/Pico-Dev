@@ -273,3 +273,11 @@ Small apps that run inside Pico Dev like real Android apps: building them with a
 - 🔑 9. Your developer key and its backup
 - 🗑️ 10. Removing apps
 - 🛠️ Troubleshooting
+
+### [19 — Teams: Members, Live Work & Sessions](19-teams.md)
+Talking with AI members, watching a member work live and reviewing member sessions in a Teams chat.
+
+- 👥 1. Members and their chats
+- ⚡ 2. Live work
+- 🗂️ 3. Member sessions
+- 🛠️ Troubleshooting

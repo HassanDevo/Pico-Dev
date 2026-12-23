@@ -46,6 +46,17 @@ The **Store** tab displays **Official 'Build with Google' Plugins**:
 - Tap **Install** next to an entry to download and register the plugin. Once active, the button updates to **Installed**.
 - **Empty State**: If the catalog is offline or empty: *"No official Google plugins catalog available."*
 
+### Recommended Skill Repositories (each agent's Skills page)
+
+Each agent also has its own **Skills** page (**Settings → Agents → the agent → Skills**). In the **Add skills from GitHub** card, a horizontal **Recommended** row sits above the URL field with repositories such as **Superpowers**, **Agent Skills**, **Anthropic Skills**, **Android Skills**, **Expo Skills**, **Matt Pocock**, **Vercel Agent Skills**, **Trail of Bits**, **Semgrep**, **Callstack**, **Software Mansion**, **Android Device Skills**, **React Native Skills** and **Game Dev Skills**.
+
+1. Tap a chip to put its repository in the field.
+2. Tap **Find**. Every folder with a `SKILL.md` is listed.
+3. Tick the skills you want and tap the Add button (it shows how many will be added).
+4. Start a new chat: the agent reads its skills when a chat starts.
+
+A skill is only instructions: it does not grant camera, filesystem, browser or shell access by itself. Chips fill the same importer as a typed `owner/repo` or GitHub link, so you can edit the field before searching.
+
 ---
 
 ## 📁 2. Where Skills & Plugins Live on Disk

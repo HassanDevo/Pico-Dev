@@ -71,6 +71,24 @@ Long-press any item to activate **Multi-Selection Mode**:
 - **Not a text file warning**: If opening a binary or non-text file in the editor, displays buttons: **Open anyway**, **Other app**, or **Cancel**.
 - **ZIP Viewer**: Allows inspecting archive contents before extraction, offering **Extract here** and **Extract to…**.
 
+### 4. Storage Analyzer & Recycle Bin (`Places`)
+
+Tap the **Places** icon at the start of the path bar to open the Places sheet. On this phone it offers **Storage Analyzer** and **Recycle bin** above your favorite folders, storage roots and recent folders.
+
+- **Storage Analyzer** scans a location and opens on **Overview**:
+  - The header shows **Space on disk** and how much is available on the drive.
+  - The chips switch between **Overview**, **Folder contents**, **Largest files**, **Largest folders**, **Cleanup suggestions**, **What grew** and **Storage map**. **Cleanup suggestions** is only offered where it can run.
+  - Tap a category in the breakdown or a folder row to scan deeper. Tap the info icon on an item for **Details**, or use **Show in Files** to open its folder in the normal explorer.
+  - Long-press an item (or tap its icon) to select it, then tap **Delete**. In **Review selection ({count})** choose **Move to Recycle bin** or **Delete permanently**. Moved items still take space until the bin is emptied or they expire.
+  - On the Termux location, **Installed packages** lists package sizes. Uninstalling bypasses the Recycle bin. **Clear package downloads** removes cached APT archives only.
+  - You can also open a folder's top-right **More** menu in Files and tap **Analyze this folder**.
+- **Recycle bin** lists everything that was moved there:
+  - Select items, then tap **Restore ({count})**, **Restore to…** or **Delete permanently**.
+  - The chips **7 days**, **15 days**, **30 days** and **Never** set when items are permanently deleted. A change also applies to items already in the bin.
+  - Tap **Empty Recycle bin** to permanently delete everything.
+
+If **Storage Analyzer** says it could not reach this machine, reconnect the bridge or update the Pico Dev bridge on that machine. Items on a disconnected SD card stay in the bin: reconnect the drive before restoring them.
+
 ---
 
 ## 📝 Part 2: Notes & To-Do Lists

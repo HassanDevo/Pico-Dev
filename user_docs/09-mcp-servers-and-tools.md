@@ -90,6 +90,19 @@ The **Configured Servers** section lists all active connections:
 
 ---
 
+## ⭐ 6. Recommended MCP Servers (each agent's MCP page)
+
+Every agent's own **MCP servers** page (for example **Settings → Agents → Claude Code → MCP servers**) now includes a curated set of third-party servers in the **Quick presets** grid: **Context7**, **DeepWiki**, **Memory**, **Sequential Thinking**, **Repomix**, **GitHub**, **Sentry**, **Tavily**, **Firecrawl**, **Exa**, **Brave Search**, **Serena**, **Fetch**, **Time**, **Git**, **Filesystem**, **Postgres**, **Supabase**, **Firebase**, **Notion**, **Linear**, **Slack**, **Playwright**, **Chrome DevTools**, **Godot**, **Blender** and **Unity**.
+
+1. Open the agent's MCP page and find the server tile under **Quick presets** (Antigravity calls the same grid **Quick Presets & Templates**).
+2. Tap the tile. The add-server form opens with its name, transport, command or URL already filled in.
+3. Complete any key or token field the preset asks for, then save.
+4. Refresh tools or restart the agent if the new tools do not appear in chat. A server that is already configured shows **Added**.
+
+Stdio presets run `npx` or `uvx`, so Node.js or Python must be available in the terminal environment. Presets are per agent: adding one on Claude Code does not add it to Codex, OpenCode, DeepSeek Harness or Antigravity. Some servers also need a local service or app (for example a database, Blender, Unity or Godot); the tile's hint says what it is for.
+
+---
+
 ## 🛠️ Troubleshooting MCP Issues
 
 ### ❌ Symptom: The server shows an error or fails to start in Stdio mode.
