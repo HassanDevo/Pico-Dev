@@ -26,7 +26,7 @@ class CodexTranscriptTest {
         // The recorded Codex traffic is not checked in; run these replays when the fixtures are provided locally.
         val stream = javaClass.classLoader!!.getResourceAsStream("codex/$name")
         org.junit.Assume.assumeTrue("missing test fixture codex/$name (recorded Codex traffic)", stream != null)
-        return stream!!.readText()
+        return stream!!.bufferedReader().readText()
     }
 
     private fun replay(t: CodexTranscript, file: String, skipLast: Int = 0) {
