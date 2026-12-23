@@ -7,6 +7,7 @@ import ai.picodev.ui.settings.*
 import ai.picodev.ui.settings.components.*
 import ai.picodev.ui.settings.SettingsSection.*
 import ai.picodev.ui.components.AgentLogo
+import ai.picodev.ui.drawer.SessionTitle
 import ai.picodev.ui.components.ChatActionIcon
 import ai.picodev.ui.components.NewChatIconSize
 import ai.picodev.ui.components.ChatActionSlot
@@ -14,7 +15,9 @@ import ai.picodev.ui.components.UsageMetric
 import androidx.compose.ui.semantics.*
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.data.preferences.ReplyCostSetting
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,12 +122,18 @@ internal fun ChatNavigationPage(
         }
         if (section == CHAT_SIDEBAR) part("sidebarPreview", "preview") {
             SettingsPreview {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AgentLogo(AgentKind.CLAUDE, Modifier.size(20.dp), monochrome = ModernUi.monochromeFilters)
-                    Text(L.common.claude, style = MaterialTheme.typography.labelMedium)
+                val colors = MaterialTheme.colorScheme
+                Column(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(12.dp)).padding(10.dp)) {
+                    Row(Modifier.fillMaxWidth().background(colors.primary.copy(alpha = .10f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AgentLogo(AgentKind.CLAUDE, Modifier.size(20.dp), monochrome = ModernUi.monochromeFilters)
+                        Text(L.common.claude, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 19.sp, color = colors.primary)
+                        Icon(Icons.Outlined.Check, null, Modifier.size(19.dp), tint = colors.primary)
+                    }
+                    SessionSample(false)
+                    SessionSample(true)
                 }
-                SessionSample(false)
-                SessionSample(true)
             }
         }
         if (section == CHAT_SIDEBAR) part("sidebar", "choices", "settings.modern.filterIcons", "settings.modern.markers") {
@@ -198,21 +207,26 @@ private fun LinkSettings() {
     val context = LocalContext.current
     val prefs = remember(context) { AuthPreferences(context) }
     val scope = rememberCoroutineScope()
-    val mode by prefs.chatLinkOpenMode.collectAsState(initial = null)
+    val mode by prefs.chatLinkOpenMode.collectAsState(initial = prefs.getChatLinkOpenModeSync())
     val choices = listOf("ASK" to L.settings.dialog.chatLinksAsk,
         "IN_APP" to L.settings.dialog.chatLinksInApp, "EXTERNAL" to L.settings.dialog.chatLinksExternal)
-    val selected = mode?.uppercase()
+    val selected = mode.uppercase()
     SettingsForm {
         part("domain", "sample") {
             SettingsPreview {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(L.settings.alpha.domain)
+                val colors = MaterialTheme.colorScheme
+                Row(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(12.dp)).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(when (selected) {
                         "IN_APP" -> Icons.Outlined.Web
                         "EXTERNAL" -> Icons.Outlined.OpenInNew
                         else -> Icons.Outlined.HelpOutline
-                    }, null)
-                    Text(choices.find { it.first == selected }?.second ?: L.common.loading)
+                    }, null, tint = colors.primary)
+                    Column(Modifier.weight(1f)) {
+                        Text(L.settings.alpha.domain, style = MaterialTheme.typography.titleMedium)
+                        Text(choices.find { it.first == selected }?.second ?: L.settings.dialog.chatLinksAsk,
+                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -224,7 +238,7 @@ private fun LinkSettings() {
                     SettingsCardRow {
                         choices.forEachIndexed { index, (id, label) ->
                             if (index > 0) SettingsRule()
-                            CheckedSetting(label, id == selected, enabled = selected != null) {
+                            CheckedSetting(label, id == selected) {
                                 scope.launch { prefs.saveChatLinkOpenMode(id) }
                             }
                         }
@@ -239,12 +253,12 @@ private fun LinkSettings() {
 private fun SessionSample(team: Boolean) {
     val marker = ModernUi.marker
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text(if (team) L.settings.personal.sampleOther else L.settings.personal.sampleTitle)
-            if (marker != ModernUi.Marker.HIDDEN) Text(if (team) L.settings.alpha.minutes(12)
-                else L.settings.eta.sampleProject + " · " + L.settings.alpha.minutes(2),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        SessionTitle(if (team) L.settings.personal.sampleOther else L.settings.personal.sampleTitle,
+            selected = false, subtitle = when {
+                marker == ModernUi.Marker.HIDDEN -> null
+                team -> L.settings.alpha.minutes(12)
+                else -> L.settings.eta.sampleProject + " · " + L.settings.alpha.minutes(2)
+            })
         if (team) ai.picodev.ui.drawer.TeamMarker(marker, L.common.teams) { size ->
             ai.picodev.ui.teams.TeamsEmblemIcon(size)
         } else ai.picodev.ui.drawer.SessionMarker(marker, L.common.claude) { size, mono ->

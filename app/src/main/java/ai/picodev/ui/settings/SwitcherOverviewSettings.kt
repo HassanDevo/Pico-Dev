@@ -270,7 +270,7 @@ internal fun SwitcherPageOverviewOptions(
             }
         }
     }
-    if (mode.hasOverview) {
+    if (overviewAvailable) {
         SearchableSetting(SettingsSection.PILL_OVERVIEW, L.settings.switcherOverviewSettings.overviewLayout, keywords = "cards grid list fit") {
             SettingsCardRow {
                 SettingsGroupLabel(L.settings.switcherOverviewSettings.overviewLayout)

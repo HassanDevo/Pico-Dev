@@ -120,6 +120,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.picodev.data.audio.ChatReadAloud
 import ai.picodev.data.teams.ChatKind
 import ai.picodev.data.teams.ChatLine
 import ai.picodev.data.teams.Member
@@ -131,6 +132,8 @@ import ai.picodev.data.teams.health.MemberHealth
 import ai.picodev.i18n.L
 import ai.picodev.theme.AppColors
 import ai.picodev.ui.chat.ChatViewModel
+import ai.picodev.ui.components.ChatReadAloudBar
+import ai.picodev.ui.components.MessageReadAloudControls
 import ai.picodev.ui.components.accent
 import ai.picodev.ui.components.mergedIntoRow
 import ai.picodev.ui.components.toggleRowSemantics
@@ -520,6 +523,10 @@ internal fun TeamChatContent(
         focus.requestFocus()
     }
 
+    DisposableEffect(Unit) {
+        val detach = ChatReadAloud.attachHost()
+        onDispose(detach)
+    }
     DisposableEffect(chatId, isVisible) {
         if (isVisible) TeamsNav.viewing(chatId)
         onDispose { TeamsNav.notViewing(chatId) }
@@ -663,6 +670,7 @@ private fun TeamChatComposer(
         Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
             Column(Modifier.fillMaxWidth().heightIn(max = accessoryLimit)
                 .verticalScroll(rememberScrollState(), reverseScrolling = true)) {
+                ChatReadAloudBar(visible = !expanded)
                 TeamChatAccessories(
                     chat, members, speaking, queuedMap[chatId].orEmpty(),
                     lastWord, mentionBarForced, mention, reply, cancelReply
@@ -1163,6 +1171,12 @@ private fun LineRow(l: ChatLine, all: List<ChatLine>, grouped: Boolean, onWork: 
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             itemVerticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (body.isNotBlank()) {
+                                MessageReadAloudControls(
+                                    messageId = "teams:${l.chatId}:${l.seq}",
+                                    content = body
+                                )
+                            }
                             Text(shortLineTime(l.createdAt), style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             val session = l.workSession

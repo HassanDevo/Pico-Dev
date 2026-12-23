@@ -4,6 +4,7 @@ import ai.picodev.data.daemon.IdeDaemonManager
 import ai.picodev.data.debug.DeveloperOptions
 import ai.picodev.data.jarvis.JarvisPreferences
 import ai.picodev.data.local.LocalServerManager
+import ai.picodev.data.local.chroot.ChrootManager
 import ai.picodev.data.preferences.AuthPreferences
 import ai.picodev.i18n.L
 import ai.picodev.theme.AppFontScale
@@ -16,9 +17,7 @@ import ai.picodev.ui.settings.terminal.*
 import androidx.lifecycle.viewModelScope
 import ai.picodev.ui.settings.appearance.*
 import androidx.compose.runtime.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.withContext
 import ai.picodev.ui.settings.SettingsSection.*
 import ai.picodev.ui.settings.navigation.SettingsAvailability
 import ai.picodev.ui.settings.navigation.SettingsLaunch
@@ -93,7 +92,7 @@ internal fun ChatSettingsContent(
         val groups = { nav.openPrerequisite(REA_GROUPS) }
         val adb = { nav.open(ADB_CONNECT) }
         val plugins = { nav.open(WEBVIEW_EXTENSIONS) }
-        SettingsDestination(route, access.remote, reaPresetVisit == visit.id, agentStatuses, nav::openPrerequisite) { destination, chroot ->
+        SettingsDestination(route, vm.authPreferences, access.remote, reaPresetVisit == visit.id, agentStatuses, nav::openPrerequisite) { destination, chroot ->
             when (destination) {
                 TERMUX_ONLY -> if (section == BACKUPS && access.allows(UBUNTU_BACKUP)) {
                     UbuntuBackupLink { nav.open(UBUNTU_BACKUP) }
@@ -179,7 +178,7 @@ internal fun ChatSettingsContent(
                     section, remember(visit.id) { terminalDrafts.getOrPut(visit.id) { TerminalDraft() } },
                     vm.authPreferences, terminal, installed, vm.viewModelScope, vm::setUseSshTerminal, nav::open
                 ) { if (nav.visit.id == visit.id && !nav.searchOpen) onOpenTerminal() }
-                TERMINAL_LINUX -> LinuxIntegrations(chroot == true, nav::open)
+                TERMINAL_LINUX -> LinuxIntegrations(chroot, nav::open)
                 TERMUX_SUPPORT -> TermuxSupport(nav::open)
                 TERMUX_API -> TermuxApiPage(terminal, nav::open)
                 X11_DESKTOP -> X11DesktopPage(vm.authPreferences, nav::open)
@@ -271,28 +270,21 @@ internal fun ChatSettingsContent(
 @Composable
 private fun SettingsDestination(
     route: SettingsRoute,
+    prefs: AuthPreferences,
     remote: Boolean,
     openReaPreset: Boolean,
     statuses: List<AgentStatusEntry>,
     openSetup: (SettingsSection) -> Unit,
-    render: @Composable (SettingsSection, Boolean?) -> Unit
+    render: @Composable (SettingsSection, Boolean) -> Unit
 ) {
     val section = route.section
     val needsRuntime = !remote && ai.picodev.BuildConfig.HAS_CHROOT &&
         (section == TERMINAL_LINUX || section.termuxOnly)
-    var chroot by remember(needsRuntime) { mutableStateOf<Boolean?>(if (needsRuntime) null else false) }
-    if (needsRuntime && LocalSettingsReady.current) LaunchedEffect(section) {
-        chroot = withContext(Dispatchers.IO) { ai.picodev.data.local.chroot.ChrootManager.isActiveNow() }
-    }
-    val target = when {
-        section == TERMINAL_LINUX && chroot != null -> TERMINAL_LINUX
-        chroot == null -> {
-            LegacySettingsBody { androidx.compose.material3.Text(L.common.loading, Modifier.padding(16.dp)) }
-            return
-        }
-        chroot == true -> TERMUX_ONLY
-        else -> section
-    }
+    // Application startup initializes the runtime selection. It is already available
+    // during the slide, including on a restored visit with a saved scroll offset.
+    val chroot = needsRuntime && prefs.isChrootModeSync() && ChrootManager.activePath.homeValue() != null &&
+        ChrootManager.activeInstallNow() != null
+    val target = if (section.termuxOnly && chroot) TERMUX_ONLY else section
     CompositionLocalProvider(
         LocalReaPreset provides openReaPreset,
         LocalToolStatuses provides statuses,
