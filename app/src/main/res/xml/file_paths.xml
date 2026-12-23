@@ -2,13 +2,16 @@
 <!--
   What Pico Dev's FileProvider can hand to other apps. Not the whole file system: the app's private data folders
   (shared_prefs, databases, app_webview with its cookies, …) are never shareable. Pico Dev's files and home
-  (files/), its cache, shared storage (also SD cards under /storage) and the Ubuntu chroot's folders.
+  (files/), its cache, shared storage and the Ubuntu chroot's folders.
+
+  No external-path / external-cache-path entries: /storage (below) already covers the primary shared storage and
+  the SD cards, and the Files screen browses all of them (Downloads, Documents, Pictures, removable volumes), so
+  sharing a file from any of them keeps working. The provider is not exported and grants one URI at a time, so
+  these roots decide what can be shared, never who can read the app's storage.
 -->
 <paths>
     <files-path name="files" path="." />
     <cache-path name="cache" path="." />
-    <external-path name="external_files" path="." />
-    <external-cache-path name="external_cache" path="." />
     <root-path name="storage" path="storage" />
     <root-path name="chroot" path="data/local/picodev" />
 </paths>

@@ -334,6 +334,18 @@ class BrowserSessionManager private constructor() {
             if (window.__picoDevMediaInjected) return;
             window.__picoDevMediaInjected = true;
 
+            // The native side is a WebMessageListener that only accepts this top frame (an iframe can never drive
+            // the media session); an old WebView falls back to the JavascriptInterface.
+            function sendToNative(kind, args) {
+              try {
+                var b = window.AndroidBrowserMedia;
+                if (!b) return;
+                if (typeof b.postMessage === 'function') b.postMessage(JSON.stringify({ k: kind, a: args }));
+                else if (kind === 'state' && b.onMediaState) b.onMediaState.apply(b, args);
+                else if (kind === 'time' && b.onTimeUpdate) b.onTimeUpdate.apply(b, args);
+              } catch(e) {}
+            }
+
             // 1. Keep Page Visibility API reporting 'visible' so YouTube does not auto-pause on minimize / screen-off
             try {
               var defineVisible = function(target) {
@@ -517,15 +529,12 @@ class BrowserSessionManager private constructor() {
             }
 
             function reportState(el, state) {
-              if (!window.AndroidBrowserMedia) return;
               var url = window.location.href || '';
               recordWatchUrl(url);
               var meta = readMeta(el);
               var t = getTimes(el);
               lastMetaHash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
-              try {
-                window.AndroidBrowserMedia.onMediaState(state, meta.title, meta.artist, meta.artwork, url, t.cur, t.dur);
-              } catch(e) {}
+              sendToNative('state', [state, meta.title, meta.artist, meta.artwork, url, t.cur, t.dur]);
             }
 
             var metaSyncTimer = null;
@@ -533,7 +542,6 @@ class BrowserSessionManager private constructor() {
               if (metaSyncTimer) clearTimeout(metaSyncTimer);
               metaSyncTimer = setTimeout(function() {
                 metaSyncTimer = null;
-                if (!window.AndroidBrowserMedia) return;
                 var m = el || getActiveMedia();
                 if (!m) return;
                 var url = window.location.href || '';
@@ -541,9 +549,7 @@ class BrowserSessionManager private constructor() {
                 var meta = readMeta(m);
                 var t = getTimes(m);
                 lastMetaHash = meta.title + '|' + meta.artist + '|' + meta.artwork + '|' + url;
-                try {
-                  window.AndroidBrowserMedia.onTimeUpdate(t.cur, t.dur, meta.title, meta.artist, meta.artwork, url);
-                } catch(e) {}
+                sendToNative('time', [t.cur, t.dur, meta.title, meta.artist, meta.artwork, url]);
               }, 250);
             }
 
@@ -657,11 +663,7 @@ class BrowserSessionManager private constructor() {
                 lastMetaHash = hash;
                 recordWatchUrl(url);
                 var t = getTimes(el);
-                if (window.AndroidBrowserMedia) {
-                  try {
-                    window.AndroidBrowserMedia.onTimeUpdate(t.cur, t.dur, meta.title, meta.artist, meta.artwork, url);
-                  } catch(err) {}
-                }
+                sendToNative('time', [t.cur, t.dur, meta.title, meta.artist, meta.artwork, url]);
               }
             }, true);
 
@@ -1522,12 +1524,14 @@ class BrowserSessionManager private constructor() {
                 if (wv == null) {
                     wv = ensureWebViewAttached(effectiveCtx, tab, isDark = true)
                 }
+                applyUrlAccessSettings(wv, effectiveUrl)
 
                 try {
                     wv.loadUrl(effectiveUrl)
                 } catch (e: Throwable) {
                     Log.w(TAG, "WebView loadUrl failed on existing instance, recreating WebView...", e)
                     wv = createWebView(effectiveCtx, tab, isDark = true)
+                    applyUrlAccessSettings(wv, effectiveUrl)
                     wv.loadUrl(effectiveUrl)
                 }
             } catch (e: Throwable) {
@@ -1648,8 +1652,21 @@ class BrowserSessionManager private constructor() {
         private val tab: BrowserTabSession,
         private val getWebView: () -> WebView?
     ) {
+        /** The old-WebView path: a JavascriptInterface every frame can call (it only reports media state). */
         @JavascriptInterface
         fun onMediaState(
+            state: Int,
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+            url: String?,
+            currentTimeMs: Long,
+            durationMs: Long
+        ) {
+            mediaState(state, title, artist, artworkUrl, url, currentTimeMs, durationMs)
+        }
+
+        private fun mediaState(
             state: Int,
             title: String?,
             artist: String?,
@@ -1683,6 +1700,17 @@ class BrowserSessionManager private constructor() {
             artworkUrl: String?,
             url: String?
         ) {
+            timeUpdate(currentTimeMs, durationMs, title, artist, artworkUrl, url)
+        }
+
+        private fun timeUpdate(
+            currentTimeMs: Long,
+            durationMs: Long,
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+            url: String?
+        ) {
             val wv = getWebView() ?: return
             YouTubeMediaSessionManager.onBrowserTimeUpdate(
                 webView = wv,
@@ -1693,6 +1721,53 @@ class BrowserSessionManager private constructor() {
                 artworkUrl = artworkUrl.orEmpty(),
                 url = url.orEmpty()
             )
+        }
+
+        /** A message from the top frame's media script (WebMessageListener path). */
+        fun dispatch(json: String?) {
+            val o = runCatching { JSONObject(json ?: return) }.getOrNull() ?: return
+            val a = o.optJSONArray("a") ?: return
+            when (o.optString("k")) {
+                "state" -> mediaState(
+                    a.optInt(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4),
+                    a.optLong(5), a.optLong(6)
+                )
+                "time" -> timeUpdate(
+                    a.optLong(0), a.optLong(1), a.optString(2), a.optString(3), a.optString(4), a.optString(5)
+                )
+            }
+        }
+    }
+
+    /**
+     * window.AndroidBrowserMedia for the media script. Where the WebView has WebMessageListener it is a message
+     * channel that ignores every frame but the top one, so an iframe (an ad, an embed) can never drive the media
+     * session; an old WebView falls back to the JavascriptInterface (every frame, but it only reports media state).
+     */
+    private fun installMediaBridge(wv: WebView, tab: BrowserTabSession) {
+        val bridge = BrowserMediaJsInterface(tab) { tab.webView }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(wv, "AndroidBrowserMedia", setOf("*")) { _, message, _, isMainFrame, _ ->
+                if (isMainFrame) bridge.dispatch(message.data)
+            }
+        } else {
+            wv.addJavascriptInterface(bridge, "AndroidBrowserMedia")
+        }
+    }
+
+    private fun isLocalFileUrl(url: String?): Boolean =
+        url?.trim()?.startsWith("file:", ignoreCase = true) == true
+
+    /**
+     * File and content access follow the page: a local file the user opened keeps file access (its own assets load),
+     * every ordinary web page gets none, so a site can never read the phone's files through this WebView. Called
+     * before each load and at the start of each main-frame page.
+     */
+    private fun applyUrlAccessSettings(wv: WebView, url: String?) {
+        val localFile = isLocalFileUrl(url)
+        runCatching {
+            wv.settings.allowFileAccess = localFile
+            wv.settings.allowContentAccess = false
         }
     }
 
@@ -1789,9 +1864,13 @@ class BrowserSessionManager private constructor() {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                allowFileAccess = true
-                allowContentAccess = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                // Only a file:// page the user opened may read files; ordinary web pages get no file or content
+                // access (content access is never needed: nothing in the browser opens a content:// page).
+                allowFileAccess = isLocalFileUrl(tab.url)
+                allowContentAccess = false
+                allowFileAccessFromFileURLs = false
+                allowUniversalAccessFromFileURLs = false
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 cacheMode = WebSettings.LOAD_DEFAULT
@@ -1820,10 +1899,7 @@ class BrowserSessionManager private constructor() {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             }
 
-            addJavascriptInterface(
-                BrowserMediaJsInterface(tab) { tab.webView },
-                "AndroidBrowserMedia"
-            )
+            installMediaBridge(this, tab)
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 runCatching {
                     WebViewCompat.addDocumentStartJavaScript(this, backgroundMediaScript, setOf("*"))
@@ -1834,6 +1910,7 @@ class BrowserSessionManager private constructor() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     if (view != null) {
                         YouTubeMediaSessionManager.onBrowserPageNavigatedAway(view, url)
+                        applyUrlAccessSettings(view, url)
                     }
                     tab.clearError()
                     tab.isLoading = true
@@ -2047,9 +2124,17 @@ class BrowserSessionManager private constructor() {
                         }
                     }
                     if (scheme == "http" || scheme == "https" || scheme == "file" || scheme == "about" || scheme == "data") {
+                        // File access follows the main frame: on before a file:// page loads, off for the web.
+                        // A file:// subframe of a web page is refused (an iframe never reads the phone's files).
+                        val target = uri.toString()
+                        if (scheme == "file") {
+                            if (!request.isForMainFrame && !isLocalFileUrl(tab.url)) return true
+                            view?.let { applyUrlAccessSettings(it, target) }
+                        } else if (request.isForMainFrame) {
+                            view?.let { applyUrlAccessSettings(it, target) }
+                        }
                         // Detach DevTools sessions (extension host, browser MCP) before Google sign-in loads,
                         // so its bot checks never see an attached debugger. GET only: a POST cannot be replayed.
-                        val target = uri.toString()
                         if (request.isForMainFrame && request.method.equals("GET", ignoreCase = true) &&
                             BrowserIdentity.isGoogleSignInUrl(target) && !BrowserIdentity.isGoogleSignInUrl(tab.url) &&
                             hasDevTools(tab)
@@ -2869,7 +2954,14 @@ class BrowserSessionManager private constructor() {
             try {
                 if (method != "drop" && located.optBoolean("tappable", true)) {
                     val picked = CompletableDeferred<JSONObject>()
-                    pendingChooser = PendingChooser(wv, files.map { Uri.fromFile(it) }, picked)
+                    // content:// rather than file://: the page gets a one-file grant through the FileProvider, never a
+                    // path, and it is read the same way as files a person picks
+                    val chooserContext = appContext ?: error("Browser is not initialized")
+                    pendingChooser = PendingChooser(
+                        wv,
+                        files.map { androidx.core.content.FileProvider.getUriForFile(chooserContext, "${chooserContext.packageName}.fileprovider", it) },
+                        picked
+                    )
                     try {
                         dispatchTap(tab.id, located.getDouble("fx").toFloat(), located.getDouble("fy").toFloat()).getOrThrow()
                         val info = withTimeoutOrNull(timeoutMs) { picked.await() }
