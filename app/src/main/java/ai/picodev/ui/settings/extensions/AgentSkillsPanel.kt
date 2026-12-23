@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 import ai.picodev.i18n.L
 import ai.picodev.ui.settings.search.searchableSetting
 import ai.picodev.ui.settings.components.SettingsRule
+import ai.picodev.ui.settings.extensions.MORE_SKILL_REPOS
 import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.saveable.rememberSaveable
 
@@ -231,7 +232,7 @@ fun AgentSkillsPanel(agent: AgentKind, onEditing: (Boolean, Boolean) -> Unit = {
             recommendedTag.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            SKILL_REPOS.forEach { rec ->
+            (SKILL_REPOS + MORE_SKILL_REPOS).forEach { rec ->
                 AssistChip(
                     onClick = {
                         source = rec.repo
