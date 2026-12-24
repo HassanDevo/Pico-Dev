@@ -27,8 +27,11 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import coil.imageLoader
 import coil.request.ImageRequest
 import ai.picodev.MainActivity
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.util.UUID
 
 /**
@@ -300,8 +304,13 @@ object YouTubeMediaSessionManager {
                 mediaPlaybackRequiresUserGesture = false
                 loadWithOverviewMode = true
                 useWideViewPort = true
-                allowFileAccess = true
-                allowContentAccess = true
+                // The player is web content (the YouTube embed), never a local page: no file or content access,
+                // and no insecure http resource on its https page.
+                allowFileAccess = false
+                allowContentAccess = false
+                allowFileAccessFromFileURLs = false
+                allowUniversalAccessFromFileURLs = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             }
 
             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
@@ -358,7 +367,8 @@ object YouTubeMediaSessionManager {
                 }
             }
 
-            addJavascriptInterface(
+            installMediaBridge(
+                this,
                 YouTubeMediaJsInterface(
                     onStateChange = { state, currentTimeMs, durationMs ->
                         handlePlayerState(appCtx, state, currentTimeMs, durationMs)
@@ -366,8 +376,7 @@ object YouTubeMediaSessionManager {
                     onTimeUpdate = { currentTimeMs, durationMs ->
                         handleTimeUpdate(appCtx, currentTimeMs, durationMs)
                     }
-                ),
-                "AndroidMedia"
+                )
             )
 
             val embedHtml = buildYouTubeHtml(video.videoId)
@@ -378,6 +387,21 @@ object YouTubeMediaSessionManager {
         activeWebView = webView
         syncPlaybackState()
         return webView
+    }
+
+    /**
+     * window.AndroidMedia for the player page. Where the WebView has WebMessageListener it is a message channel
+     * that ignores every frame but the top one, so an iframe (the YouTube embed, an ad) can never drive the media
+     * session; an old WebView falls back to the JavascriptInterface (every frame, but it only reports player state).
+     */
+    private fun installMediaBridge(wv: WebView, bridge: YouTubeMediaJsInterface) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(wv, "AndroidMedia", setOf("*")) { _, message, _, isMainFrame, _ ->
+                if (isMainFrame) bridge.dispatch(message.data)
+            }
+        } else {
+            wv.addJavascriptInterface(bridge, "AndroidMedia")
+        }
     }
 
     private fun buildYouTubeHtml(videoId: String): String {
@@ -408,6 +432,19 @@ object YouTubeMediaSessionManager {
               document.addEventListener(evt, function(e) { e.stopImmediatePropagation(); }, true);
             });
 
+            // The native side is a WebMessageListener that only accepts this top frame (an iframe can never
+            // drive the media session); an old WebView falls back to the JavascriptInterface.
+            function sendToNative(kind, args) {
+              try {
+                var b = window.AndroidMedia;
+                if (!b) return;
+                if (typeof b.postMessage === 'function') b.postMessage(JSON.stringify({ k: kind, a: args }));
+                else if (kind === 'ready' && b.onPlayerReady) b.onPlayerReady.apply(b, args);
+                else if (kind === 'state' && b.onPlayerStateChange) b.onPlayerStateChange.apply(b, args);
+                else if (kind === 'time' && b.onTimeUpdate) b.onTimeUpdate.apply(b, args);
+              } catch(e) {}
+            }
+
             var tag = document.createElement('script');
             tag.src = "https://www.youtube.com/iframe_api";
             var firstScriptTag = document.getElementsByTagName('script')[0];
@@ -436,21 +473,14 @@ object YouTubeMediaSessionManager {
             var timeInterval;
             function onPlayerReady(event) {
               try {
-                var duration = player.getDuration();
-                if (window.AndroidMedia) {
-                  window.AndroidMedia.onPlayerReady(duration);
-                }
+                sendToNative('ready', [player.getDuration()]);
               } catch(e) {}
             }
 
             function onPlayerStateChange(event) {
               try {
                 var state = event.data;
-                var currentTime = player.getCurrentTime();
-                var duration = player.getDuration();
-                if (window.AndroidMedia) {
-                  window.AndroidMedia.onPlayerStateChange(state, currentTime, duration);
-                }
+                sendToNative('state', [state, player.getCurrentTime(), player.getDuration()]);
                 if (state === 1) {
                   startProgressTracker();
                 } else {
@@ -463,8 +493,8 @@ object YouTubeMediaSessionManager {
               stopProgressTracker();
               timeInterval = setInterval(function() {
                 try {
-                  if (player && window.AndroidMedia) {
-                    window.AndroidMedia.onTimeUpdate(player.getCurrentTime(), player.getDuration());
+                  if (player) {
+                    sendToNative('time', [player.getCurrentTime(), player.getDuration()]);
                   }
                 } catch(e) {}
               }, 1000);
@@ -1230,6 +1260,17 @@ object YouTubeMediaSessionManager {
         @JavascriptInterface
         fun onTimeUpdate(currentTimeSec: Double, durationSec: Double) {
             onTimeUpdate((currentTimeSec * 1000).toLong(), (durationSec * 1000).toLong())
+        }
+
+        /** A message from the top frame's player script (WebMessageListener path). */
+        fun dispatch(json: String?) {
+            val o = runCatching { JSONObject(json ?: return) }.getOrNull() ?: return
+            val a = o.optJSONArray("a") ?: return
+            when (o.optString("k")) {
+                "ready" -> onPlayerReady(a.optDouble(0))
+                "state" -> onPlayerStateChange(a.optInt(0), a.optDouble(1), a.optDouble(2))
+                "time" -> onTimeUpdate(a.optDouble(0), a.optDouble(1))
+            }
         }
     }
 }

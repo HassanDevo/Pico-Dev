@@ -238,8 +238,15 @@ fun CloudPreviewDialog(conversationId: String, suggestedPorts: List<Int>, initia
                             settings.domStorageEnabled = true
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
-                            // the page is https://preview…; calls of the page to http://localhost:<port> are served too
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            // Nothing local is opened here (the preview is web content served through the hub):
+                            // no file or content access. Calls of the page to http://localhost:<port> still
+                            // work: loopback is a potentially trustworthy origin, exempt from mixed content
+                            // checks; every other insecure http resource on the https page is blocked.
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.allowFileAccessFromFileURLs = false
+                            settings.allowUniversalAccessFromFileURLs = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             webViewClient = client
                             webView = this
                             loadUrl("https://$PREVIEW_HOST/")
