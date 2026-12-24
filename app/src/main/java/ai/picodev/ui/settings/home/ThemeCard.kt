@@ -12,6 +12,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,7 +23,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -30,17 +33,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ai.picodev.R
 
 /** A single navigation action. The illustration follows the resolved app mode, including System. */
 @Composable
 internal fun ThemeCard(iconTint: Color, onOpen: () -> Unit) {
     val dark = isAppInDarkTheme()
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale
-        val availableArt = maxWidth - 96.dp - 164.dp * scale
-        val art = if (availableArt >= 60.dp && scale <= 1.3f)
-            minOf(maxWidth * .26f, availableArt, 144.dp) else 0.dp
+        val actionsWidth = 36.dp * 3 + 5.dp * 2 + 44.dp
+        val availableArt = maxWidth - 96.dp - 164.dp * scale - actionsWidth
+        val art = if (availableArt >= 52.dp && scale <= 1.3f)
+            minOf(maxWidth * .18f, availableArt, 96.dp) else 0.dp
         val sky = lerp(colors.surfaceContainer, colors.primary, if (dark) .09f else .07f)
         val mode = if (dark) L.settings.home.darkMode else L.settings.home.lightMode
         Row(
@@ -51,14 +58,55 @@ internal fun ThemeCard(iconTint: Color, onOpen: () -> Unit) {
                 .settingsFocusRing().clickable(role = Role.Button, onClick = onOpen)
                 .padding(start = 16.dp, end = art + 12.dp, top = 16.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Icon(SettingsHomeIcons.Theme, null, Modifier.size(24.dp), tint = iconTint)
             Text(L.common.theme, Modifier.weight(1f, fill = false),
                 color = colors.onSurface, fontWeight = FontWeight.Medium,
                 fontSize = 16.sp, lineHeight = 21.sp, letterSpacing = 0.sp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                ThemeActionIcon(
+                    iconRes = R.drawable.ic_theme_action_power,
+                    tint = Color(0xFF22C55E),
+                    label = L.settings.home.quickRestart,
+                    onClick = { ThemeQuickActions.restartApp(context) }
+                )
+                ThemeActionIcon(
+                    iconRes = R.drawable.ic_theme_action_power,
+                    tint = Color(0xFFF59E0B),
+                    label = L.settings.home.quickResetSessions,
+                    onClick = { ThemeQuickActions.resetSessions(context, scope) }
+                )
+                ThemeActionIcon(
+                    iconRes = R.drawable.ic_theme_action_power,
+                    tint = Color(0xFFEF4444),
+                    label = L.settings.home.quickExit,
+                    onClick = { ThemeQuickActions.exitApp(context, scope) }
+                )
+            }
             HomeChevron()
         }
+    }
+}
+
+@Composable
+private fun ThemeActionIcon(iconRes: Int, tint: Color, label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
