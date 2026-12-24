@@ -5550,6 +5550,7 @@
     "media.youTubeMediaSessionManager.previous": "Previous",
     "media.youTubeMediaSessionManager.showsPlaybackControlsForVideosIn": "Shows playback controls for videos in chat",
     "miniapps.activity.miniApps": "Mini Apps",
+    "miniapps.shareFileNotCopied": "The shared file was too large or unreadable, so it was not copied",
     "miniapps.activity.getApps": "Get apps",
     "miniapps.activity.developerModeOnDevelopmentAppsRun": "Developer mode on: development apps run, with developer tools",
     "miniapps.activity.developerModeOffOnlyInstalledSigned": "Developer mode off: only installed (signed) apps run",

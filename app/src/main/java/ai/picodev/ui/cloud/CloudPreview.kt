@@ -239,14 +239,14 @@ fun CloudPreviewDialog(conversationId: String, suggestedPorts: List<Int>, initia
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
                             // Nothing local is opened here (the preview is web content served through the hub):
-                            // no file or content access. Calls of the page to http://localhost:<port> still
-                            // work: loopback is a potentially trustworthy origin, exempt from mixed content
-                            // checks; every other insecure http resource on the https page is blocked.
+                            // no file or content access. Mixed content stays allowed because the preview is
+                            // the user's local dev app, served through the local interceptor below — including
+                            // http://0.0.0.0:<port> targets, which are not mixed-content-exempt loopback.
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
                             settings.allowFileAccessFromFileURLs = false
                             settings.allowUniversalAccessFromFileURLs = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             webViewClient = client
                             webView = this
                             loadUrl("https://$PREVIEW_HOST/")

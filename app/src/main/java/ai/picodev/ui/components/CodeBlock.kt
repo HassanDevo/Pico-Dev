@@ -445,7 +445,7 @@ fun CodeBlock(
                                 settings.allowContentAccess = false
                                 settings.allowFileAccessFromFileURLs = false
                                 settings.allowUniversalAccessFromFileURLs = false
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 webViewClient = PreviewWebViewClient { previewLink = it }
                                 loadDataWithBaseURL("https://localhost", previewHtml, "text/html", "UTF-8", null)
                             }
@@ -659,7 +659,7 @@ fun CodeBlock(
                                             settings.allowContentAccess = false
                                             settings.allowFileAccessFromFileURLs = false
                                             settings.allowUniversalAccessFromFileURLs = false
-                                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                             webViewClient = PreviewWebViewClient { previewLink = it }
                                             loadDataWithBaseURL("https://localhost", previewHtml, "text/html", "UTF-8", null)
                                         }

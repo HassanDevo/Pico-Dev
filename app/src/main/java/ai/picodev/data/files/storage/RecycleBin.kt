@@ -109,9 +109,9 @@ internal object RecycleBin {
     }
 
     private fun releaseReservation(r: Reservation) {
-        runCatching {
-            val st = stat(r.file) ?: return
-            if (st.st_dev == r.device && st.st_ino == r.inode) r.file.delete()
+        val st = runCatching { stat(r.file) }.getOrNull() ?: return
+        if (st.st_dev == r.device && st.st_ino == r.inode && !r.file.delete()) {
+            runCatching { r.file.deleteRecursively() }
         }
     }
 
@@ -278,7 +278,7 @@ internal object RecycleBin {
                 try {
                     checkReservation(reservation)
                     Os.rename(item.payload.path, target.path)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     releaseReservation(reservation)
                     throw e
                 }
