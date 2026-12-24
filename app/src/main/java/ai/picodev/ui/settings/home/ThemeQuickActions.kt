@@ -23,7 +23,7 @@ internal object ThemeQuickActions {
     fun restartApp(context: Context) {
         val app = context.applicationContext
         val launch = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
-        val restartIntent = Intent.makeRestartActivityTask(launch)
+        val restartIntent = Intent.makeRestartActivityTask(launch.component ?: return)
         val pi = PendingIntent.getActivity(
             app, 1001, restartIntent,
             PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -139,12 +139,9 @@ internal object ThemeQuickActions {
 
     private fun stopAppServices(context: Context) {
         val names = listOf(
-            "ai.picodev.service.PicoDevService",
-            "ai.picodev.service.FloatingPetService",
-            "ai.picodev.service.JarvisService",
-            "ai.picodev.service.JarvisWakeService",
+            "ai.picodev.app.TermuxService",
+            "ai.picodev.data.jarvis.JarvisService",
             "ai.picodev.data.netcap.NetcapVpnService",
-            "ai.picodev.data.ssh.SshKeepAliveService",
         )
         names.forEach { cls ->
             runCatching {

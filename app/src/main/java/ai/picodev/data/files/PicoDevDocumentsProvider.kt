@@ -388,7 +388,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 ROOT_HOME -> searchLocal(q, c)
                 ROOT_CHROOT -> {
                     val ch = chroot()
-                    val hiddenShown = isHiddenShown(context)
+                    val hiddenShown = isHiddenShown(ctx())
                     val hidden = if (q.startsWith(".")) 1 else 0
                     val o = bridgeGet(ch, "/api/fs/search?dir=${enc(ch.home)}&q=${enc(q)}&hidden=$hidden&limit=$SEARCH_LIMIT")
                     val arr = o.optJSONArray("items") ?: JSONArray()
