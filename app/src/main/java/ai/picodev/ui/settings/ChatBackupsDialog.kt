@@ -111,7 +111,8 @@ internal fun ChatsBackupDialog(onDismiss: () -> Unit, onStart: (ScriptExecutionI
                     )
                 }
                 PasswordField(password, { password = it }, L.settings.dialog.encryptionPasswordOptional, showPassword) { showPassword = !showPassword }
-                BackupNote(if (password.isBlank()) L.settings.systemPages.agentRisk else L.settings.dialog.dontShareThisFileAnyoneWho)
+                // backup_chats.sh refuses a plain archive: every chats backup is encrypted, so a password is required
+                BackupNote(if (password.isBlank()) L.settings.dialog.chatsBackupNeedsPassword else L.settings.dialog.dontShareThisFileAnyoneWho)
                 Text(
                     L.settings.chatBackups.savesToPath(StoragePaths.shortPath(StoragePaths.defaultBackupDir) + "/chats_backup_<time>.zip"),
                     fontSize = 11.5.sp,
@@ -128,11 +129,11 @@ internal fun ChatsBackupDialog(onDismiss: () -> Unit, onStart: (ScriptExecutionI
                         ScriptExecutionInfo(
                             title = L.settings.chatBackups.agentChatsBackup,
                             scriptName = "backup_chats",
-                            args = listOf("--agents", ChatBackups.argument(selected)) + if (pass.isNotEmpty()) listOf("--password", pass) else emptyList()
+                            args = listOf("--agents", ChatBackups.argument(selected), "--password", pass)
                         )
                     )
                 },
-                enabled = selected.isNotEmpty(),
+                enabled = selected.isNotEmpty() && password.isNotBlank(),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
             ) {
