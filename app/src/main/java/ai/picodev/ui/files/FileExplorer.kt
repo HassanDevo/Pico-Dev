@@ -901,7 +901,7 @@ fun FileExplorer(
             bottom = (padding.calculateBottomPadding() - underBar).coerceAtLeast(0.dp)
         )) {
             // the phone tab without storage access: what to do, and a reload once it is allowed
-            var storageOk by remember(side) { mutableStateOf(side != ExplorerSide.PHONE || ai.picodev.data.local.TermuxStorageSetupManager.hasStoragePermission(context)) }
+            var storageOk by remember(side, path.startsWith("/data/")) { mutableStateOf(side != ExplorerSide.PHONE || path.startsWith("/data/") || ai.picodev.data.local.TermuxStorageSetupManager.hasStoragePermission(context)) }
             if (!storageOk) {
                 LaunchedEffect(Unit) {
                     while (!storageOk) {
