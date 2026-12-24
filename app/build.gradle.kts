@@ -2,6 +2,7 @@ import ai.picodev.build.ReleaseConfig
 import ai.picodev.build.StrictJson
 import ai.picodev.guide.GuideWriter
 import com.android.build.api.variant.ResValue
+import java.security.MessageDigest
 
 // The highest version_code determines the build, the bridge version and the release assets.
 // ReleaseConfig validates the current file. CheckVersionJsonTask also checks its history.
@@ -588,7 +589,7 @@ abstract class NetcapAssetTask : DefaultTask() {
             .start()
         if (xz.waitFor() != 0) throw GradleException("xz failed to compress $raw")
         // the hash of the executable packed above (xz keeps its bytes), so the app never trusts a replaced file
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val digest = MessageDigest.getInstance("SHA-256")
         raw.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
