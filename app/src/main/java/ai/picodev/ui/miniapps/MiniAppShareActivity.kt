@@ -114,7 +114,7 @@ class MiniAppShareActivity : SafeComponentActivity() {
         }
         copied?.let { intent.put("path", it) }
         if (stream != null && copied == null) {
-            Toast.makeText(this, L.miniapps.shareFileNotCopied, Toast.LENGTH_LONG).show()
+            Toast.makeText(this@MiniAppShareActivity, L.miniapps.shareFileNotCopied, Toast.LENGTH_LONG).show()
         }
         MiniAppRuntime.deliverIntent(app.id, intent)
         MiniAppActivity.launch(this@MiniAppShareActivity, app.id)
