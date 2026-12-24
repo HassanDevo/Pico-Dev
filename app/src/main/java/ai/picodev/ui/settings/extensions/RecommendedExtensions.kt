@@ -124,6 +124,16 @@ fun recommendedText(key: String): String = when (key) {
     "settings.recommended.skill.trailOfBitsSkillsHint" -> L.settings.recommended.skill.trailOfBitsSkillsHint
     "settings.recommended.skill.semgrepSkills" -> L.settings.recommended.skill.semgrepSkills
     "settings.recommended.skill.semgrepSkillsHint" -> L.settings.recommended.skill.semgrepSkillsHint
+    "settings.recommended.skill.callstackSkills" -> L.settings.recommended.skill.callstackSkills
+    "settings.recommended.skill.callstackSkillsHint" -> L.settings.recommended.skill.callstackSkillsHint
+    "settings.recommended.skill.softwareMansionSkills" -> L.settings.recommended.skill.softwareMansionSkills
+    "settings.recommended.skill.softwareMansionSkillsHint" -> L.settings.recommended.skill.softwareMansionSkillsHint
+    "settings.recommended.skill.androidDeviceSkills" -> L.settings.recommended.skill.androidDeviceSkills
+    "settings.recommended.skill.androidDeviceSkillsHint" -> L.settings.recommended.skill.androidDeviceSkillsHint
+    "settings.recommended.skill.reactNativeSkills" -> L.settings.recommended.skill.reactNativeSkills
+    "settings.recommended.skill.reactNativeSkillsHint" -> L.settings.recommended.skill.reactNativeSkillsHint
+    "settings.recommended.skill.gameDevSkills" -> L.settings.recommended.skill.gameDevSkills
+    "settings.recommended.skill.gameDevSkillsHint" -> L.settings.recommended.skill.gameDevSkillsHint
     "settings.recommended.mcp.context7" -> L.settings.recommended.mcp.context7
     "settings.recommended.mcp.context7Hint" -> L.settings.recommended.mcp.context7Hint
     "settings.recommended.mcp.deepwiki" -> L.settings.recommended.mcp.deepwiki
