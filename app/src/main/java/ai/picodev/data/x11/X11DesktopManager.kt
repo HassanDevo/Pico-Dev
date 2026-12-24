@@ -62,10 +62,14 @@ object X11DesktopManager {
     const val COMPANION_PICO_DEV = "picodev-termux-x11"
     const val COMPANION_OFFICIAL = "termux-x11-nightly"
 
+    /** The fork's release assets are named after the app ("Pico Dev-termux-x11…"), unlike the dpkg package [COMPANION_PICO_DEV]. */
+    private const val COMPANION_ASSET_PREFIX = "Pico Dev-termux-x11"
+    private const val FORK_APK_ASSET = "$COMPANION_ASSET_PREFIX-sharedUid.apk"
+
     private const val RSS_RAW = "https://raw.githubusercontent.com/HassanDevo/Pico-Dev-RSS/main"
     private const val FORK_REPO = "HassanDevo/Pico-Dev-RSS"
     const val FORK_RELEASES_PAGE = "https://github.com/$FORK_REPO/tree/main/Companions"
-    private const val FORK_APK_URL = "$RSS_RAW/Companions/Pico%20Dev-termux-x11-sharedUid.apk"
+    private val FORK_APK_URL = "$RSS_RAW/Companions/${FORK_APK_ASSET.replace(" ", "%20")}"
     private const val FORK_RELEASE_API = "$RSS_RAW/Metadata/termux-x11-latest.json"
 
     /**
@@ -365,7 +369,7 @@ object X11DesktopManager {
     fun installApp() = runTask(Task.APP) {
         val url = FORK_APK_URL
         // the SHA-256 the fork's metadata publishes for this file; without it the download is only host-checked
-        val expected = publishedSha256("picodev-termux-x11-sharedUid.apk")
+        val expected = publishedSha256(FORK_APK_ASSET)
         appendLog(L.x11.desktopManager.downloadingPicoDevsTermuxX11Build)
         appendLog(url)
         // private cache: on Android 10 and older other apps could swap a file in externalCacheDir before it installs
@@ -812,7 +816,7 @@ object X11DesktopManager {
     /** The companion .deb of the fork's latest release (its file name carries the version), with its published SHA-256. */
     private suspend fun latestForkDebAsset(): ForkAsset {
         val asset = forkAssets(forkRelease())
-            .firstOrNull { it.optString("name").let { n -> n.startsWith(COMPANION_PICO_DEV) && n.endsWith("-all.deb") } }
+            .firstOrNull { it.optString("name").let { n -> n.startsWith(COMPANION_ASSET_PREFIX) && n.endsWith("-all.deb") } }
             ?: throw IllegalStateException(L.x11.desktopManager.theLatestReleaseHasNoName(COMPANION_PICO_DEV))
         val url = asset.optString("browser_download_url").takeIf { it.isNotBlank() }
             ?: throw IllegalStateException(L.x11.desktopManager.theLatestReleaseHasNoName(COMPANION_PICO_DEV))

@@ -18,6 +18,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import ai.picodev.i18n.L
 
@@ -108,6 +109,9 @@ class AppUpdateManager(private val context: Context) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    /** [verifyUpdateApk] results by "path:length:lastModified": "" when the APK is the next Pico Dev, else the problem. */
+    private val verifiedApks = ConcurrentHashMap<String, String>()
 
 
     /**
@@ -333,9 +337,18 @@ class AppUpdateManager(private val context: Context) {
      * again while installing, but this refuses a wrong or tampered file before the installer is opened.
      * Returns null when it matches, otherwise what is wrong with it.
      */
-    @Suppress("DEPRECATION")
     fun verifyUpdateApk(apkFile: File): String? {
         if (!apkFile.isFile) return "The downloaded update file is missing"
+        // Parsing an APK is slow and installApk() runs on the main thread: the download (IO) already checked it
+        val key = "${apkFile.absolutePath}:${apkFile.length()}:${apkFile.lastModified()}"
+        verifiedApks[key]?.let { cached -> return if (cached.isEmpty()) null else cached }
+        val problem = checkUpdateApk(apkFile)
+        verifiedApks[key] = problem ?: ""
+        return problem
+    }
+
+    @Suppress("DEPRECATION")
+    private fun checkUpdateApk(apkFile: File): String? {
         val pm = context.packageManager
         // GET_SIGNING_CERTIFICATES from Android 9; older systems only have the deprecated GET_SIGNATURES
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
