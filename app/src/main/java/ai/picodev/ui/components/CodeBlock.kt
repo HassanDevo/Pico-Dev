@@ -4,6 +4,7 @@ import ai.picodev.ui.components.feedselect.isInFeedSelection
 import ai.picodev.ui.components.feedselect.rememberFeedText
 import android.annotation.SuppressLint
 import android.view.ViewGroup
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -440,6 +441,11 @@ fun CodeBlock(
                                 settings.useWideViewPort = true
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.allowFileAccessFromFileURLs = false
+                                settings.allowUniversalAccessFromFileURLs = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 webViewClient = PreviewWebViewClient { previewLink = it }
                                 loadDataWithBaseURL("https://localhost", previewHtml, "text/html", "UTF-8", null)
                             }
@@ -649,6 +655,11 @@ fun CodeBlock(
                                             settings.useWideViewPort = true
                                             settings.builtInZoomControls = true
                                             settings.displayZoomControls = false
+                                            settings.allowFileAccess = false
+                                            settings.allowContentAccess = false
+                                            settings.allowFileAccessFromFileURLs = false
+                                            settings.allowUniversalAccessFromFileURLs = false
+                                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                             webViewClient = PreviewWebViewClient { previewLink = it }
                                             loadDataWithBaseURL("https://localhost", previewHtml, "text/html", "UTF-8", null)
                                         }

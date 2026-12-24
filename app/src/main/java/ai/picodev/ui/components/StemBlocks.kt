@@ -7,8 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -186,6 +189,16 @@ private class StemBridge {
     @JavascriptInterface fun height(px: Int) { main.post { onHeight?.invoke(px) } }
     @JavascriptInterface fun svg(markup: String) { main.post { onSvg?.invoke(markup) } }
     @JavascriptInterface fun error(log: String) { main.post { onError?.invoke(log) } }
+
+    /** A message from the top frame's page (WebMessageListener path). */
+    fun dispatch(json: String?) {
+        val o = runCatching { JSONObject(json ?: return) }.getOrNull() ?: return
+        when (o.optString("k")) {
+            "height" -> height(o.optInt("v"))
+            "svg" -> svg(o.optString("v"))
+            "error" -> error(o.optString("v"))
+        }
+    }
 }
 
 /** A block's web view with its bridge, so a view kept by [ChatWebViewCache] can be bound to the block again. */
@@ -233,6 +246,9 @@ private fun StemWebView(
                 settings.domStorageEnabled = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
+                settings.allowFileAccessFromFileURLs = false
+                settings.allowUniversalAccessFromFileURLs = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 if (fill) {
                     settings.setSupportZoom(true)
                     settings.builtInZoomControls = true
@@ -243,7 +259,16 @@ private fun StemWebView(
                 if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     androidx.webkit.WebViewCompat.addDocumentStartJavaScript(this, NO_WEBRTC, setOf("*"))
                 }
-                addJavascriptInterface(this.bridge, "AG")
+                // The bridge only answers the block's own top frame (origin-locked, main-frame-scoped); an old
+                // WebView without WebMessageListener falls back to the JavascriptInterface.
+                val pageBridge = this.bridge
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    WebViewCompat.addWebMessageListener(this, "AG", setOf("https://${RenderBundle.HOST}")) { _, message, _, isMainFrame, _ ->
+                        if (isMainFrame) pageBridge.dispatch(message.data)
+                    }
+                } else {
+                    addJavascriptInterface(pageBridge, "AG")
+                }
                 if (interactive && !fill) {
                     // dragging a point / body moves it instead of scrolling the chat
                     setOnTouchListener { v, ev ->
@@ -443,7 +468,8 @@ $head
 $body
 <pre id="err"></pre>
 <script>
-function __h(){try{AG.height(Math.ceil(document.body.getBoundingClientRect().height))}catch(e){}}
+function __ag(k,v){try{if(window.AG&&typeof AG.postMessage==='function'){AG.postMessage(JSON.stringify({k:k,v:v}))}else if(k==='height'&&window.AG&&AG.height){AG.height(v)}else if(k==='svg'&&window.AG&&AG.svg){AG.svg(String(v))}else if(k==='error'&&window.AG&&AG.error){AG.error(String(v))}}catch(e){}}
+function __h(){__ag('height',Math.ceil(document.body.getBoundingClientRect().height))}
 function __fail(m){var e=document.getElementById('err');e.style.display='block';e.textContent=String(m&&m.message?m.message:m);__h();}
 window.addEventListener('error',function(ev){__fail(ev.message||'Script error')});
 window.addEventListener('load',__h);
@@ -583,8 +609,8 @@ ${if (isDark) "#out svg{filter:invert(.88) hue-rotate(180deg)}" else ""}</style>
                 (if (p.preamble.isNotEmpty()) """ data-add-to-preamble="${attr(p.preamble)}"""" else "") +
                 ">\n$body\n</script></div>",
             """<script>
-document.addEventListener('tikzjax-load-finished',function(ev){var t=ev.target;if(t&&t.tagName&&t.tagName.toLowerCase()==='svg'){try{AG.svg(t.outerHTML)}catch(e){}}__h();});
-new MutationObserver(function(){if(document.querySelector('#out img')){try{AG.error(__log.slice(-60).join('\n'))}catch(e){}}}).observe(document.getElementById('out'),{childList:true,subtree:true});
+document.addEventListener('tikzjax-load-finished',function(ev){var t=ev.target;if(t&&t.tagName&&t.tagName.toLowerCase()==='svg'){__ag('svg',t.outerHTML)}__h();});
+new MutationObserver(function(){if(document.querySelector('#out img')){__ag('error',__log.slice(-60).join('\n'))}}).observe(document.getElementById('out'),{childList:true,subtree:true});
 </script>"""
         ).replace("\$CODE", js(p.body)).replace("\$FULL", "false")
     }
