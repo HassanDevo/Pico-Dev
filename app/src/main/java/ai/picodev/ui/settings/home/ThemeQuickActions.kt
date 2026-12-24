@@ -22,7 +22,7 @@ internal object ThemeQuickActions {
 
     fun restartApp(context: Context) {
         val app = context.applicationContext
-        val launch = app.packageManager.getLaunchIntentForPackage(app.packageName)?.component ?: return
+        val launch = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
         val restartIntent = Intent.makeRestartActivityTask(launch)
         val pi = PendingIntent.getActivity(
             app, 1001, restartIntent,
