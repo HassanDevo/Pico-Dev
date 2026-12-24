@@ -30,7 +30,12 @@ func ServiceToken() (string, error) {
 		if err != nil {
 			return "", unavailable
 		}
-		token := GenerateToken()
+		token, genErr := GenerateToken()
+		if genErr != nil {
+			f.Close()
+			os.Remove(path)
+			return "", unavailable
+		}
 		_, err = f.WriteString(token)
 		if err == nil {
 			err = f.Sync()

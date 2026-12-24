@@ -192,6 +192,7 @@ func writeZip(dir string, w io.Writer, exclude func(string) bool) error {
 	if len(files) > maxEntries {
 		return errors.New("Extension contains too many files")
 	}
+	var total int64
 	for _, path := range files {
 		rel, _ := filepath.Rel(dir, path)
 		rel = filepath.ToSlash(rel)
@@ -202,20 +203,34 @@ func writeZip(dir string, w io.Writer, exclude func(string) bool) error {
 		if err != nil {
 			return err
 		}
+		info, statErr := in.Stat()
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() > maxFileBytes || info.Size() > maxTotal-total {
+			in.Close()
+			if statErr != nil {
+				return statErr
+			}
+			return fmt.Errorf("Extension file is too large: %s", rel)
+		}
 		out, err := zw.Create(rel)
+		var n int64
 		if err == nil {
-			_, err = io.Copy(out, in)
+			n, err = io.Copy(out, io.LimitReader(in, maxFileBytes+1))
 		}
 		in.Close()
 		if err != nil {
 			return err
 		}
+		if n > maxFileBytes || n > maxTotal-total {
+			return fmt.Errorf("Extension file is too large: %s", rel)
+		}
+		total += n
 	}
 	return zw.Close()
 }
 
 // copyTree copies regular files and folders; symlinks are skipped rather than followed.
 func copyTree(src, dst string) error {
+	var total int64
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -233,15 +248,29 @@ func copyTree(src, dst string) error {
 				return err
 			}
 			defer in.Close()
+			info, err := in.Stat()
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() || info.Size() > maxFileBytes || info.Size() > maxTotal-total {
+				return fmt.Errorf("Extension file is too large: %s", filepath.ToSlash(rel))
+			}
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(out, in)
+			n, err := io.Copy(out, io.LimitReader(in, maxFileBytes+1))
 			if cerr := out.Close(); err == nil {
 				err = cerr
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			if n > maxFileBytes || n > maxTotal-total {
+				return fmt.Errorf("Extension file is too large: %s", filepath.ToSlash(rel))
+			}
+			total += n
+			return nil
 		}
 		return nil
 	})

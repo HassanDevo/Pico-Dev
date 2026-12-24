@@ -286,7 +286,11 @@ func TestOccupiedHubDegradesWithoutAdoption(t *testing.T) {
 	defer r.Close()
 	r.BridgeReady()
 	s := &service{link: r, opts: o, bins: make(map[string]string)}
-	s.routes(cfg, security.GenerateToken())
+	token, err := security.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.routes(cfg, token)
 	defer s.hub.Stop()
 	if err := s.hub.Start(); err == nil || s.hub.IsRunning() || s.status().Health != "degraded" || !s.status().PeerReady {
 		t.Fatal("occupied hub adopted or Link lost")

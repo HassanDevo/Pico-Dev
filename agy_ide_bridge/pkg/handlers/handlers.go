@@ -465,15 +465,28 @@ func getSafeTempDir() string {
 	return os.TempDir()
 }
 
-func addFileToZip(zw *zip.Writer, srcPath, zipPath string) {
-	info, err := os.Stat(srcPath)
+// addFileToZip streams one regular file into the archive. budget is the remaining archive-wide byte allowance; the
+// file is refused before an entry is created when its known size does not fit, and the copy itself is capped too.
+func addFileToZip(zw *zip.Writer, srcPath, zipPath string, budget int64) (int64, error) {
+	info, err := os.Lstat(srcPath)
 	if err != nil {
-		return
+		return 0, err
 	}
-	data, err := os.ReadFile(srcPath)
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("not a regular file: %s", srcPath)
+	}
+	limit := maxZipEntryBytes
+	if budget < limit {
+		limit = budget
+	}
+	if limit <= 0 || info.Size() > limit {
+		return 0, fmt.Errorf("%w: %s is too large", errCopyLimit, filepath.Base(srcPath))
+	}
+	in, err := os.Open(srcPath)
 	if err != nil {
-		return
+		return 0, err
 	}
+	defer in.Close()
 	header := &zip.FileHeader{
 		Name:     filepath.ToSlash(zipPath),
 		Method:   zip.Deflate,
@@ -482,9 +495,16 @@ func addFileToZip(zw *zip.Writer, srcPath, zipPath string) {
 	header.SetMode(info.Mode())
 	f, err := zw.CreateHeader(header)
 	if err != nil {
-		return
+		return 0, err
 	}
-	_, _ = f.Write(data)
+	n, err := io.Copy(f, io.LimitReader(in, limit+1))
+	if err != nil {
+		return n, err
+	}
+	if n > limit {
+		return n, fmt.Errorf("%w: %s is too large", errCopyLimit, filepath.Base(srcPath))
+	}
+	return n, nil
 }
 
 func (h *Handler) ExportConversationArchiveHandler(w http.ResponseWriter, r *http.Request) {
@@ -582,22 +602,33 @@ func (h *Handler) ExportConversationArchiveHandler(w http.ResponseWriter, r *htt
 
 	zipWriter := zip.NewWriter(w)
 	defer zipWriter.Close()
+	var zipBytes int64
+	addZipFile := func(src, name string) {
+		if zipBytes >= maxZipTotalBytes {
+			return
+		}
+		n, err := addFileToZip(zipWriter, src, name, maxZipTotalBytes-zipBytes)
+		if err == nil {
+			zipBytes += n
+		}
+	}
 
 	// 1. Write manifest.json
 	if f, err := zipWriter.Create("manifest.json"); err == nil {
-		_, _ = f.Write(manifestBytes)
+		n, _ := f.Write(manifestBytes)
+		zipBytes += int64(n)
 	}
 
 	// 2. Write conversations/<convID>.db (and -shm, -wal if present)
 	if hasDb {
-		addFileToZip(zipWriter, convDbPath, filepath.Join("conversations", convID+".db"))
+		addZipFile(convDbPath, filepath.Join("conversations", convID+".db"))
 		shmPath := convDbPath + "-shm"
 		if _, err := os.Stat(shmPath); err == nil {
-			addFileToZip(zipWriter, shmPath, filepath.Join("conversations", convID+".db-shm"))
+			addZipFile(shmPath, filepath.Join("conversations", convID+".db-shm"))
 		}
 		walPath := convDbPath + "-wal"
 		if _, err := os.Stat(walPath); err == nil {
-			addFileToZip(zipWriter, walPath, filepath.Join("conversations", convID+".db-wal"))
+			addZipFile(walPath, filepath.Join("conversations", convID+".db-wal"))
 		}
 	}
 
@@ -626,28 +657,14 @@ func (h *Handler) ExportConversationArchiveHandler(w http.ResponseWriter, r *htt
 				return nil
 			}
 
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return nil
-			}
-			header := &zip.FileHeader{
-				Name:     zipRelPath,
-				Method:   zip.Deflate,
-				Modified: info.ModTime(),
-			}
-			header.SetMode(info.Mode())
-			f, err := zipWriter.CreateHeader(header)
-			if err != nil {
-				return nil
-			}
-			_, _ = f.Write(data)
+			addZipFile(path, zipRelPath)
 			return nil
 		})
 	}
 
 	// 4. Write annotations/<convID>.pbtxt
 	if fi, err := os.Stat(annotationsPath); err == nil && !fi.IsDir() {
-		addFileToZip(zipWriter, annotationsPath, filepath.Join("annotations", convID+".pbtxt"))
+		addZipFile(annotationsPath, filepath.Join("annotations", convID+".pbtxt"))
 	}
 }
 
@@ -657,8 +674,11 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	tempDir := filepath.Join(getSafeTempDir(), fmt.Sprintf("agy_restore_%d", time.Now().UnixNano()))
-	_ = os.MkdirAll(tempDir, 0755)
+	tempDir, err := os.MkdirTemp(getSafeTempDir(), "agy_restore_*")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create temp dir: " + err.Error()})
+		return
+	}
 	defer os.RemoveAll(tempDir)
 
 	var readerAt io.ReaderAt
@@ -686,7 +706,7 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		}
 
 		tempZip := filepath.Join(tempDir, "upload.zip")
-		out, err := os.Create(tempZip)
+		out, err := os.OpenFile(tempZip, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			file.Close()
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create temp zip: " + err.Error()})
@@ -718,7 +738,7 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		size = n
 	} else {
 		tempZip := filepath.Join(tempDir, "upload.zip")
-		out, err := os.Create(tempZip)
+		out, err := os.OpenFile(tempZip, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create temp zip: " + err.Error()})
 			return
@@ -752,6 +772,12 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 	if len(zipReader.File) > maxRestoreEntries {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "The archive holds more entries than a conversation restore allows"})
 		return
+	}
+	for _, file := range zipReader.File {
+		if mode := file.Mode(); mode&os.ModeSymlink != 0 || (mode&os.ModeType != 0 && !mode.IsRegular() && !mode.IsDir()) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The archive contains a link or special file, which a conversation restore does not allow"})
+			return
+		}
 	}
 
 	targetBaseDir := h.Cfg.AppDataDir
@@ -833,11 +859,14 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 	var stagedFiles []stagedFile
 	var extracted int64
 	for _, file := range zipReader.File {
-		cleanName := filepath.Clean(file.Name)
-		if strings.HasPrefix(cleanName, "..") || strings.HasPrefix(cleanName, "/") || strings.HasPrefix(cleanName, "\\") {
+		cleanName, nameErr := fsArchiveEntryName(file.Name)
+		if nameErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The archive contains an unsafe path"})
+			return
+		}
+		if cleanName == "" {
 			continue
 		}
-		cleanName = filepath.ToSlash(cleanName)
 		var destPath string
 		if rel := strings.TrimPrefix(cleanName, "conversations/"); rel != cleanName && ownsPath(rel) {
 			destPath = filepath.Join(targetConvsDir, rel)
@@ -904,9 +933,17 @@ func (h *Handler) RestoreConversationHandler(w http.ResponseWriter, r *http.Requ
 		stagedFiles = append(stagedFiles, stagedFile{src: stagePath, dst: destPath, mode: mode})
 	}
 	for _, dir := range stagedDirs {
+		if err := fsEnsureNoSymlink(targetBaseDir, dir); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The restore destination contains a symbolic link"})
+			return
+		}
 		_ = os.MkdirAll(dir, 0755)
 	}
 	for _, sf := range stagedFiles {
+		if err := fsEnsureNoSymlink(targetBaseDir, sf.dst); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The restore destination contains a symbolic link"})
+			return
+		}
 		if err := os.MkdirAll(filepath.Dir(sf.dst), 0755); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to create restore directory: " + err.Error()})
 			return
@@ -1917,8 +1954,20 @@ func (h *Handler) FileDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path required"})
 		return
 	}
-	req.Path = expandHome(req.Path)
-
+	req.Path = filepath.Clean(expandHome(req.Path))
+	if fsProtected(h, req.Path) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "protected location cannot be deleted"})
+		return
+	}
+	if _, err := os.Lstat(req.Path); err == nil {
+		if err := storage.CheckDeleteTarget(req.Path); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+			return
+		}
+	} else if !os.IsNotExist(err) {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	if err := os.RemoveAll(req.Path); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -1962,6 +2011,13 @@ func (h *Handler) FileCopyHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func copyRecursive(src, dst string) error {
+	return copyRecursiveBudget(src, dst, newCopyBudget())
+}
+
+func copyRecursiveBudget(src, dst string, budget *copyBudget) error {
+	if err := budget.takeEntry(); err != nil {
+		return err
+	}
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -1977,19 +2033,48 @@ func copyRecursive(src, dst string) error {
 		for _, e := range entries {
 			s := filepath.Join(src, e.Name())
 			d := filepath.Join(dst, e.Name())
-			if err := copyRecursive(s, d); err != nil {
+			if err := copyRecursiveBudget(s, d, budget); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-
-	_ = os.MkdirAll(filepath.Dir(dst), 0755)
-	data, err := os.ReadFile(src)
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("not a regular file: %s", src)
+	}
+	if filepath.Clean(src) == filepath.Clean(dst) {
+		return nil
+	}
+	limit, err := budget.limitFor(info.Size())
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0644)
+	_ = os.MkdirAll(filepath.Dir(dst), 0755)
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(in, limit+1))
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
+	}
+	if n > limit {
+		_ = os.Remove(dst)
+		return errCopyLimit
+	}
+	budget.remaining -= n
+	return nil
 }
 
 // rgText is ripgrep's JSON text: {"text": …}, or {"bytes": base64} when it is not valid UTF-8.
@@ -2278,7 +2363,7 @@ func injectTermuxEnvIfNeeded(rawContent string) string {
 
 func ensureLocalToolsScript(homeDir string) {
 	scriptPath := filepath.Join(homeDir, ".gemini", "local_tools.py")
-	if _, err := os.Stat(scriptPath); err == nil {
+	if existing, err := os.ReadFile(scriptPath); err == nil && strings.Contains(string(existing), "_MathParser") && !strings.Contains(string(existing), "eval(expr") {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(scriptPath), 0755)
@@ -2288,6 +2373,221 @@ import json
 import datetime
 import sqlite3
 import math
+import re
+
+# calc_math is a small recursive-descent arithmetic parser. It never runs Python code: only numbers,
+# + - * / // % ** and parentheses, unary signs, the constants pi/e/tau and a short list of math functions
+# are accepted.
+_MAX_EXPRESSION_LENGTH = 4096
+_MAX_EXPONENT = 10000
+_MAX_INT_BITS = 1_000_000
+
+_TOKEN_RE = re.compile(
+    r"\s*(?:(?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)"
+    r"|(?P<op>\*\*|//|[-+*/%(),]))"
+)
+
+_FUNCTIONS = {
+    "abs": abs,
+    "round": round,
+    "min": min,
+    "max": max,
+    "sqrt": math.sqrt,
+    "sin": math.sin,
+    "cos": math.cos,
+    "tan": math.tan,
+    "asin": math.asin,
+    "acos": math.acos,
+    "atan": math.atan,
+    "log": math.log,
+    "log10": math.log10,
+    "exp": math.exp,
+    "floor": math.floor,
+    "ceil": math.ceil,
+    "factorial": math.factorial,
+    "pow": lambda base, exponent: _safe_pow(base, exponent),
+}
+_CONSTANTS = {"pi": math.pi, "e": math.e, "tau": math.tau}
+
+
+def _check_result(value):
+    if isinstance(value, complex):
+        raise ValueError("Result is not a real number")
+    if isinstance(value, int) and value.bit_length() > _MAX_INT_BITS:
+        raise ValueError("Result too large")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Result out of range")
+    return value
+
+
+def _safe_pow(base, exponent):
+    if isinstance(base, complex) or isinstance(exponent, complex):
+        raise ValueError("Invalid exponentiation")
+    if abs(exponent) > _MAX_EXPONENT:
+        raise ValueError("Exponent too large")
+    if base == 0 and exponent < 0:
+        raise ValueError("Division by zero")
+    if isinstance(base, int) and isinstance(exponent, int) and abs(base) > 1 and exponent > 0 and base.bit_length() * exponent > _MAX_INT_BITS:
+        raise ValueError("Result too large")
+    try:
+        result = base ** exponent
+    except (OverflowError, ZeroDivisionError, TypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from None
+    return _check_result(result)
+
+
+def _tokenize(expression):
+    tokens = []
+    pos = 0
+    length = len(expression)
+    while pos < length:
+        match = _TOKEN_RE.match(expression, pos)
+        if match is None:
+            raise ValueError("Invalid character: " + expression[pos])
+        tokens.append((match.lastgroup, match.group(match.lastgroup)))
+        pos = match.end()
+    tokens.append(("eof", ""))
+    return tokens
+
+
+def _number(text):
+    if any(ch in text for ch in ".eE"):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("Number out of range")
+        return value
+    return int(text)
+
+
+class _MathParser:
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.index = 0
+
+    def peek(self):
+        return self.tokens[self.index]
+
+    def take(self):
+        token = self.tokens[self.index]
+        self.index += 1
+        return token
+
+    def expect(self, value):
+        kind, text = self.peek()
+        if kind != "op" or text != value:
+            raise ValueError("Expected '" + value + "'")
+        self.index += 1
+
+    def parse(self):
+        if self.peek()[0] == "eof":
+            raise ValueError("Empty expression")
+        value = self.expression()
+        if self.peek()[0] != "eof":
+            raise ValueError("Unexpected token: " + self.peek()[1])
+        if isinstance(value, complex):
+            raise ValueError("Result is not a real number")
+        return value
+
+    def expression(self):
+        value = self.term()
+        while self.peek()[0] == "op" and self.peek()[1] in ("+", "-"):
+            op = self.take()[1]
+            right = self.term()
+            value = value + right if op == "+" else value - right
+            value = _check_result(value)
+        return value
+
+    def term(self):
+        value = self.unary()
+        while self.peek()[0] == "op" and self.peek()[1] in ("*", "/", "%", "//"):
+            op = self.take()[1]
+            right = self.unary()
+            if op == "*":
+                value = value * right
+            elif op == "/":
+                if right == 0:
+                    raise ValueError("Division by zero")
+                value = value / right
+            elif op == "//":
+                if right == 0:
+                    raise ValueError("Division by zero")
+                value = value // right
+            else:
+                if right == 0:
+                    raise ValueError("Modulo by zero")
+                value = value % right
+            value = _check_result(value)
+        return value
+
+    def unary(self):
+        kind, text = self.peek()
+        if kind == "op" and text in ("+", "-"):
+            self.take()
+            value = self.unary()
+            return value if text == "+" else -value
+        return self.power()
+
+    def power(self):
+        base = self.primary()
+        if self.peek()[0] == "op" and self.peek()[1] == "**":
+            self.take()
+            exponent = self.unary()
+            return _safe_pow(base, exponent)
+        return base
+
+    def primary(self):
+        kind, text = self.peek()
+        if kind == "number":
+            self.take()
+            return _number(text)
+        if kind == "name":
+            self.take()
+            name = text
+            if name.startswith("math."):
+                name = name[5:]
+            if self.peek()[0] == "op" and self.peek()[1] == "(":
+                self.take()
+                args = []
+                if not (self.peek()[0] == "op" and self.peek()[1] == ")"):
+                    while True:
+                        args.append(self.expression())
+                        if self.peek()[0] == "op" and self.peek()[1] == ",":
+                            self.take()
+                            continue
+                        break
+                self.expect(")")
+                function = _FUNCTIONS.get(name)
+                if function is None:
+                    raise ValueError("Unknown function: " + text)
+                try:
+                    return _check_result(function(*args))
+                except (TypeError, ValueError, OverflowError, ZeroDivisionError) as exc:
+                    raise ValueError(str(exc)) from None
+            if name in _CONSTANTS:
+                return _CONSTANTS[name]
+            raise ValueError("Unknown name: " + text)
+        if kind == "op" and text == "(":
+            self.take()
+            value = self.expression()
+            self.expect(")")
+            return value
+        raise ValueError("Unexpected token: " + text)
+
+
+def calculate(expression):
+    if not isinstance(expression, str):
+        raise ValueError("Expression must be text")
+    expression = expression.strip()
+    if not expression:
+        raise ValueError("Empty expression")
+    if len(expression) > _MAX_EXPRESSION_LENGTH:
+        raise ValueError("Expression is too long")
+    value = _MathParser(_tokenize(expression)).parse()
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Result out of range")
+    return value
+
 
 def main():
     for line in sys.stdin:
@@ -2313,13 +2613,13 @@ def main():
                 "tools": [
                     {
                         "name": "calc_math",
-                        "description": "Calculate mathematical expression (e.g. 15 * 4 + 2, 2**10, sqrt, sin, cos)",
+                        "description": "Calculate a mathematical expression (e.g. 15 * 4 + 2, 2**10, sqrt(16), sin(0.5))",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
                                 "expression": {
                                     "type": "string",
-                                    "description": "Math expression to evaluate"
+                                    "description": "Arithmetic expression to calculate"
                                 }
                             },
                             "required": ["expression"]
@@ -2359,22 +2659,13 @@ def main():
             if name == "calc_math":
                 expr = args.get("expression", "0")
                 try:
-                    safe_env = {
-                        "__builtins__": {},
-                        "math": math,
-                        "abs": abs,
-                        "round": round,
-                        "min": min,
-                        "max": max,
-                        "pow": pow
-                    }
-                    val = eval(expr, safe_env)
+                    val = calculate(expr)
                     res = {"content": [{"type": "text", "text": str(val)}]}
                 except Exception as e:
-                    res = {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
+                    res = {"content": [{"type": "text", "text": "Error: " + str(e)}], "isError": True}
             elif name == "get_system_time":
                 now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                res = {"content": [{"type": "text", "text": f"Device local time: {now_str}"}]}
+                res = {"content": [{"type": "text", "text": "Device local time: " + now_str}]}
             elif name == "sqlite_query":
                 query = args.get("query", "")
                 db_path = args.get("db_path", ":memory:")
@@ -2391,11 +2682,11 @@ def main():
                         conn.commit()
                         affected = cur.rowcount
                         conn.close()
-                        res = {"content": [{"type": "text", "text": f"Query executed successfully. Rows affected: {affected}"}]}
+                        res = {"content": [{"type": "text", "text": "Query executed successfully. Rows affected: " + str(affected)}]}
                 except Exception as e:
-                    res = {"content": [{"type": "text", "text": f"SQLite error: {e}"}], "isError": True}
+                    res = {"content": [{"type": "text", "text": "SQLite error: " + str(e)}], "isError": True}
             else:
-                res = {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
+                res = {"content": [{"type": "text", "text": "Unknown tool: " + str(name)}], "isError": True}
         elif msg_id is not None:
             res = {}
         else:

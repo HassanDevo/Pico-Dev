@@ -178,7 +178,8 @@ func (p *WebProxy) startLocked() error {
 	if err := p.saveLocked(); err != nil {
 		log.Printf("[AGY Web] could not save settings: %v", err)
 	}
-	srv := &http.Server{Handler: http.HandlerFunc(p.serveProxy), ReadHeaderTimeout: 20 * time.Second}
+	srv := &http.Server{Handler: http.HandlerFunc(p.serveProxy), ReadHeaderTimeout: 20 * time.Second,
+		IdleTimeout: 180 * time.Second, MaxHeaderBytes: 1 << 20}
 	p.srv = srv
 	go func() {
 		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {

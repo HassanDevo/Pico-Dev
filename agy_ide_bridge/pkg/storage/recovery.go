@@ -258,6 +258,9 @@ func (h *Host) apply(r *os.Root, op string, a Action, mounts map[string]bool) (R
 		if e != nil || item.Version != a.Version {
 			return rec, ErrChanged
 		}
+		if e := CheckDeleteTarget(path); e != nil {
+			return rec, ErrDenied
+		}
 		rel, _ := filepath.Rel(h.Home, path)
 		rec = Record{rand.Text(), item.Path, time.Now().UnixMilli(), item.Bytes, item.Directory}
 		if item.Directory {

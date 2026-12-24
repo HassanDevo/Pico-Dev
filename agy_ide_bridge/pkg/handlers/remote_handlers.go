@@ -19,6 +19,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"gemini-server/pkg/security"
 )
 
 // publicBaseURL rebuilds the address the client used to reach this bridge, so URLs handed back to a
@@ -28,10 +30,13 @@ func publicBaseURL(r *http.Request, fallbackPort string) string {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if v := firstHeaderValue(r.Header.Get("X-Forwarded-Proto")); v == "https" || v == "http" {
-		scheme = v
+	host := ""
+	if security.TrustProxyHeaders {
+		if v := firstHeaderValue(r.Header.Get("X-Forwarded-Proto")); v == "https" || v == "http" {
+			scheme = v
+		}
+		host = firstHeaderValue(r.Header.Get("X-Forwarded-Host"))
 	}
-	host := firstHeaderValue(r.Header.Get("X-Forwarded-Host"))
 	if host == "" {
 		host = r.Host
 	}
@@ -68,7 +73,7 @@ func (h *Handler) ServerInfoHandler(w http.ResponseWriter, r *http.Request) {
 		"port":         h.Cfg.Port,
 		"hubPort":      hubPort,
 		"uptime":       time.Since(startTime).Seconds(),
-		"viaProxy":     r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != "",
+		"viaProxy":     security.TrustProxyHeaders && (r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != ""),
 		"publicBase":   publicBaseURL(r, h.Cfg.Port),
 	})
 }

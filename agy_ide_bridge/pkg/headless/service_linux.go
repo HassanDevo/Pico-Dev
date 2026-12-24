@@ -159,7 +159,13 @@ func (s *service) routes(cfg *config.Config, token string) http.Handler {
 		s.link.RegisterServices(nil, agents)
 	}
 	// No term, shutdown, debug, web proxy, tools or general file mux.
-	return security.GuardResponse(token, security.AuthMiddleware(token, mux))
+	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+		}
+		mux.ServeHTTP(w, r)
+	})
+	return security.GuardResponse(token, security.AuthMiddleware(token, limited))
 }
 
 // Run owns a standalone process. Legacy managers can print child output and
@@ -209,7 +215,8 @@ func Run(ctx context.Context, o devicelink.Options) int {
 	}
 	defer link.Close()
 	s := &service{link: link, opts: o, bins: make(map[string]string)}
-	server := &http.Server{Handler: s.routes(cfg, token), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
+	server := &http.Server{Handler: s.routes(cfg, token), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Minute,
+		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20,
 		BaseContext: func(net.Listener) context.Context { return link.Context() }, ErrorLog: log.New(io.Discard, "", 0)}
 	var hubDone chan struct{}
 	defer func() {

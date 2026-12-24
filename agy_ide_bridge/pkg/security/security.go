@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -25,18 +26,22 @@ const (
 	charset       = "0123456789abcdefghijklmnopqrstuvwxyz"
 )
 
-// GenerateToken generates a cryptographically secure 12-character alphanumeric token.
-func GenerateToken() string {
+// secureRandom is the entropy source for token generation; a variable so tests can verify the fail-closed path.
+var secureRandom io.Reader = rand.Reader
+
+// GenerateToken generates a cryptographically secure 12-character alphanumeric token. It fails closed: if the
+// system randomness is unavailable it returns an error instead of a guessable fallback.
+func GenerateToken() (string, error) {
 	b := make([]byte, TokenLen)
+	max := big.NewInt(int64(len(charset)))
 	for i := 0; i < TokenLen; i++ {
-		num, err := rand.Int(rand.Reader, big.NewInt(int64(len(charset))))
+		num, err := rand.Int(secureRandom, max)
 		if err != nil {
-			b[i] = charset[(time.Now().UnixNano()+int64(i))%int64(len(charset))]
-		} else {
-			b[i] = charset[num.Int64()]
+			return "", fmt.Errorf("secure random unavailable: %w", err)
 		}
+		b[i] = charset[num.Int64()]
 	}
-	return string(b)
+	return string(b), nil
 }
 
 // BuildFramedHeader constructs the 20-byte HTTP header name from a 12-byte token.
@@ -81,8 +86,11 @@ func ResolveToken(cliToken string) string {
 		}
 	}
 
-	// Generate and persist new token
-	newToken := GenerateToken()
+	// Generate and persist new token. An empty return means generation failed; callers must refuse to start.
+	newToken, err := GenerateToken()
+	if err != nil {
+		return ""
+	}
 	writeTokenFile(tokenFile, newToken)
 	return newToken
 }
@@ -448,10 +456,10 @@ func (l *failureLimiter) fail(ip string) {
 }
 
 // clientIP is the caller's address; behind a reverse proxy on this machine it is the forwarded one.
-// TrustProxyHeaders: X-Forwarded-For from loopback names the real client (a reverse proxy on a server). Off with
-// --no-proxy-headers (the phone): there every app reaches the bridge on loopback and could change the header on each
-// try to get around the failure limit.
-var TrustProxyHeaders = true
+// TrustProxyHeaders: when explicitly enabled, X-Forwarded-For from loopback names the real client (a reverse proxy
+// on a server). Off by default: on the phone every app reaches the bridge on loopback and could otherwise change the
+// header on each try to get around the failure limit. Enable only with --trust-proxy-headers behind a trusted proxy.
+var TrustProxyHeaders = false
 
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

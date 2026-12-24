@@ -110,7 +110,10 @@ func (m *Manager) download(ctx context.Context, j *job, rawURL, dest, hfToken st
 	}
 	part := dest + ".part"
 	have := int64(0)
-	if fi, err := os.Stat(part); err == nil {
+	if fi, err := os.Lstat(part); err == nil {
+		if !fi.Mode().IsRegular() {
+			return errors.New("refusing to resume a partial download that is not a regular file")
+		}
 		have = fi.Size()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)

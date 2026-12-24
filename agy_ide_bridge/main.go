@@ -6,14 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -61,7 +59,8 @@ Flags:
   -t, --token <token>       12-character security token for API & AGY CSRF obfuscation
                             (without it: the one saved in ~/.picodev_bridge/csrf_token.txt, or a new one)
   --show-token              Print the full token in the banner even when the output is not a terminal
-  --no-proxy-headers        Never take the client address from X-Forwarded-For (for the phone: no reverse proxy there)
+  --trust-proxy-headers     Trust X-Forwarded-* from a loopback reverse proxy (off by default)
+  --no-proxy-headers        Never take the client address from X-Forwarded-For (default; kept for scripts)
   -f, --force, --f          Force start AGY Hub automatically without prompting
   -p, --port <port>         Port for the Go IDE Server (default: 1234)
   --bind <address>          Address the IDE Server listens on (default: 127.0.0.1; use 0.0.0.0 only to reach it directly from other machines)
@@ -290,6 +289,8 @@ func run(options devicelink.Options, args []string) int {
 			}
 		case arg == "--show-token":
 			showToken = true
+		case arg == "--trust-proxy-headers":
+			security.TrustProxyHeaders = true
 		case arg == "--no-proxy-headers":
 			security.TrustProxyHeaders = false
 		case arg == "--no-telemetry":
@@ -464,6 +465,10 @@ func run(options devicelink.Options, args []string) int {
 	}
 
 	secToken := security.ResolveToken(cliToken)
+	if secToken == "" {
+		fmt.Fprintln(os.Stderr, "Security token generation failed: secure random source unavailable")
+		return 1
+	}
 	framedHeader := security.BuildFramedHeader(secToken)
 
 	resolvedAgyBin, err := hub.ResolveAgyBinaryInteractive(customAgyBin, forceStart || skipHub)
@@ -814,130 +819,15 @@ func run(options devicelink.Options, args []string) int {
 		http.NotFound(w, r)
 	})
 
-	corsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-		// "*" lets any request header through without ever naming the secret one
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, *")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		security.AuthMiddleware(secToken, mux).ServeHTTP(w, r)
-	})
-
-	// Global Panic Recovery & Error Logging Middleware:
-	// 1. Prevents any API handler panic or crash from bringing down the Go server
-	// 2. Formats and prints truncated request payload, query params, and error details to stdout/log stream
-	recoveryHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Bypass recorder for WebSocket upgrade requests so Gorilla websocket can hijack directly
-		if strings.ToLower(r.Header.Get("Upgrade")) == "websocket" || r.URL.Path == "/ws" {
-			defer func() {
-				if p := recover(); p != nil {
-					log.Printf("\033[1;31m[WS CRASH / PANIC RECOVERED] %s: %v\033[0m\n", r.URL.Path, p)
-					debug.PrintStack()
-				}
-			}()
-			corsHandler.ServeHTTP(w, r)
-			return
-		}
-
-		var reqPayload string
-		// JSON and other non-upload bodies: never more than 256 MB in memory (uploads stream to disk and keep no cap)
-		if r.Body != nil && !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") &&
-			!strings.HasPrefix(r.Header.Get("Content-Type"), "application/octet-stream") {
-			r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
-		}
-		// raw uploads (Files screen) can be gigabytes: never read them into memory for logging
-		if r.Body != nil && !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") &&
-			!strings.HasPrefix(r.Header.Get("Content-Type"), "application/octet-stream") {
-			// only the start is read for the log (this runs before the token check: an anonymous client must not
-			// make the bridge hold a huge body); the handler still gets the whole body, the start put back in front
-			bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-			if len(bodyBytes) > 0 {
-				r.Body = struct {
-					io.Reader
-					io.Closer
-				}{io.MultiReader(bytes.NewReader(bodyBytes), r.Body), r.Body}
-			}
-			if err == nil && len(bodyBytes) > 0 && r.URL.Path != "/api/fs/storage" {
-				trimmed := strings.TrimSpace(string(bodyBytes))
-				if len(trimmed) > 300 {
-					reqPayload = trimmed[:300] + "... (truncated)"
-				} else {
-					reqPayload = trimmed
-				}
-			}
-		}
-
-		rec := &statusRecorder{
-			ResponseWriter: w,
-			statusCode:     http.StatusOK,
-		}
-
-		defer func() {
-			if p := recover(); p != nil {
-				rawStack := debug.Stack()
-				reason, codeLoc := formatHumanCrash(p, rawStack)
-
-				log.Printf("\033[1;31m═══════════════════════════════════════════════════════════════\033[0m\n")
-				log.Printf("\033[1;31m[API CRASH RECOVERED SAFELY] %s %s\033[0m\n", r.Method, r.URL.Path)
-				if r.URL.RawQuery != "" {
-					log.Printf("  \033[1;33m• Query:\033[0m    %s\n", r.URL.RawQuery)
-				}
-				if reqPayload != "" {
-					log.Printf("  \033[1;33m• Payload:\033[0m  %s\n", reqPayload)
-				}
-				log.Printf("  \033[1;31m• Reason:\033[0m   %s\n", reason)
-				log.Printf("  \033[1;36m• Code Line:\033[0m %s\n", codeLoc)
-				log.Printf("\033[1;31m═══════════════════════════════════════════════════════════════\033[0m\n")
-
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(map[string]interface{}{
-					"error":    fmt.Sprintf("Internal Server Error: %s", reason),
-					"location": codeLoc,
-					"success":  false,
-				})
-			}
-		}()
-
-		// Storage progress and results contain private paths and can be large.
-		// Keep authentication, panic recovery and the response guard, without the log copy.
-		if r.URL.Path == "/api/fs/storage" {
-			corsHandler.ServeHTTP(w, r)
-			return
-		}
-		corsHandler.ServeHTTP(rec, r)
-
-		// Log API errors (status >= 400 or response payload containing "error" / "success":false)
-		respStr := rec.responseBody.String()
-		isErrorResp := rec.statusCode >= 400 || (strings.Contains(respStr, `"error"`) && strings.Contains(respStr, `"success":false`))
-		if isErrorResp {
-			log.Printf("\033[1;33m[API ERROR %d] %s %s\033[0m\n", rec.statusCode, r.Method, r.URL.Path)
-			if r.URL.RawQuery != "" {
-				log.Printf("  \033[33m• Query:\033[0m   %s\n", r.URL.RawQuery)
-			}
-			if reqPayload != "" {
-				log.Printf("  \033[33m• Payload:\033[0m %s\n", reqPayload)
-			}
-			if len(respStr) > 0 {
-				respSnippet := strings.TrimSpace(respStr)
-				if len(respSnippet) > 300 {
-					respSnippet = respSnippet[:300] + "... (truncated)"
-				}
-				log.Printf("  \033[31m• Error Response:\033[0m %s\n", respSnippet)
-			}
-		}
-	})
-
 	server := &http.Server{
 		Addr:    net.JoinHostPort(cfg.Bind, cfg.Port),
-		Handler: security.GuardResponse(secToken, recoveryHandler),
-		// No whole-request Read/Write timeouts: over a real network (phone -> VPS) large uploads,
-		// exports and streamed downloads legitimately take longer than a minute.
+		Handler: newBridgeHTTPHandler(secToken, mux),
+		// ReadTimeout bounds slow request bodies (10 min is generous for multi-GB uploads); response streaming is
+		// governed by WriteTimeout (left unset so exports/downloads are not cut off).
 		ReadHeaderTimeout: 20 * time.Second,
+		ReadTimeout:       10 * time.Minute,
 		IdleTimeout:       180 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	stopChan := make(chan os.Signal, 1)

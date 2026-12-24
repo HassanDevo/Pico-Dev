@@ -34,7 +34,10 @@ func TestDesktopHTTPFixture(t *testing.T) {
 	mux.HandleFunc("/api/status", h.StatusHandler)
 	mux.HandleFunc("/api/projects", h.ProjectsHandler)
 	mux.HandleFunc("/ws", monitor.ServeWS)
-	key := security.GenerateToken()
+	key, err := security.GenerateToken()
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(security.GuardResponse(key, security.AuthMiddleware(key, mux)))
 	defer server.Close()
 	defer monitor.Close()

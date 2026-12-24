@@ -16,12 +16,15 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"gemini-server/pkg/storage"
 )
 
 // ---------- helpers ----------
@@ -130,8 +133,15 @@ func fsFail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]interface{}{"success": false, "error": msg})
 }
 
-// copyTree copies a file, folder or symlink, streaming file data and keeping file modes.
+// copyTree copies a file, folder or symlink, streaming file data with total size/entry limits.
 func copyTree(src, dst string) error {
+	return copyTreeBudget(src, dst, newCopyBudget())
+}
+
+func copyTreeBudget(src, dst string, budget *copyBudget) error {
+	if err := budget.takeEntry(); err != nil {
+		return err
+	}
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -152,12 +162,16 @@ func copyTree(src, dst string) error {
 			return err
 		}
 		for _, e := range entries {
-			if err := copyTree(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			if err := copyTreeBudget(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()), budget); err != nil {
 				return err
 			}
 		}
 		return nil
-	default:
+	case info.Mode().IsRegular():
+		limit, err := budget.limitFor(info.Size())
+		if err != nil {
+			return err
+		}
 		in, err := os.Open(src)
 		if err != nil {
 			return err
@@ -167,14 +181,23 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(out, in); err != nil {
-			out.Close()
-			return err
+		n, copyErr := io.Copy(out, io.LimitReader(in, limit+1))
+		closeErr := out.Close()
+		if copyErr == nil {
+			copyErr = closeErr
 		}
-		if err := out.Close(); err != nil {
-			return err
+		if copyErr != nil {
+			_ = os.Remove(dst)
+			return copyErr
 		}
+		if n > limit {
+			_ = os.Remove(dst)
+			return errCopyLimit
+		}
+		budget.remaining -= n
 		_ = os.Chtimes(dst, time.Now(), info.ModTime())
+		return nil
+	default:
 		return nil
 	}
 }
@@ -477,6 +500,10 @@ func fsMove(src, dst string) error {
 		_ = os.RemoveAll(dst)
 		return err
 	}
+	if err := storage.CheckDeleteTarget(src); err != nil {
+		_ = os.RemoveAll(dst)
+		return err
+	}
 	return os.RemoveAll(src)
 }
 
@@ -504,6 +531,11 @@ func (h *Handler) FsTransferHandler(w http.ResponseWriter, r *http.Request) {
 			res.Error = "protected folder cannot be moved"
 		case srcInfo.IsDir() && fsIsWithin(src, targetDir):
 			res.Error = "cannot put a folder inside itself"
+		}
+		if res.Error == "" && req.Move {
+			if err := storage.CheckDeleteTarget(src); err != nil {
+				res.Error = err.Error()
+			}
 		}
 		if res.Error != "" {
 			failed++
@@ -536,6 +568,12 @@ func (h *Handler) FsTransferHandler(w http.ResponseWriter, r *http.Request) {
 				// e.g. moving /t/foo/foo up into /t: removing /t/foo would delete the source with it
 				if fsIsWithin(dst, src) {
 					res.Error = "cannot replace a folder that contains the source"
+					failed++
+					results = append(results, res)
+					continue
+				}
+				if err := storage.CheckDeleteTarget(dst); err != nil {
+					res.Error = err.Error()
 					failed++
 					results = append(results, res)
 					continue
@@ -587,6 +625,8 @@ func (h *Handler) FsDeleteHandler(w http.ResponseWriter, r *http.Request) {
 			res.Error = "protected location cannot be deleted"
 		} else if _, err := os.Lstat(p); err != nil {
 			res.Error = err.Error()
+		} else if err := storage.CheckDeleteTarget(p); err != nil {
+			res.Error = err.Error()
 		} else if err := os.RemoveAll(p); err != nil {
 			res.Error = err.Error()
 		}
@@ -636,6 +676,8 @@ func (h *Handler) FsCompressHandler(w http.ResponseWriter, r *http.Request) {
 		fsFail(w, http.StatusInternalServerError, e.Error())
 	}
 	count := 0
+	entries := 0
+	var total int64
 	for _, raw := range req.Sources {
 		src := fsResolve(h, raw)
 		base := filepath.Dir(src)
@@ -646,6 +688,10 @@ func (h *Handler) FsCompressHandler(w http.ResponseWriter, r *http.Request) {
 			if path == target {
 				return nil
 			}
+			if entries >= maxCopyEntries {
+				return fmt.Errorf("%w: too many entries to compress", errCopyLimit)
+			}
+			entries++
 			rel, err := filepath.Rel(base, path)
 			if err != nil {
 				return err
@@ -664,6 +710,13 @@ func (h *Handler) FsCompressHandler(w http.ResponseWriter, r *http.Request) {
 			if !info.Mode().IsRegular() {
 				return nil // sockets, pipes and links are left out
 			}
+			limit := maxZipEntryBytes
+			if rem := maxZipTotalBytes - total; rem < limit {
+				limit = rem
+			}
+			if limit <= 0 || info.Size() > limit {
+				return fmt.Errorf("%w: archive is too large", errCopyLimit)
+			}
 			hdr, err := zip.FileInfoHeader(info)
 			if err != nil {
 				return err
@@ -678,10 +731,17 @@ func (h *Handler) FsCompressHandler(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			defer f.Close()
-			_, err = io.Copy(wr, f)
+			n, copyErr := io.Copy(wr, io.LimitReader(f, limit+1))
+			f.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if n > limit {
+				return fmt.Errorf("%w: archive is too large", errCopyLimit)
+			}
+			total += n
 			count++
-			return err
+			return nil
 		})
 		if err != nil {
 			fail(err)
@@ -695,6 +755,7 @@ func (h *Handler) FsCompressHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := out.Close(); err != nil {
+		_ = os.Remove(target)
 		fsFail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -732,42 +793,182 @@ type fsExtractor struct {
 	root      string
 	overwrite bool
 	count     int
+	entries   int
+	total     int64
+}
+
+// fsArchiveEntryName turns an archive member name into a clean slash path, rejecting absolute names, Windows drive
+// prefixes and any traversal component. An empty result means the archive root itself (".").
+func fsArchiveEntryName(name string) (string, error) {
+	if name == "" || strings.ContainsRune(name, 0) {
+		return "", fmt.Errorf("unsafe path in archive: %q", name)
+	}
+	slash := strings.ReplaceAll(name, "\\", "/")
+	if strings.HasPrefix(slash, "/") {
+		return "", fmt.Errorf("unsafe path in archive: %s", name)
+	}
+	if len(slash) >= 2 && slash[1] == ':' && ((slash[0] >= 'a' && slash[0] <= 'z') || (slash[0] >= 'A' && slash[0] <= 'Z')) {
+		return "", fmt.Errorf("unsafe path in archive: %s", name)
+	}
+	for _, part := range strings.Split(slash, "/") {
+		if part == ".." {
+			return "", fmt.Errorf("unsafe path in archive: %s", name)
+		}
+	}
+	clean := path.Clean(slash)
+	if clean == "." {
+		return "", nil
+	}
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("unsafe path in archive: %s", name)
+	}
+	return clean, nil
 }
 
 func (x *fsExtractor) target(name string) (string, error) {
-	name = strings.TrimLeft(filepath.FromSlash(name), string(filepath.Separator))
-	dst := filepath.Join(x.root, name)
+	clean, err := fsArchiveEntryName(name)
+	if err != nil {
+		return "", err
+	}
+	if clean == "" {
+		return x.root, nil
+	}
+	dst := filepath.Join(x.root, filepath.FromSlash(clean))
 	if !fsIsWithin(x.root, dst) {
 		return "", fmt.Errorf("unsafe path in archive: %s", name)
 	}
 	return dst, nil
 }
 
-func (x *fsExtractor) writeFile(dst string, mode fs.FileMode, rd io.Reader) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+func (x *fsExtractor) takeEntry() error {
+	x.entries++
+	if x.entries > maxExtractEntries {
+		return fmt.Errorf("archive holds more than %d entries", maxExtractEntries)
+	}
+	return nil
+}
+
+// fsEnsureNoSymlink refuses an existing symlink at any component of target below root. Archived symlinks are
+// rejected too, so a link planted by an earlier archive or already on disk cannot turn a later member into a write
+// outside the extraction folder.
+func fsEnsureNoSymlink(root, target string) error {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		if !x.overwrite {
-			dst = fsUniquePath(dst)
-		} else if err := os.RemoveAll(dst); err != nil {
+	if rel == "." {
+		return nil
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path escapes destination")
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to extract through symbolic link: %s", cur)
+		}
+	}
+	return nil
+}
+
+func (x *fsExtractor) mkdirAll(dst string) error {
+	rel, err := filepath.Rel(x.root, dst)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("unsafe path in archive")
+	}
+	cur := x.root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := os.Mkdir(cur, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to extract through symbolic link: %s", cur)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("destination component is not a folder: %s", cur)
+		}
+	}
+	return nil
+}
+
+func (x *fsExtractor) writeFile(dst string, mode fs.FileMode, rd io.Reader) error {
+	if !fsIsWithin(x.root, dst) {
+		return fmt.Errorf("unsafe destination in archive")
+	}
+	if err := x.mkdirAll(filepath.Dir(dst)); err != nil {
+		return err
+	}
+	if err := fsEnsureNoSymlink(x.root, dst); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dst); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symbolic link: %s", dst)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("destination is a folder: %s", dst)
+		}
+		if !x.overwrite {
+			dst = fsUniquePath(dst)
+		} else if err := os.Remove(dst); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	limit := maxExtractEntryBytes
+	if remaining := maxExtractTotalBytes - x.total; remaining < limit {
+		limit = remaining
+	}
+	if limit < 0 {
+		limit = 0
 	}
 	perm := mode.Perm()
 	if perm == 0 {
 		perm = 0644
 	}
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm|0600)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm|0600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, rd); err != nil {
-		f.Close()
-		return err
+	n, copyErr := io.Copy(f, io.LimitReader(rd, limit+1))
+	closeErr := f.Close()
+	if copyErr == nil {
+		copyErr = closeErr
 	}
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if n > limit {
+		_ = os.Remove(dst)
+		return fmt.Errorf("archive exceeds the extraction size limit")
+	}
+	x.total += n
 	x.count++
-	return f.Close()
+	return nil
 }
 
 func (x *fsExtractor) zip(path string) error {
@@ -777,18 +978,34 @@ func (x *fsExtractor) zip(path string) error {
 	}
 	defer zr.Close()
 	for _, f := range zr.File {
+		if err := x.takeEntry(); err != nil {
+			return err
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("archive entry is a symbolic link: %s", f.Name)
+		}
 		dst, err := x.target(f.Name)
 		if err != nil {
 			return err
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
-			if err := os.MkdirAll(dst, 0755); err != nil {
+			if dst == x.root {
+				continue
+			}
+			if err := x.mkdirAll(dst); err != nil {
 				return err
 			}
 			continue
 		}
-		if f.Mode()&os.ModeSymlink != 0 {
-			continue // links inside archives could point outside the folder
+		if f.Mode()&os.ModeType != 0 && !f.Mode().IsRegular() {
+			return fmt.Errorf("archive entry is not a regular file: %s", f.Name)
+		}
+		remaining := maxExtractTotalBytes - x.total
+		if remaining < 0 {
+			remaining = 0
+		}
+		if f.UncompressedSize64 > uint64(maxExtractEntryBytes) || f.UncompressedSize64 > uint64(remaining) {
+			return fmt.Errorf("archive exceeds the extraction size limit")
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -813,19 +1030,38 @@ func (x *fsExtractor) tar(rd io.Reader) error {
 		if err != nil {
 			return err
 		}
+		if err := x.takeEntry(); err != nil {
+			return err
+		}
 		dst, err := x.target(hdr.Name)
 		if err != nil {
 			return err
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(dst, 0755); err != nil {
+			if dst == x.root {
+				continue
+			}
+			if err := x.mkdirAll(dst); err != nil {
 				return err
 			}
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeRegA:
+			remaining := maxExtractTotalBytes - x.total
+			if remaining < 0 {
+				remaining = 0
+			}
+			if hdr.Size < 0 || hdr.Size > maxExtractEntryBytes || hdr.Size > remaining {
+				return fmt.Errorf("archive exceeds the extraction size limit")
+			}
 			if err := x.writeFile(dst, fs.FileMode(hdr.Mode), tr); err != nil {
 				return err
 			}
+		case tar.TypeSymlink, tar.TypeLink:
+			return fmt.Errorf("archive entry is a link, which extraction does not allow: %s", hdr.Name)
+		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			return fmt.Errorf("archive entry is a special file: %s", hdr.Name)
+		default:
+			// tar metadata headers are handled by archive/tar; unknown types are ignored
 		}
 	}
 }
@@ -858,7 +1094,11 @@ func (h *Handler) FsExtractHandler(w http.ResponseWriter, r *http.Request) {
 		fsFail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	x := &fsExtractor{root: targetDir, overwrite: req.Overwrite}
+	root := targetDir
+	if resolved, err := filepath.EvalSymlinks(targetDir); err == nil {
+		root = resolved
+	}
+	x := &fsExtractor{root: root, overwrite: req.Overwrite}
 
 	var err error
 	switch kind {
@@ -881,13 +1121,17 @@ func (h *Handler) FsExtractHandler(w http.ResponseWriter, r *http.Request) {
 			case "tbz":
 				err = x.tar(bzip2.NewReader(f))
 			case "gz":
-				var gz *gzip.Reader
-				if gz, err = gzip.NewReader(f); err == nil {
-					err = x.writeFile(filepath.Join(targetDir, stem), 0644, gz)
-					gz.Close()
+				if err = x.takeEntry(); err == nil {
+					var gz *gzip.Reader
+					if gz, err = gzip.NewReader(f); err == nil {
+						err = x.writeFile(filepath.Join(root, stem), 0644, gz)
+						gz.Close()
+					}
 				}
 			case "bz2":
-				err = x.writeFile(filepath.Join(targetDir, stem), 0644, bzip2.NewReader(f))
+				if err = x.takeEntry(); err == nil {
+					err = x.writeFile(filepath.Join(root, stem), 0644, bzip2.NewReader(f))
+				}
 			}
 		}
 	}
@@ -1116,7 +1360,8 @@ func (h *Handler) FsUploadHandler(w http.ResponseWriter, r *http.Request) {
 		fsFail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+	targetDir := filepath.Dir(target)
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		fsFail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1132,28 +1377,62 @@ func (h *Handler) FsUploadHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 			target = fsUniquePath(target)
+			targetDir = filepath.Dir(target)
 		}
 	}
-	tmp := target + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	tmp := filepath.Join(targetDir, filepath.Base(target)+".part")
+	if filepath.Dir(tmp) != targetDir || !fsIsWithin(targetDir, tmp) {
+		fsFail(w, http.StatusInternalServerError, "invalid temporary path")
+		return
+	}
+	// A stale or planted .part entry (including a symlink) is removed with Lstat and never followed. O_EXCL then
+	// guarantees the new file is created exclusively inside the destination folder, so a racing symlink cannot
+	// redirect the upload body to another file.
+	if st, err := os.Lstat(tmp); err == nil {
+		if st.IsDir() {
+			fsFail(w, http.StatusConflict, "a folder blocks the temporary upload path")
+			return
+		}
+		if err := os.Remove(tmp); err != nil {
+			fsFail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	} else if !os.IsNotExist(err) {
+		fsFail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
 		fsFail(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	}
 	n, err := io.Copy(f, r.Body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(tmp)
-		fsFail(w, http.StatusInternalServerError, err.Error())
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			fsFail(w, http.StatusRequestEntityTooLarge, "upload exceeds the size limit")
+		} else {
+			fsFail(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	if err := os.Rename(tmp, target); err != nil {
-		os.Remove(tmp)
 		fsFail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	cleanup = false
 	h.NotifyGitChanged(target)
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "path": target, "size": n})
 }
