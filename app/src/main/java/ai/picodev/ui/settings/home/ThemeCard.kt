@@ -44,7 +44,7 @@ internal fun ThemeCard(iconTint: Color, onOpen: () -> Unit) {
     val scope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale
-        val actionsWidth = 36.dp * 3 + 5.dp * 2 + 44.dp
+        val actionsWidth = 36.dp * 3 + 8.dp * 2 + 44.dp
         val availableArt = maxWidth - 96.dp - 164.dp * scale - actionsWidth
         val art = if (availableArt >= 52.dp && scale <= 1.3f)
             minOf(maxWidth * .18f, availableArt, 96.dp) else 0.dp
@@ -58,15 +58,15 @@ internal fun ThemeCard(iconTint: Color, onOpen: () -> Unit) {
                 .settingsFocusRing().clickable(role = Role.Button, onClick = onOpen)
                 .padding(start = 16.dp, end = art + 12.dp, top = 16.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(SettingsHomeIcons.Theme, null, Modifier.size(24.dp), tint = iconTint)
-            Text(L.common.theme, Modifier.weight(1f, fill = false),
+            Text(L.common.theme, Modifier.weight(1f),
                 color = colors.onSurface, fontWeight = FontWeight.Medium,
                 fontSize = 16.sp, lineHeight = 21.sp, letterSpacing = 0.sp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ThemeActionIcon(
                     iconRes = R.drawable.ic_theme_action_power,
@@ -105,7 +105,7 @@ private fun ThemeActionIcon(iconRes: Int, tint: Color, label: String, onClick: (
             painter = painterResource(iconRes),
             contentDescription = label,
             tint = tint,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(26.dp)
         )
     }
 }
