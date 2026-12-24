@@ -33,7 +33,7 @@ internal object ThemeQuickActions {
         runCatching { am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME, triggerAt, pi) }
             .onFailure { runCatching { am.set(AlarmManager.ELAPSED_REALTIME, triggerAt, pi) } }
         (context as? Activity)?.finishAffinity()
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ exitProcess(0) }, 150)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(Runnable { exitProcess(0) }, 150)
     }
 
     fun resetSessions(context: Context, scope: CoroutineScope) {
@@ -112,13 +112,18 @@ internal object ThemeQuickActions {
             File(home, ".ssh/sockets"),
         )
         targets.forEach { t -> runCatching { if (t.exists()) t.deleteRecursively() } }
-        // remove stale lock/socket files, keep keys/config
+        // remove stale lock/socket files, keep keys/config (top level of these dirs only)
         listOf(File(home, ".ssh"), File(home, ".config"), File(home, ".local/state")).forEach { dir ->
             runCatching {
-                dir.walkTopDown().maxDepth(4).forEach { f ->
-                    val n = f.name.lowercase()
-                    if (f.isFile && (n.endsWith(".lock") || n.endsWith(".pid") || n.endsWith(".sock") || n.startsWith("agent.") && n.contains(".sock"))) {
-                        runCatching { f.delete() }
+                val files = dir.listFiles()
+                if (files != null) {
+                    for (f in files) {
+                        if (f.isFile) {
+                            val n = f.name.lowercase()
+                            if (n.endsWith(".lock") || n.endsWith(".pid") || n.endsWith(".sock")) {
+                                runCatching { f.delete() }
+                            }
+                        }
                     }
                 }
             }
