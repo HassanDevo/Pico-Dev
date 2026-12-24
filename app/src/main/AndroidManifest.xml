@@ -55,6 +55,8 @@
     <application
         android:name=".PicoDevApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:largeHeap="true"
         android:hasFragileUserData="true"
         android:manageSpaceActivity="ai.picodev.ui.settings.ManageSpaceActivity"
@@ -170,7 +172,7 @@
 
         <activity
             android:name=".TerminalActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/pico_term_name"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
@@ -602,7 +604,7 @@
              data URI) and pushed pages (same task as their root) -->
         <activity
             android:name="ai.picodev.ui.miniapps.MiniAppsActivity"
-            android:exported="true"
+            android:exported="false"
             android:theme="@style/Theme.PicoDev.MiniApp"
             android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize" />
         <!-- "Get apps": the mini apps of Pico Dev's GitHub catalog -->

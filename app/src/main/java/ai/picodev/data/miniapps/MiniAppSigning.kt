@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
+import org.apache.commons.compress.archivers.zip.ZipFile
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.security.KeyFactory
@@ -19,7 +21,6 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -227,9 +228,81 @@ object MiniAppSigning {
         val manifest: JSONObject, val files: Map<String, String>,
     )
 
-    /** Safe relative path inside a package (no absolute paths, no "..", no backslashes). */
+    /** Safe relative path inside a package (no absolute paths, no "..", no empty components, no backslashes). */
     fun safePath(name: String): Boolean =
-        name.isNotEmpty() && !name.startsWith("/") && !name.contains('\\') && name.split('/').none { it == ".." || it == "." }
+        name.isNotEmpty() && !name.startsWith("/") && !name.contains('\\') && !name.contains('\u0000') &&
+            name.split('/').none { it.isEmpty() || it == ".." || it == "." }
+
+    const val MAX_ENTRIES = 2_000
+    const val MAX_ENTRY_BYTES = 32L * 1024 * 1024
+    const val MAX_TOTAL_BYTES = 128L * 1024 * 1024
+
+    /** Counts archive entries and the bytes actually decompressed, so zip bombs fail while streaming. */
+    class ArchiveBudget {
+        var entries = 0
+            private set
+        var bytes = 0L
+            private set
+
+        fun addEntry() {
+            entries++
+            if (entries > MAX_ENTRIES) throw MiniAppError("SecurityError", "Too many entries in the package (limit $MAX_ENTRIES)")
+        }
+
+        fun addBytes(name: String, count: Int, entryBytes: Long) {
+            if (entryBytes > MAX_ENTRY_BYTES) {
+                throw MiniAppError("SecurityError", "$name is too large (limit ${MAX_ENTRY_BYTES / (1024 * 1024)} MB)")
+            }
+            bytes += count
+            if (bytes > MAX_TOTAL_BYTES) {
+                throw MiniAppError("SecurityError", "Package is too large when unpacked (limit ${MAX_TOTAL_BYTES / (1024 * 1024)} MB)")
+            }
+        }
+    }
+
+    /**
+     * Validates every zip entry before anything is read or written: entry count, safe normalized path, no links,
+     * no duplicates or file/directory conflicts. Returns a fresh [ArchiveBudget] whose entry count is charged.
+     */
+    internal fun validateEntries(z: ZipFile): ArchiveBudget {
+        val budget = ArchiveBudget()
+        val entries = HashMap<String, Boolean>()
+        for (e in z.entries) {
+            budget.addEntry()
+            val name = e.name
+            val isDir = e.isDirectory
+            val path = if (isDir) name.removeSuffix("/") else name
+            if (!safePath(path)) throw MiniAppError("SecurityError", "Unsafe path in package: $name")
+            if (e.isUnixSymlink) throw MiniAppError("SecurityError", "Symbolic link in package: $name")
+            if (entries.containsKey(path)) throw MiniAppError("SecurityError", "Duplicate entry in package: $name")
+            entries[path] = isDir
+        }
+        for ((path, isDir) in entries) {
+            if (isDir) continue
+            var cut = path.lastIndexOf('/')
+            while (cut > 0) {
+                val parent = path.substring(0, cut)
+                if (entries[parent] == false) throw MiniAppError("SecurityError", "$path is inside a file in the package: $parent")
+                cut = path.lastIndexOf('/', cut - 1)
+            }
+        }
+        return budget
+    }
+
+    /** Streams one entry through [budget] and [sink], checking the real bytes read rather than zip headers. */
+    internal fun streamEntry(input: InputStream, name: String, budget: ArchiveBudget, sink: (ByteArray, Int, Int) -> Unit = { _, _, _ -> }): Long {
+        val buf = ByteArray(64 * 1024)
+        var entryBytes = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (n == 0) continue
+            entryBytes += n
+            budget.addBytes(name, n, entryBytes)
+            sink(buf, 0, n)
+        }
+        return entryBytes
+    }
 
     /**
      * Checks a package: signature over AGAPP.json, every file's hash, no missing or extra files, safe paths, and the
@@ -238,7 +311,14 @@ object MiniAppSigning {
     fun verify(file: File): Verified {
         val zip = runCatching { ZipFile(file) }.getOrElse { throw MiniAppError("DataError", "Not an .agapp package (not a zip)") }
         zip.use { z ->
-            fun bytes(name: String) = z.getEntry(name)?.let { e -> z.getInputStream(e).use { it.readBytes() } }
+            val budget = validateEntries(z)
+            fun bytes(name: String): ByteArray? {
+                val e = z.getEntry(name) ?: return null
+                if (e.isDirectory) return null
+                val out = ByteArrayOutputStream()
+                z.getInputStream(e).use { input -> streamEntry(input, name, budget) { b, o, l -> out.write(b, o, l) } }
+                return out.toByteArray()
+            }
             val digestBytes = bytes(DIGEST) ?: throw MiniAppError("SecurityError", "Not signed: META-INF/AGAPP.json is missing")
             val cert = bytes(CERT)?.let { JSONObject(String(it)) } ?: throw MiniAppError("SecurityError", "Not signed: the certificate is missing")
             val sig = bytes(SIG)?.let { Base64.decode(String(it).trim(), Base64.DEFAULT) } ?: throw MiniAppError("SecurityError", "Not signed: the signature is missing")
@@ -251,16 +331,30 @@ object MiniAppSigning {
             val files = LinkedHashMap<String, String>()
             listed.keys().forEach { files[it] = listed.getString(it) }
             val seen = HashSet<String>()
-            for (e in z.entries()) {
+            var manifestBytes: ByteArray? = null
+            for (e in z.entries) {
                 val name = e.name
+                if (e.isDirectory) continue
                 if (!safePath(name)) throw MiniAppError("SecurityError", "Unsafe path in package: $name")
-                if (e.isDirectory || name.startsWith("META-INF/")) continue
+                if (e.isUnixSymlink) throw MiniAppError("SecurityError", "Symbolic link in package: $name")
+                if (name.startsWith("META-INF/")) continue
                 val expected = files[name] ?: throw MiniAppError("SecurityError", "$name is not covered by the signature")
-                if (z.getInputStream(e).use { sha256Hex(it) } != expected) throw MiniAppError("SecurityError", "$name was changed after signing")
+                val md = MessageDigest.getInstance("SHA-256")
+                val capture = if (name == "manifest.json") ByteArrayOutputStream() else null
+                z.getInputStream(e).use { input ->
+                    streamEntry(input, name, budget) { b, o, l ->
+                        md.update(b, o, l)
+                        capture?.write(b, o, l)
+                    }
+                }
+                val actual = md.digest().joinToString("") { "%02x".format(it) }
+                if (actual != expected) throw MiniAppError("SecurityError", "$name was changed after signing")
+                if (capture != null) manifestBytes = capture.toByteArray()
                 seen += name
             }
             files.keys.firstOrNull { it !in seen }?.let { throw MiniAppError("SecurityError", "$it is missing from the package") }
-            val manifest = bytes("manifest.json")?.let { JSONObject(String(it)) } ?: throw MiniAppError("DataError", "manifest.json is missing")
+            val manifest = manifestBytes?.let { runCatching { JSONObject(String(it)) }.getOrElse { throw MiniAppError("DataError", "manifest.json is not valid JSON") } }
+                ?: throw MiniAppError("DataError", "manifest.json is missing")
             val id = digest.optString("id")
             if (!ID_RE.matches(id) || manifest.optString("id") != id) throw MiniAppError("SecurityError", "The manifest id doesn't match the signed id")
             if (manifest.optString("version") != digest.optString("version")) throw MiniAppError("SecurityError", "The manifest version doesn't match the signed version")

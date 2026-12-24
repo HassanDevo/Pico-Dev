@@ -335,7 +335,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                     val name = path.substringAfterLast('/')
                     val entry = listRemote(ch, parent, cached = true).firstOrNull { it.name == name }
                         ?: throw FileNotFoundException("$path not found")
-                    addRemoteRow(c, entry, ch)
+                    addRemoteRow(c, entry.copy(path = checkedRemotePath(ch, entry.path)), ch)
                 }
             }
         }
@@ -356,6 +356,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                     for (f in children) {
                         if (rel.isEmpty() && f.name == "storage") continue
                         if (!hidden && f.name.startsWith(".")) continue
+                        if (!isInsideLocalRoot(f)) continue
                         addLocalRow(c, join(rel, f.name), f)
                     }
                 }
@@ -364,7 +365,10 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                     val dir = chrootPath(id, ch)
                     try {
                         val hidden = isHiddenShown(context)
-                        listRemote(ch, dir, cached = false).forEach { if (hidden || !it.name.startsWith(".")) addRemoteRow(c, it, ch) }
+                        listRemote(ch, dir, cached = false).forEach { entry ->
+                            val checked = runCatching { checkedRemoteEntry(ch, entry) }.getOrNull() ?: return@forEach
+                            if (hidden || !hiddenRemote(ch, checked)) addRemoteRow(c, checked, ch)
+                        }
                     } catch (e: FileNotFoundException) {
                         // the picker shows this text in place of the files
                         c.extras = Bundle().apply { putString(DocumentsContract.EXTRA_ERROR, e.message) }
@@ -384,12 +388,16 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 ROOT_HOME -> searchLocal(q, c)
                 ROOT_CHROOT -> {
                     val ch = chroot()
+                    val hiddenShown = isHiddenShown(context)
                     val hidden = if (q.startsWith(".")) 1 else 0
                     val o = bridgeGet(ch, "/api/fs/search?dir=${enc(ch.home)}&q=${enc(q)}&hidden=$hidden&limit=$SEARCH_LIMIT")
                     val arr = o.optJSONArray("items") ?: JSONArray()
                     for (i in 0 until arr.length()) {
-                        val e = parseRemote(arr.getJSONObject(i))
-                        if (inside(e.path, ch.home) && e.path != ch.home) addRemoteRow(c, e, ch)
+                        val entry = parseRemote(arr.getJSONObject(i))
+                        val checked = runCatching { checkedRemoteEntry(ch, entry) }.getOrNull() ?: continue
+                        if (checked.path == ch.home) continue
+                        if (!hiddenShown && hiddenRemote(ch, checked)) continue
+                        addRemoteRow(c, checked, ch)
                     }
                 }
             }
@@ -514,7 +522,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 if (!dir.isDirectory) throw FileNotFoundException("${dir.name} is not a folder")
                 val name = uniqueName(cleanName(displayName, mime), isDir) { File(dir, it).exists() || isLink(File(dir, it)) }
                 requireVisibleName(name)
-                val f = File(dir, name)
+                val f = localFile(join(rel, name))
                 val ok = if (isDir) f.mkdir() else f.createNewFile()
                 if (!ok) throw IllegalStateException("Could not create $name")
                 "$ROOT_HOME:${join(rel, name)}"
@@ -527,7 +535,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 requireVisibleName(name)
                 val o = bridgePost(ch, "/api/fs/new", JSONObject().put("dir", dir).put("name", name).put("isDir", isDir))
                 forget(dir)
-                "$ROOT_CHROOT:" + o.optString("path").ifBlank { "$dir/$name" }
+                "$ROOT_CHROOT:" + checkedRemotePath(ch, o.optString("path").ifBlank { "$dir/$name" })
             }
         }
         notifyChildren(context, parentId)
@@ -549,7 +557,8 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 if ((target.exists() || isLink(target)) && !target.name.equals(file.name, ignoreCase = true)) {
                     throw IllegalStateException("\"$name\" already exists")
                 }
-                if (!file.renameTo(target)) throw IllegalStateException("Could not rename ${file.name}")
+                val checkedTarget = localFile(join(parentRel(rel), name))
+                if (!file.renameTo(checkedTarget)) throw IllegalStateException("Could not rename ${file.name}")
                 notifyChildren(context, "$ROOT_HOME:${parentRel(rel)}")
                 "$ROOT_HOME:${join(parentRel(rel), name)}"
             }
@@ -563,7 +572,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 val o = bridgePost(ch, "/api/fs/rename", JSONObject().put("path", path).put("newName", name))
                 forget(parentOf(path))
                 notifyChildren(context, "$ROOT_CHROOT:${parentOf(path)}")
-                "$ROOT_CHROOT:" + o.optString("path").ifBlank { parentOf(path) + "/" + name }
+                "$ROOT_CHROOT:" + checkedRemotePath(ch, o.optString("path").ifBlank { parentOf(path) + "/" + name })
             }
         }
     }
@@ -619,7 +628,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 val dir = localFile(dstRel)
                 if (!dir.isDirectory) throw FileNotFoundException("${dir.name} is not a folder")
                 val name = uniqueName(from.name, from.isDirectory) { File(dir, it).exists() || isLink(File(dir, it)) }
-                val to = File(dir, name)
+                val to = localFile(join(dstRel, name))
                 if (move) {
                     if (!from.renameTo(to)) {
                         copyLocal(from, to)
@@ -648,7 +657,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                     forget(parentOf(from))
                     notifyChildren(context, "$ROOT_CHROOT:${parentOf(from)}")
                 }
-                "$ROOT_CHROOT:" + target.ifBlank { dir + "/" + from.substringAfterLast('/') }
+                "$ROOT_CHROOT:" + checkedRemotePath(ch, target.ifBlank { dir + "/" + from.substringAfterLast('/') })
             }
         }
         notifyChildren(context, dst)
@@ -682,10 +691,43 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
         return parts.joinToString("/")
     }
 
+    /**
+     * A path below the Pico Dev home. The relative names are canonicalized again and must still resolve inside the
+     * home's canonical root, so `..` or links inside the home that point outside are refused before any operation.
+     */
     private fun localFile(rel: String): File {
         val home = homeDir(ctx())
         if (!home.isDirectory) throw FileNotFoundException("Pico Dev's environment is not set up")
-        return if (rel.isEmpty()) home else File(home, rel)
+        if (rel.startsWith("/") || rel.split('/').any { it == "." || it == ".." }) {
+            throw FileNotFoundException("Bad path in $rel")
+        }
+        val root = try {
+            home.canonicalFile
+        } catch (e: IOException) {
+            throw FileNotFoundException("Pico Dev's home folder cannot be resolved")
+        }
+        val file = if (rel.isEmpty()) home else File(home, rel)
+        val canonical = try {
+            file.canonicalFile
+        } catch (e: IOException) {
+            throw FileNotFoundException("${file.name} cannot be resolved")
+        }
+        if (canonical != root && !canonical.path.startsWith(root.path + File.separator)) {
+            throw FileNotFoundException("${file.name} is outside Pico Dev's home folder")
+        }
+        return file
+    }
+
+    /** Whether [file] resolves inside Pico Dev's home; links that point outside are left out of queries. */
+    private fun isInsideLocalRoot(file: File): Boolean = try {
+        val home = homeDir(ctx())
+        if (!home.isDirectory) false else {
+            val root = home.canonicalFile
+            val canonical = file.canonicalFile
+            canonical == root || canonical.path.startsWith(root.path + File.separator)
+        }
+    } catch (_: IOException) {
+        false
     }
 
     private fun join(rel: String, name: String) = if (rel.isEmpty()) name else "$rel/$name"
@@ -746,6 +788,7 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
                 val name = f.name
                 if (rel.isEmpty() && name == "storage") continue
                 if (!withHidden && name.startsWith(".")) continue
+                if (!isInsideLocalRoot(f)) continue
                 val childRel = join(rel, name)
                 if (name.lowercase(Locale.ROOT).contains(q)) addLocalRow(c, childRel, f)
                 if (name !in SEARCH_SKIP && isRealDir(f)) queue.add(childRel to f)
@@ -833,6 +876,23 @@ class PicoDevDocumentsProvider : DocumentsProvider() {
         val path = parts.joinToString("/", prefix = "/")
         if (!inside(path, ch.home)) throw FileNotFoundException("$path is outside the Ubuntu home folder")
         return path
+    }
+
+    /** Normalizes a path reported by the chroot bridge and keeps it inside the chroot's home folder. */
+    private fun checkedRemotePath(ch: Chroot, path: String): String {
+        val parts = segments(path) ?: throw FileNotFoundException("Bad path in $path")
+        val normalized = parts.joinToString("/", prefix = "/")
+        if (!inside(normalized, ch.home)) throw FileNotFoundException("$path is outside the Ubuntu home folder")
+        return normalized
+    }
+
+    private fun checkedRemoteEntry(ch: Chroot, entry: RemoteEntry): RemoteEntry =
+        entry.copy(path = checkedRemotePath(ch, entry.path))
+
+    private fun hiddenRemote(ch: Chroot, entry: RemoteEntry): Boolean {
+        if (entry.name.startsWith(".")) return true
+        val rel = entry.path.removePrefix(ch.home).trim('/')
+        return rel.split('/').any { it.startsWith(".") }
     }
 
     private fun inside(path: String, base: String) = path == base || path.startsWith("$base/")

@@ -65,6 +65,56 @@ internal object RecycleBin {
         require(OsConstants.S_ISDIR(Os.lstat(dir.path).st_mode)) { L.storage.blocked }
     }
 
+    private class Reservation(val file: File, val device: Long, val inode: Long)
+
+    /**
+     * Claims the destination name atomically with the same type as the recycled item (O_EXCL file or mkdir). A
+     * target that appears before this loses to EEXIST; rename later replaces only this reservation, never user data.
+     */
+    private fun reserveTarget(target: File, directory: Boolean): Reservation {
+        try {
+            if (directory) {
+                Os.mkdir(target.path, 448)
+                val st = try {
+                    Os.lstat(target.path)
+                } catch (e: Exception) {
+                    runCatching { target.delete() }
+                    throw e
+                }
+                return Reservation(target, st.st_dev, st.st_ino)
+            }
+            val fd = Os.open(target.path, OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_WRONLY, 384)
+            val st = try {
+                Os.fstat(fd)
+            } catch (e: Exception) {
+                closeQuietly(fd)
+                runCatching { target.delete() }
+                throw e
+            }
+            closeQuietly(fd)
+            return Reservation(target, st.st_dev, st.st_ino)
+        } catch (e: ErrnoException) {
+            if (e.errno == OsConstants.EEXIST) throw IllegalStateException(L.storage.conflict(target.name))
+            throw e
+        }
+    }
+
+    private fun closeQuietly(fd: java.io.FileDescriptor) {
+        runCatching { Os.close(fd) }
+    }
+
+    private fun checkReservation(r: Reservation) {
+        val st = stat(r.file) ?: throw IllegalStateException(L.storage.changed)
+        require(st.st_dev == r.device && st.st_ino == r.inode) { L.storage.conflict(r.file.name) }
+    }
+
+    private fun releaseReservation(r: Reservation) {
+        runCatching {
+            val st = stat(r.file) ?: return
+            if (st.st_dev == r.device && st.st_ino == r.inode) r.file.delete()
+        }
+    }
+
     private fun read(meta: File, locations: List<StorageLocation>): BinItem? {
         val json = JSONObject(meta.readText())
         val loc = locations.find { it.root.path == json.getString("root") } ?: return null
@@ -208,6 +258,11 @@ internal object RecycleBin {
             val item = requireNotNull(read(record(ctx, requested.id), locations)) { L.storage.changed }
             require(requested == item) { L.storage.changed }
             val loc = item.location
+            // Re-check the recycled payload itself is still there and inside this location's bin before acting.
+            require(item.slot.inside(loc.bin) && item.payload.inside(item.slot)) { L.storage.blocked }
+            loc.checkPath(item.slot)
+            val payloadStat = stat(item.payload) ?: throw IllegalStateException(L.storage.changed)
+            require(OsConstants.S_ISDIR(payloadStat.st_mode) == item.directory) { L.storage.changed }
             if (purge) {
                 if (expiredOnly) {
                     val days = days(ctx)
@@ -219,7 +274,14 @@ internal object RecycleBin {
                 require(loc.removable(target)) { L.storage.blocked }
                 loc.checkPath(target, allowLeafLink = true)
                 require(stat(target) == null) { L.storage.conflict(target.name) }
-                Os.rename(item.payload.path, target.path)
+                val reservation = reserveTarget(target, item.directory)
+                try {
+                    checkReservation(reservation)
+                    Os.rename(item.payload.path, target.path)
+                } catch (e: Exception) {
+                    releaseReservation(reservation)
+                    throw e
+                }
             }
             item.slot.delete()
             record(ctx, item.id).delete()

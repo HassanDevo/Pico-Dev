@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.zip.ZipFile
+import org.apache.commons.compress.archivers.zip.ZipFile
 import ai.picodev.i18n.L
 
 /**
@@ -124,17 +124,28 @@ object MiniAppInstaller {
         val id = pkg.id
         val staging = File(root(context), ".staging-$id-${System.nanoTime()}")
         try {
+            val extracted = HashSet<String>()
             ZipFile(file).use { z ->
-                for (e in z.entries()) {
-                    if (e.isDirectory || e.name.startsWith("META-INF/")) continue
-                    if (!MiniAppSigning.safePath(e.name)) throw MiniAppError("SecurityError", "Unsafe path ${e.name}")
-                    val out = File(staging, e.name).canonicalFile
-                    if (!out.path.startsWith(staging.canonicalPath + File.separator)) throw MiniAppError("SecurityError", "Unsafe path ${e.name}")
+                val budget = MiniAppSigning.validateEntries(z)
+                val stagingRoot = staging.canonicalPath + File.separator
+                for (e in z.entries) {
+                    val name = e.name
+                    if (e.isDirectory || name.startsWith("META-INF/")) continue
+                    if (!MiniAppSigning.safePath(name)) throw MiniAppError("SecurityError", "Unsafe path $name")
+                    if (e.isUnixSymlink) throw MiniAppError("SecurityError", "Symbolic link in package: $name")
+                    val out = File(staging, name).canonicalFile
+                    if (!out.path.startsWith(stagingRoot)) throw MiniAppError("SecurityError", "Unsafe path $name")
                     out.parentFile?.mkdirs()
-                    z.getInputStream(e).use { input -> out.outputStream().use { input.copyTo(it) } }
-                    if (out.inputStream().use { MiniAppSigning.sha256Hex(it) } != pkg.files[e.name]) throw MiniAppError("SecurityError", "${e.name} doesn't match its signature")
+                    z.getInputStream(e).use { input ->
+                        out.outputStream().use { output ->
+                            MiniAppSigning.streamEntry(input, name, budget) { b, o, l -> output.write(b, o, l) }
+                        }
+                    }
+                    if (out.inputStream().use { MiniAppSigning.sha256Hex(it) } != pkg.files[name]) throw MiniAppError("SecurityError", "$name doesn't match its signature")
+                    extracted += name
                 }
             }
+            pkg.files.keys.firstOrNull { it !in extracted }?.let { throw MiniAppError("SecurityError", "$it is missing from the package") }
             val target = appDir(context, id)
             val trash = File(root(context), ".trash-$id-${System.nanoTime()}")
             if (target.exists() && !target.renameTo(trash)) throw MiniAppError("InvalidStateError", "Couldn't replace the old version")

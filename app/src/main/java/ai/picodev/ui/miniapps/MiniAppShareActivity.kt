@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.util.Log
 import android.widget.Toast
 import ai.picodev.SafeComponentActivity
 import androidx.activity.compose.setContent
@@ -98,27 +99,67 @@ class MiniAppShareActivity : SafeComponentActivity() {
         }
     }
 
+    /** Files shared into a mini app are copied into its inbox: keep a share from filling private storage. */
+    private companion object {
+        const val TAG = "MiniAppShare"
+        const val MAX_SHARED_BYTES = 64L * 1024 * 1024
+    }
+
     private fun deliver(app: MiniApp, type: String, text: String?, subject: String?, stream: Uri?) = lifecycleScope.launch {
         val intent = JSONObject().put("action", "share").put("type", type).put("from", JSONObject().put("id", "android").put("name", "Android"))
         text?.let { intent.put("text", it) }
         subject?.let { intent.put("title", it) }
         val copied = stream?.let { uri ->
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    var name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                        ?: uri.lastPathSegment ?: "shared"
-                    name = name.replace(Regex("[/\\\\]"), "_")
-                    val dir = File(MiniApps.filesDir(this@MiniAppShareActivity, app.id), "inbox").also { it.mkdirs() }
-                    var f = File(dir, name); var n = 1
-                    while (f.exists()) f = File(dir, "${n++}-$name")
-                    contentResolver.openInputStream(uri)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
-                    "data/inbox/${f.name}"
-                }.getOrNull()
-            }
+            withContext(Dispatchers.IO) { copySharedFile(uri, app.id) }
         }
         copied?.let { intent.put("path", it) }
         MiniAppRuntime.deliverIntent(app.id, intent)
         MiniAppActivity.launch(this@MiniAppShareActivity, app.id)
         finish()
+    }
+
+    /** Copies one shared file with a streaming cap; a failure or oversized file removes the partial copy. */
+    private fun copySharedFile(uri: Uri, appId: String): String? {
+        var partial: File? = null
+        return try {
+            var name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: uri.lastPathSegment ?: "shared"
+            name = name.replace(Regex("[/\\\\]"), "_").ifBlank { "shared" }
+            if (name == "." || name == "..") name = "_$name"
+            val dir = File(MiniApps.filesDir(this, appId), "inbox").also { it.mkdirs() }
+            var f = File(dir, name)
+            var n = 1
+            while (f.exists()) f = File(dir, "${n++}-$name")
+            partial = f
+            val input = contentResolver.openInputStream(uri) ?: throw java.io.IOException("Cannot open shared file")
+            input.use { src ->
+                f.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = src.read(buf)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        total += read
+                        if (total > MAX_SHARED_BYTES) throw java.io.IOException("Shared file is larger than ${MAX_SHARED_BYTES / (1024 * 1024)} MB")
+                        out.write(buf, 0, read)
+                    }
+                }
+            }
+            "data/inbox/${f.name}"
+        } catch (e: java.io.IOException) {
+            runCatching { partial?.delete() }
+            Log.w(TAG, "Shared file was not copied: ${e.message}")
+            null
+        } catch (e: SecurityException) {
+            runCatching { partial?.delete() }
+            Log.w(TAG, "Shared file was not readable: ${e.message}")
+            null
+        } catch (e: Exception) {
+            runCatching { partial?.delete() }
+            Log.w(TAG, "Shared file was not copied: ${e.message}")
+            null
+        }
     }
 }
