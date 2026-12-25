@@ -25,6 +25,10 @@ Open Settings → Chat & navigation → Bottom navigation → Pinned pages and c
 Chat starts with no wallpaper. Open Settings → Appearance → Chat wallpaper and scroll below Fade. Tap a scene to apply it immediately. The selected scene has a checkmark. Choose None for a plain chat or Follow light and dark mode for Mountain Mist in light mode and Nebula in dark mode.
 Use Choose picture to pick a photo. Pico Dev keeps a local copy that you can select again with My picture. Adjust Fade below the preview to make text easier to read. Photos and built-in scenes have separate fade settings. Soften the picture blurs the whole photo. For blur behind the chat controls, use Settings → Appearance → Glass & motion → Glass effects on a supported device.
 
+## Theme card power buttons
+On the Settings home page, the Theme card has three power buttons on the right. Green restarts Pico Dev, amber runs Deep Reset, and red exits the app.
+Deep Reset starts over as a new guest: it stops agents, SSH and the local bridge, rotates anonymous device, installation and machine IDs, clears temporary caches and browser data, and restarts the local bridge on fresh ports with a new session token. Projects, chats, memory, uploads, installed Linux packages and agent binaries stay untouched. When it finishes, Pico Dev shows "Fresh guest identity & quotas initialized".
+
 ## Battery and background work
 Open Settings → Battery & background. Check Battery optimization at the top. If it says On (Android may stop Pico Dev in the background), tap Manage battery optimization and allow Pico Dev. Also check the phone maker's battery settings in Pico Dev's app info.
 Turn on Keep working with the screen off to hold a CPU wake lock during agent replies, Teams work or Read Aloud. Automatic timeout sets its limit. Keep the screen on during work only keeps the display on while Pico Dev is visible. For terminal jobs use Hold a manual CPU wake lock with Manual wake lock timeout. Wi-Fi performance lock is only for streams that need low latency.

@@ -11,7 +11,15 @@ object AgyOkHttpClient {
     // how long a request waits for the hub's CSRF token when the hub is starting / just came up
     private const val CSRF_WAIT_MS = 10_000L
 
-    val client: OkHttpClient by lazy {
+    @Volatile
+    private var cachedClient: OkHttpClient? = null
+
+    val client: OkHttpClient
+        get() = cachedClient ?: synchronized(this) {
+            cachedClient ?: buildClient().also { cachedClient = it }
+        }
+
+    private fun buildClient(): OkHttpClient {
         // A hub on this phone (or an http:// address) speaks HTTP/2 without TLS ("prior knowledge"). A hub behind
         // nginx/Apache on https:// negotiates HTTP/2 through TLS (ALPN) like any web server, so it needs the
         // normal protocol list. OkHttp does not allow mixing the two.
@@ -49,6 +57,12 @@ object AgyOkHttpClient {
                 response
             }
             .build()
+    }
+
+    /** Deep Reset: drop pooled hub connections and rebuild for the new hub URL on next use. */
+    fun reset() {
+        val old = synchronized(this) { cachedClient.also { cachedClient = null } }
+        runCatching { old?.connectionPool()?.evictAll() }
     }
 
     /**

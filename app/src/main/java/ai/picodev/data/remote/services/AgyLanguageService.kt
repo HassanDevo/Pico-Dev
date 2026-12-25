@@ -24,16 +24,27 @@ import java.io.IOException
  * Connects to the active Hub URL using the shared OkHttpClient connection pool, over gRPC (HTTP/2) or, when the user
  * turned it on, the hub's WebSocket ([ai.picodev.data.remote.core.hubws.HubTransport]).
  */
-val AgyLanguageService: LanguageServerServiceClient by lazy {
-    val hubUrl = AuthPreferences.currentHubUrl.ifBlank { AuthPreferences.DEFAULT_HUB_URL }
-    val normalizedUrl = if (!hubUrl.startsWith("http://") && !hubUrl.startsWith("https://")) {
-        "http://$hubUrl"
-    } else {
-        hubUrl
-    }.trimEnd('/')
+private val agyLanguageServiceLock = Any()
+@Volatile private var agyLanguageServiceCache: Pair<String, LanguageServerServiceClient>? = null
 
-    GrpcLanguageServerServiceClient(ai.picodev.data.remote.core.hubws.HubTransport.grpcClient(normalizedUrl))
-}
+val AgyLanguageService: LanguageServerServiceClient
+    get() {
+        val hubUrl = AuthPreferences.currentHubUrl.ifBlank { AuthPreferences.DEFAULT_HUB_URL }
+        val normalizedUrl = if (!hubUrl.startsWith("http://") && !hubUrl.startsWith("https://")) {
+            "http://$hubUrl"
+        } else {
+            hubUrl
+        }.trimEnd('/')
+        agyLanguageServiceCache?.let { if (it.first == normalizedUrl) return it.second }
+        return synchronized(agyLanguageServiceLock) {
+            agyLanguageServiceCache?.let { if (it.first == normalizedUrl) return it.second }
+            val client = GrpcLanguageServerServiceClient(
+                ai.picodev.data.remote.core.hubws.HubTransport.grpcClient(normalizedUrl)
+            )
+            agyLanguageServiceCache = normalizedUrl to client
+            client
+        }
+    }
 
 /**
  * Domain error model for AGY Language Server gRPC calls.
