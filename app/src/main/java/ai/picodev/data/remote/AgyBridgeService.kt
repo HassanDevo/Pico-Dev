@@ -279,10 +279,10 @@ class AgyBridgeService(
 
     /** Deep Reset: drop pooled sockets so nothing reuses connections from before the identity/port change. */
     fun clearConnectionPools() {
-        runCatching { client.connectionPool().evictAll() }
-        runCatching { fastClient.connectionPool().evictAll() }
-        runCatching { localMonitor.connectionPool().evictAll() }
-        runCatching { remoteMonitor.connectionPool().evictAll() }
+        runCatching { client.connectionPool.evictAll() }
+        runCatching { fastClient.connectionPool.evictAll() }
+        runCatching { localMonitor.connectionPool.evictAll() }
+        runCatching { remoteMonitor.connectionPool.evictAll() }
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()

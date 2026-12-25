@@ -33,7 +33,7 @@ object AgyOkHttpClient {
             builder.addInterceptor(ai.picodev.data.remote.inspector.NetworkInspectorInterceptor("AGY Daemon (gRPC)"))
         }
 
-        builder.addInterceptor { chain ->
+        return builder.addInterceptor { chain ->
                 val hubUrl = AuthPreferences.currentHubUrl
                 val token = resolveCsrfToken()
 
@@ -62,7 +62,7 @@ object AgyOkHttpClient {
     /** Deep Reset: drop pooled hub connections and rebuild for the new hub URL on next use. */
     fun reset() {
         val old = synchronized(this) { cachedClient.also { cachedClient = null } }
-        runCatching { old?.connectionPool()?.evictAll() }
+        runCatching { old?.connectionPool?.evictAll() }
     }
 
     /**
