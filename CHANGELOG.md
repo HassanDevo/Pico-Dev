@@ -7,6 +7,21 @@ edit it by hand.
 For what the app can do today, see the [README](README.md) and the [docs](https://HassanDevo.github.io/Pico-Dev/docs/). The whole
 documentation as one text file, for AI tools: [llms-full.txt](https://HassanDevo.github.io/Pico-Dev/llms-full.txt).
 
+## 1.6.0 · 2026-12-24
+
+1. Pico Dev 1.6.0 brings the newer feature set to Pico Dev, with Pico Dev's own package, resources and update system
+2. A redesigned UI across the app, with opt-in Liquid Glass, custom fonts and refreshed navigation pills
+3. Chat wallpaper: 18 built-in scenes, light and dark variants, or your own photo
+4. Read aloud with voices from Fish Audio, ElevenLabs or a custom API; chat and Jarvis can use different voices
+5. Message queue: queue follow-ups while an agent replies, then edit, reorder, pause or send them
+6. Teams and group chats, with Teams Hub, routines, task trees and shared memory
+7. Pets: the in-app and floating pet, the Pet Store and a pet MCP; mini apps get a new signed SDK and catalog
+8. Network Interceptor with its own capture engine, virtual screen preview, and a desktop companion app
+9. DeepSeek Harness joins Antigravity, Claude Code, Codex and OpenCode as a built-in agent
+10. Pico Dev now installs its own full Linux environment from Pico-Dev-RSS and checks updates from Updates/version.json
+11. Pico Dev's own Termux:X11, Termux:API, chroot and render bundle come from Pico-Dev-RSS
+12. Self-contained source tree: the Termux terminal and am sources are vendored, with no Git submodules
+
 ## 1.5.0 · 2026-12-23
 
 1. Pico Dev 1.5.0 brings the full feature set to Pico Dev, with Pico Dev's own package, resources and update system
