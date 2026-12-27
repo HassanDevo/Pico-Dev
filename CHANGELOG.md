@@ -1,3 +1,9 @@
+## 1.8.0 · 2026-12-27
+
+1. Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot).
+2. Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset.
+3. On-demand Blender setup scripts downloaded from Pico-Dev-RSS with update checks and per-part install/doctor controls.
+
 # PicoDev changelog
 
 Every change in every PicoDev release, newest first. Prereleases are marked *alpha* or *beta*.
