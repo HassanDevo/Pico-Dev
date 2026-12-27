@@ -1,11 +1,12 @@
 {
-  "version_code": 177,
-  "version_name": "1.7.0",
+  "version_code": 178,
+  "version_name": "1.7.1",
   "min_supported_version_code": 1,
   "changelog": [
     "Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session",
     "Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot)",
-    "Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset"
+    "Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset",
+    "Deep Reset now also clears OpenCode auth/state/cache leftovers"
   ],
   "is_critical": false
 }
