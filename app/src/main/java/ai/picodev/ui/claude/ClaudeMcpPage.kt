@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Pets
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.picodev.data.agent.claude.ClaudeMcpAddRequest
 import ai.picodev.data.remote.McpDeviceId
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import ai.picodev.i18n.L
@@ -88,7 +90,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOpenReaGroups: () -> Unit) {
+internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOpenReaGroups: () -> Unit, onOpenBlender: () -> Unit = {}) {
     val session = remember(deps.config) { deps.config.McpSession() }
     val listError by session.loadError.collectAsState()
     val servers by session.mcpServers.collectAsState()
@@ -195,6 +197,7 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
     ) + recommendedPresets
     var chooseWebViewExtension by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showReaDialog by ai.picodev.ui.settings.rememberReaEditor()
+    var showBlenderDialog by ai.picodev.ui.settings.rememberBlenderEditor()
     // REA servers: stdio servers running the rea-mcp launcher (name → env)
     val reaServers = servers.mapNotNull { srv ->
         val config = srv.config ?: return@mapNotNull null
@@ -202,6 +205,14 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
         if (!ai.picodev.data.rea.ReaManager.isReaCommand(command)) return@mapNotNull null
         srv.name to (config["env"] as? JsonObject)?.mapValues { (it.value as? JsonPrimitive)?.content.orEmpty() }.orEmpty()
     }.toMap()
+    // Blender servers: stdio servers running `uvx mcp-for-blender`
+    val blenderServers = servers.mapNotNull { srv ->
+        val config = srv.config ?: return@mapNotNull null
+        val command = (config["command"] as? JsonPrimitive)?.content
+        val args = (config["args"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
+        if (!ai.picodev.data.blender.BlenderManager.isBlenderMcpCommand(command, args)) return@mapNotNull null
+        srv.name
+    }.toSet()
     if (showReaDialog && requestedServers && !loading && listError == null) ai.picodev.ui.settings.ReaServerDialog(
         agent = L.common.claudeCode,
         existing = reaServers,
@@ -214,6 +225,18 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
         },
         onOpenRea = onOpenRea,
         onOpenGroups = onOpenReaGroups
+    )
+    if (showBlenderDialog && requestedServers && !loading && listError == null) ai.picodev.ui.settings.BlenderServerDialog(
+        agent = L.common.claudeCode,
+        existing = blenderServers,
+        takenNames = servers.map { it.name }.toSet(),
+        canReplace = false,
+        onDismiss = { showBlenderDialog = false },
+        onSave = { name ->
+            session.addMcp(ClaudeMcpAddRequest(name = name, transport = "stdio", command = "uvx", args = listOf("mcp-for-blender")), cwd)
+            showBlenderDialog = false
+        },
+        onOpenBlender = onOpenBlender
     )
     val extensionManager = remember { ai.picodev.ui.browser.BrowserExtensionManager.instance }
     if (chooseWebViewExtension) ai.picodev.ui.settings.WebViewExtensionMcpPicker(onDismiss = { chooseWebViewExtension = false }) { extension ->
@@ -230,6 +253,9 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
         // REA runs in the terminal's proot-distro Ubuntu; its tile picks the tool groups
         ClaudeMcpPreset(Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.extensions.rea, page = "MCP"),
             L.settings.extensions.rea, L.claude.settings.reverseEngineeringApkNative, Icons.Outlined.BugReport, null) +
+        // Blender runs in Ubuntu behind a background server; its tile adds the MCP preset
+        ClaudeMcpPreset(Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.extensions.blender, page = "MCP"),
+            L.settings.extensions.blender, L.settings.recommended.mcp.blenderHint, Icons.Outlined.ViewInAr, null) +
         ClaudeMcpPreset(Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.claude.settings.customServer, page = "MCP"),
             L.claude.settings.customServer, L.claude.settings.anyStdioHttpOrSseServer, Icons.Outlined.Add, null)
     ClaudeCard {
@@ -238,9 +264,14 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
                 keywords = "add mcp server browser terminal custom local remote headers", page = "MCP")) { p ->
             val req = p.request
             val isRea = p.icon == Icons.Outlined.BugReport && req == null
+            val isBlender = p.icon == Icons.Outlined.ViewInAr && req == null
             // The plugin developer may already be added under its old name
-            val added = if (isRea) reaServers.isNotEmpty()
-                else req != null && servers.any { it.name == req.name || (bridge.isDeveloperMcpName(req.name) && bridge.isDeveloperMcpName(it.name)) }
+            val added = when {
+                isRea -> reaServers.isNotEmpty()
+                isBlender -> blenderServers.isNotEmpty()
+                req != null -> servers.any { it.name == req.name || (bridge.isDeveloperMcpName(req.name) && bridge.isDeveloperMcpName(it.name)) }
+                else -> false
+            }
             val busy = req != null && req.name in ops
             ai.picodev.ui.settings.McpPresetCell(
                 tag = p.tag,
@@ -249,12 +280,13 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
                 icon = p.icon,
                 added = added,
                 addedLabel = L.common.added,
-                // REA can be added more than once (different tool groups)
-                enabled = isRea || (!added && !busy),
+                // REA and Blender can be added more than once
+                enabled = isRea || isBlender || (!added && !busy),
             ) {
                 when {
                     req != null -> addDraft = req
                     isRea -> showReaDialog = true
+                    isBlender -> showBlenderDialog = true
                     p.icon == Icons.Outlined.Add -> addDraft = ClaudeMcpAddRequest(name = "")
                     else -> chooseWebViewExtension = true
                 }

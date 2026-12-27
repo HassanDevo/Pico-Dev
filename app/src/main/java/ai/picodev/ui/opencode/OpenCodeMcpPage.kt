@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Apps
@@ -121,7 +122,7 @@ private fun splitCommand(text: String): List<String> {
  * but changed there.
  */
 @Composable
-fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, onOpenReaGroups: () -> Unit = {}) {
+fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, onOpenReaGroups: () -> Unit = {}, onOpenBlender: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var servers by remember { mutableStateOf<List<OpenCodeBridgeClient.McpServer>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -130,6 +131,7 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
     var toggling by remember { mutableStateOf<String?>(null) } // server being turned off or on
     var choosePlugin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showReaDialog by ai.picodev.ui.settings.rememberReaEditor()
+    var showBlenderDialog by ai.picodev.ui.settings.rememberBlenderEditor()
 
     var pendingRemove by remember { mutableStateOf<String?>(null) }
     var loadedServers by remember { mutableStateOf(false) }
@@ -218,6 +220,9 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
         // REA runs in the terminal's proot-distro Ubuntu; its tile picks the tool groups
         OpenCodeMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.extensions.rea, page = "MCP"),
             L.settings.extensions.rea, L.opencode.mcp.reverseEngineeringApkNative, Icons.Outlined.BugReport, null),
+        // Blender runs in Ubuntu behind a background server; its tile adds the MCP preset
+        OpenCodeMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.extensions.blender, page = "MCP"),
+            L.settings.extensions.blender, L.settings.recommended.mcp.blenderHint, Icons.Outlined.ViewInAr, null),
         OpenCodeMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.opencode.mcp.customServer, page = "MCP"),
             L.opencode.mcp.customServer, L.opencode.mcp.anyRemoteHttpOrLocalCommand, Icons.Outlined.Add, McpDraft())
     ).filterNotNull() + recommendedPresets
@@ -228,6 +233,13 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
         if (c.str("type") != "local" || !ai.picodev.data.rea.ReaManager.isReaCommand(command)) return@mapNotNull null
         srv.name to c.o("environment")?.mapValues { (it.value as? JsonPrimitive)?.content.orEmpty() }.orEmpty()
     }.toMap()
+    // Blender servers: local servers running `uvx mcp-for-blender`
+    val blenderServers = servers.mapNotNull { srv ->
+        val c = srv.config ?: return@mapNotNull null
+        val words = c.a("command")?.map { (it as? JsonPrimitive)?.content.orEmpty() }.orEmpty()
+        if (c.str("type") != "local" || !ai.picodev.data.blender.BlenderManager.isBlenderMcpCommand(words.firstOrNull(), words.drop(1))) return@mapNotNull null
+        srv.name
+    }.toSet()
     if (showReaDialog && loadedServers && !loading) ai.picodev.ui.settings.ReaServerDialog(
         agent = SettingsSection.OPENCODE.title,
         existing = reaServers,
@@ -244,6 +256,22 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
         },
         onOpenRea = onOpenRea,
         onOpenGroups = onOpenReaGroups
+    )
+    if (showBlenderDialog && loadedServers && !loading) ai.picodev.ui.settings.BlenderServerDialog(
+        agent = SettingsSection.OPENCODE.title,
+        existing = blenderServers,
+        takenNames = servers.map { it.name }.toSet(),
+        canReplace = true,
+        onDismiss = { showBlenderDialog = false },
+        onSave = { name ->
+            showBlenderDialog = false
+            scope.launch {
+                backend.client.addLocalMcp(name, listOf("uvx", "mcp-for-blender"), emptyMap())
+                    .onSuccess { AppToastHelper.showToast(L.settings.agents.saved(name), ChatToastType.SUCCESS); reload() }
+                    .onFailure { AppToastHelper.showToast(L.opencode.mcp.couldNotSaveMessage(it.message), ChatToastType.ERROR) }
+            }
+        },
+        onOpenBlender = onOpenBlender
     )
     if (choosePlugin) ai.picodev.ui.settings.WebViewExtensionMcpPicker(onDismiss = { choosePlugin = false }) { extension ->
         val m = ai.picodev.ui.browser.BrowserExtensionManager.instance
@@ -270,17 +298,22 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
             val d = p.draft
             val name = d?.name.orEmpty()
             val isRea = p.icon == Icons.Outlined.BugReport && d == null
-            val added = if (isRea) reaServers.isNotEmpty()
-                else name.isNotBlank() && servers.any { it.name == name || (bridge.isDeveloperMcpName(name) && bridge.isDeveloperMcpName(it.name)) }
+            val isBlender = p.icon == Icons.Outlined.ViewInAr && d == null
+            val added = when {
+                isRea -> reaServers.isNotEmpty()
+                isBlender -> blenderServers.isNotEmpty()
+                else -> name.isNotBlank() && servers.any { it.name == name || (bridge.isDeveloperMcpName(name) && bridge.isDeveloperMcpName(it.name)) }
+            }
             ai.picodev.ui.settings.McpPresetCell(
                 tag = p.tag,
                 name = p.name, subtitle = p.subtitle, icon = p.icon,
                 added = added, addedLabel = L.common.added,
-                // REA can be added more than once (different tool groups)
-                enabled = loadedServers && !loading && (isRea || !added),
+                // REA and Blender can be added more than once
+                enabled = loadedServers && !loading && (isRea || isBlender || !added),
             ) {
                 when {
                     isRea -> showReaDialog = true
+                    isBlender -> showBlenderDialog = true
                     d == null -> choosePlugin = true
                     else -> draft = d
                 }

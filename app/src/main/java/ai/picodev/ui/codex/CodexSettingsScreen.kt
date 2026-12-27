@@ -88,10 +88,11 @@ fun CodexSettingsScreen(
     backend: CodexChatBackend,
     page: CodexSettingsPage = CodexSettingsPage.ACCOUNT,
     onOpenRea: () -> Unit = {},
-    onOpenReaGroups: () -> Unit = {}
+    onOpenReaGroups: () -> Unit = {},
+    onOpenBlender: () -> Unit = {}
 ) {
     if (page == CodexSettingsPage.MCP) {
-        CodexMcpPage(backend, onOpenRea, onOpenReaGroups)
+        CodexMcpPage(backend, onOpenRea, onOpenReaGroups, onOpenBlender)
         return
     }
     if (page == CodexSettingsPage.PLUGINS) {

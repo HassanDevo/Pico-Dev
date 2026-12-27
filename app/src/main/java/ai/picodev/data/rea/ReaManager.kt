@@ -10,6 +10,8 @@ import ai.picodev.data.local.LocalEnvironmentManager
 import ai.picodev.data.local.StorageSpace
 import ai.picodev.data.local.UbuntuSetup
 import ai.picodev.data.local.TermuxRelocation
+import ai.picodev.data.androiddev.AndroidDevManager
+import ai.picodev.data.blender.BlenderManager
 import ai.picodev.data.local.chroot.ChrootInstall
 import ai.picodev.data.local.chroot.ChrootSetup
 import ai.picodev.ui.browser.BrowserExtensionManager
@@ -938,6 +940,15 @@ object ReaManager {
 
     @Synchronized private fun runTask(task: String, block: suspend () -> Unit) {
         if (job?.isCompleted == false) return
+        // Android Development and Blender install into the same container: two apt runs at once would wait on each other's lock
+        if (AndroidDevManager.state.value.busy) {
+            report(L.rea.manager.androidDevSetupIsRunningInThe, isError = true)
+            return
+        }
+        if (BlenderManager.state.value.busy) {
+            report(L.rea.manager.blenderSetupIsRunningInThe, isError = true)
+            return
+        }
         val target = ChrootSetup.install()
         if (_state.value.ready && _state.value.runtimePath != target?.path) {
             report(L.settings.setup.runtimeChanged, isError = true)

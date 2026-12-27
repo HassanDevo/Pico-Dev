@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Blender mark: orange ring with three rounded arms and the blue inner circle. -->
+    <path
+        android:pathData="M13.6,5A7,7 0,1 1,13.6 19A7,7 0,1 1,13.6 5Z"
+        android:strokeColor="#EA7600"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M8.65,7.05L4,4.4"
+        android:strokeColor="#EA7600"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M6.6,12L2.6,12"
+        android:strokeColor="#EA7600"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M8.65,16.95L4,19.6"
+        android:strokeColor="#EA7600"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M12.7,7.2A4.8,4.8 0,1 1,12.7 16.8A4.8,4.8 0,1 1,12.7 7.2Z"
+        android:fillColor="#265787" />
+</vector>

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeveloperMode
 import androidx.compose.material.icons.outlined.EditNote
@@ -97,14 +98,15 @@ private data class DshMcpDraft(
     val refreshDeviceId: Boolean = false
 )
 
-/** A quick preset: [draft] opens the server dialog; null opens the plugin picker, or REA's own dialog when [rea]. */
+/** A quick preset: [draft] opens the server dialog; null opens the plugin picker, or REA's / Blender's own dialog. */
 private class DshMcpPreset(
     val tag: Modifier,
     val name: String,
     val subtitle: String,
     val icon: ImageVector,
     val draft: DshMcpDraft?,
-    val rea: Boolean = false
+    val rea: Boolean = false,
+    val blender: Boolean = false
 )
 
 private fun dshHeaderLines(map: Map<String, String>) = map.entries.joinToString("\n") { "${it.key}: ${it.value}" }
@@ -186,7 +188,7 @@ private fun validateDshMcp(list: List<DshMcpServer>): String? {
  * restarts (by itself, on its next idle use). There is no live per-server state to show.
  */
 @Composable
-fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () -> Unit = {}, onOpenReaGroups: () -> Unit = {}) {
+fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () -> Unit = {}, onOpenReaGroups: () -> Unit = {}, onOpenBlender: () -> Unit = {}) {
     val settings = backend.settings
     val scope = rememberCoroutineScope()
     val config by settings.config.collectAsState()
@@ -200,6 +202,7 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
     var draft by remember { mutableStateOf<DshMcpDraft?>(null) }
     var choosePlugin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showReaDialog by ai.picodev.ui.settings.rememberReaEditor()
+    var showBlenderDialog by ai.picodev.ui.settings.rememberBlenderEditor()
     var toRemove by remember { mutableStateOf<DshMcpServer?>(null) }
 
     suspend fun reload() {
@@ -331,12 +334,21 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
         // REA runs in the terminal's proot-distro Ubuntu; its tile picks the tool groups
         DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.rea, page = "MCP"),
             L.settings.extensions.rea, L.codex.mcp.reverseEngineeringApkNative, Icons.Outlined.BugReport, null, rea = true),
+        // Blender runs in Ubuntu behind a background server; its tile adds the MCP preset
+        DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.blender, page = "MCP"),
+            L.settings.extensions.blender, L.settings.recommended.mcp.blenderHint, Icons.Outlined.ViewInAr, null, blender = true),
         DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.codex.mcp.customServer, page = "MCP"),
             L.codex.mcp.customServer, L.codex.mcp.anyRemoteHttpOrLocalCommand, Icons.Outlined.Add, DshMcpDraft())
     ) + recommendedPresets
     // REA servers: local servers running the rea-mcp launcher (name → env)
     val reaServers = remember(servers) {
         servers.filter { it.transport == DSH_MCP_STDIO && ReaManager.isReaCommand(it.command) }.associate { it.name to it.env }
+    }
+    // Blender servers: local stdio servers running `uvx mcp-for-blender`
+    val blenderServers = remember(servers) {
+        servers.filter {
+            it.transport == DSH_MCP_STDIO && ai.picodev.data.blender.BlenderManager.isBlenderMcpCommand(it.command, it.args)
+        }.map { it.name }.toSet()
     }
     if (showReaDialog && loaded && !loading) ai.picodev.ui.settings.ReaServerDialog(
         agent = L.common.deepseekHarness,
@@ -357,6 +369,26 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
         },
         onOpenRea = onOpenRea,
         onOpenGroups = onOpenReaGroups
+    )
+    if (showBlenderDialog && loaded && !loading) ai.picodev.ui.settings.BlenderServerDialog(
+        agent = L.common.deepseekHarness,
+        existing = blenderServers,
+        takenNames = servers.map { it.name }.toSet(),
+        canReplace = true,
+        onDismiss = { showBlenderDialog = false },
+        onSave = { name ->
+            showBlenderDialog = false
+            val old = settings.config.value?.mcp?.find { it.name == name }
+            val server = (old ?: DshMcpServer(name = name)).copy(
+                transport = DSH_MCP_STDIO, command = "uvx", args = listOf("mcp-for-blender"),
+                env = emptyMap(), url = "", headers = emptyMap()
+            )
+            putServer(server, old?.name) { err ->
+                if (err == null) AppToastHelper.showToast(L.settings.agents.saved(name), ChatToastType.SUCCESS)
+                else AppToastHelper.showToast(L.codex.mcp.couldNotSaveMessage(err), ChatToastType.ERROR)
+            }
+        },
+        onOpenBlender = onOpenBlender
     )
     if (choosePlugin) ai.picodev.ui.settings.WebViewExtensionMcpPicker(onDismiss = { choosePlugin = false }) { extension ->
         val m = ai.picodev.ui.browser.BrowserExtensionManager.instance
@@ -386,17 +418,21 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
                     keywords = "add mcp server browser terminal custom local remote headers", page = "MCP")) { p ->
                 val d = p.draft
                 val name = d?.name.orEmpty()
-                val added = if (p.rea) reaServers.isNotEmpty()
-                    else name.isNotBlank() && servers.any { it.name == name || (bridge.isDeveloperMcpName(name) && bridge.isDeveloperMcpName(it.name)) }
+                val added = when {
+                    p.rea -> reaServers.isNotEmpty()
+                    p.blender -> blenderServers.isNotEmpty()
+                    else -> name.isNotBlank() && servers.any { it.name == name || (bridge.isDeveloperMcpName(name) && bridge.isDeveloperMcpName(it.name)) }
+                }
                 ai.picodev.ui.settings.McpPresetCell(
                     tag = p.tag,
                     name = p.name, subtitle = p.subtitle, icon = p.icon,
                     added = added, addedLabel = L.common.added,
-                    // REA can be added more than once (different tool groups)
-                    enabled = loaded && busy == null && (p.rea || !added),
+                    // REA and Blender can be added more than once
+                    enabled = loaded && busy == null && (p.rea || p.blender || !added),
                 ) {
                     when {
                         p.rea -> showReaDialog = true
+                        p.blender -> showBlenderDialog = true
                         d == null -> choosePlugin = true
                         else -> draft = d
                     }

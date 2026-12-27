@@ -85,11 +85,12 @@ fun DshSettingsScreen(
     backend: DshChatBackend,
     page: DshSettingsPage = DshSettingsPage.SERVER,
     onOpenRea: () -> Unit = {},
-    onOpenReaGroups: () -> Unit = {}
+    onOpenReaGroups: () -> Unit = {},
+    onOpenBlender: () -> Unit = {}
 ) {
     when (page) {
         DshSettingsPage.PROVIDERS -> DshProvidersPage(backend)
-        DshSettingsPage.MCP -> DshMcpPage(backend, onOpenRea, onOpenReaGroups)
+        DshSettingsPage.MCP -> DshMcpPage(backend, onOpenRea, onOpenReaGroups, onOpenBlender)
         DshSettingsPage.PLUGINS -> DshPluginsPage(backend)
         DshSettingsPage.SKILLS -> Column(
             Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),

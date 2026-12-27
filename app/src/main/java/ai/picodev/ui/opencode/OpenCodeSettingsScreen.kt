@@ -131,7 +131,8 @@ fun OpenCodeSettingsScreen(
     backend: OpenCodeChatBackend,
     page: OpenCodeSettingsPage = OpenCodeSettingsPage.SERVER,
     onOpenRea: () -> Unit = {},
-    onOpenReaGroups: () -> Unit = {}
+    onOpenReaGroups: () -> Unit = {},
+    onOpenBlender: () -> Unit = {}
 ) {
     if (page == OpenCodeSettingsPage.SKILLS) {
         Column(
@@ -397,7 +398,7 @@ fun OpenCodeSettingsScreen(
                 Icon(Icons.Outlined.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(L.opencode.settings.addManually)
             }
         }
-        if (page == OpenCodeSettingsPage.MCP) OpenCodeMcpPage(backend, onOpenRea, onOpenReaGroups)
+        if (page == OpenCodeSettingsPage.MCP) OpenCodeMcpPage(backend, onOpenRea, onOpenReaGroups, onOpenBlender)
         Spacer(Modifier.height(24.dp))
     }
 

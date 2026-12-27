@@ -54,7 +54,8 @@ internal fun AntigravityMcp(
     onSaveServer: (McpServerSpec, String?) -> Unit,
     onDeleteServer: (String) -> Unit,
     onOpenRea: () -> Unit = {},
-    onOpenReaGroups: () -> Unit = {}
+    onOpenReaGroups: () -> Unit = {},
+    onOpenBlender: () -> Unit = {}
 ) {
     var showDialog by remember { mutableStateOf(false) }
     var choosePlugin by rememberSaveable { mutableStateOf(false) }
@@ -62,6 +63,7 @@ internal fun AntigravityMcp(
     ai.picodev.ui.settings.search.missingSearchItem(!isLoading && wantedServer?.startsWith("mcp:") == true &&
         mcpServers.none { "mcp:${it.name}" == wantedServer })
     var showReaDialog by ai.picodev.ui.settings.rememberReaEditor()
+    var showBlenderDialog by ai.picodev.ui.settings.rememberBlenderEditor()
     var serverToEdit by remember { mutableStateOf<McpServerSpec?>(null) }
     var serverToDelete by remember { mutableStateOf<String?>(null) }
     val serverList = remember { BringIntoViewRequester() }
@@ -162,7 +164,12 @@ internal fun AntigravityMcp(
                 McpPreset(Modifier.searchableSetting(SettingsSection.MCP, L.settings.extensions.rea),
                     L.settings.extensions.rea, L.settings.dialog.reverseEngineeringApkNative, Icons.Outlined.BugReport, null,
                     onClick = { showReaDialog = true },
-                    added = mcpServers.any { it.spec?.serverUrl.isNullOrBlank() && ai.picodev.data.rea.ReaManager.isReaCommand(it.spec?.command) })
+                    added = mcpServers.any { it.spec?.serverUrl.isNullOrBlank() && ai.picodev.data.rea.ReaManager.isReaCommand(it.spec?.command) }),
+                // Blender runs in the terminal's proot-distro Ubuntu behind a background server; the tile adds the MCP preset
+                McpPreset(Modifier.searchableSetting(SettingsSection.MCP, L.settings.extensions.blender),
+                    L.settings.extensions.blender, L.settings.recommended.mcp.blenderHint, Icons.Outlined.ViewInAr, null,
+                    onClick = { showBlenderDialog = true },
+                    added = mcpServers.any { it.spec?.serverUrl.isNullOrBlank() && ai.picodev.data.blender.BlenderManager.isBlenderMcpCommand(it.spec?.command, it.spec?.args) })
             ).filterNotNull() + recommendedPresets
             McpPresets(presets, mcpServers.size, serverList, L.settings.dialog.quickPresetsTemplates,
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.dialog.quickPresetsTemplates,
@@ -256,6 +263,26 @@ internal fun AntigravityMcp(
             },
             onOpenRea = onOpenRea,
             onOpenGroups = onOpenReaGroups
+        )
+    }
+
+    // Blender preset (the same in every agent's MCP settings): a stdio server running `uvx mcp-for-blender`
+    if (showBlenderDialog && !isLoading) {
+        val blenderNames = mcpServers.filter { srv ->
+            srv.spec?.serverUrl.isNullOrBlank() && ai.picodev.data.blender.BlenderManager.isBlenderMcpCommand(srv.spec?.command, srv.spec?.args)
+        }.map { it.name }.toSet()
+        BlenderServerDialog(
+            agent = L.common.antigravity,
+            existing = blenderNames,
+            takenNames = mcpServers.map { it.name }.toSet(),
+            canReplace = true,
+            onDismiss = { showBlenderDialog = false },
+            onSave = { name ->
+                val base = mcpServers.firstOrNull { it.name == name }?.spec ?: McpServerSpec(serverName = name)
+                onSaveServer(base.copy(serverName = name, command = "uvx", args = listOf("mcp-for-blender"), env = emptyMap()), null)
+                showBlenderDialog = false
+            },
+            onOpenBlender = onOpenBlender
         )
     }
 

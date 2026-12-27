@@ -18,6 +18,14 @@ internal fun rememberReaEditor() = LocalReaPreset.current.let { requested ->
     rememberSaveable { mutableStateOf(requested) }
 }
 
+/** Only an explicit choice on the Blender page can request the preset in a new MCP visit. */
+internal val LocalBlenderPreset = compositionLocalOf { false }
+
+@Composable
+internal fun rememberBlenderEditor() = LocalBlenderPreset.current.let { requested ->
+    rememberSaveable { mutableStateOf(requested) }
+}
+
 @Composable
 internal fun SetupAgents(access: SettingsAvailability, open: (SettingsRoute) -> Unit) {
     val rows = listOf(

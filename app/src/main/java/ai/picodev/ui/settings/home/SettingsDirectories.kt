@@ -1,5 +1,6 @@
 package ai.picodev.ui.settings.home
 
+import ai.picodev.R
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.i18n.L
 import ai.picodev.ui.components.AgentLogo
@@ -11,9 +12,12 @@ import ai.picodev.ui.settings.navigation.SettingsAvailability
 import ai.picodev.ui.settings.navigation.SettingsRoute
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 
 /** Direct links only. Features retain their editors, stores, guards and action handlers. */
 @Composable
@@ -93,6 +97,10 @@ internal fun SettingsDirectory(
             L.settings.setup.usePhone to listOf(link(ADB_CONNECT, Icons.Outlined.PhonelinkSetup),
                 link(ANDROID_AUTOMATION, Icons.Outlined.TouchApp)),
             L.settings.setup.development to buildList {
+                add(SettingsRowItem(
+                    { Icon(painterResource(R.drawable.ic_blender_tool), null, tint = Color.Unspecified, modifier = it) },
+                    BLENDER.title, id = BLENDER.name
+                ) { open(SettingsRoute.of(BLENDER)) })
                 add(link(REA, Icons.Outlined.BugReport))
                 if (access.allows(ANDROID_DEV)) add(link(ANDROID_DEV, Icons.Outlined.Android))
                 add(link(NETWORK_INTERCEPTOR, Icons.Outlined.NetworkCheck))
