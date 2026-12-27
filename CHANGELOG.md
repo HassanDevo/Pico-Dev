@@ -1,4 +1,4 @@
-## 1.8.0 · 2026-12-27
+## 1.7.0 · 2026-12-27
 
 1. Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot).
 2. Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset.
