@@ -387,33 +387,43 @@ object BlenderManager {
         shareDir.mkdirs()
         // Partial replacements must not validate against a previous manifest.
         prefs.edit().putString("files_source", "").apply()
+        runCatching { File(shareDir, "files.json").delete() }
         _state.update { it.copy(filesVersion = null, doctorAt = null) }
-        for (i in 0 until files.length()) {
+        val names = mutableListOf<String>()
+        try {
+            for (i in 0 until files.length()) {
+                currentCoroutineContext().ensureActive()
+                val name = files.getString(i)
+                require(name !in setOf(".", "..") && Regex("[A-Za-z0-9._-]+").matches(name)) { L.settings.setup.badFile }
+                names += name
+                _state.update { it.copy(progress = L.blender.manager.downloadingNameIndexTotal(name, i + 1, files.length())) }
+                val target = File(shareDir, name)
+                val partial = File(shareDir, "$name.part")
+                partial.writeText(httpGet(rawUrl(name)))
+                currentCoroutineContext().ensureActive()
+                if (!partial.renameTo(target)) { partial.copyTo(target, overwrite = true); partial.delete() }
+                if (!name.endsWith(".json")) runCatching { Os.chmod(target.absolutePath, 493) }
+                appendLog("✓ $name")
+            }
             currentCoroutineContext().ensureActive()
-            val name = files.getString(i)
-            require(name !in setOf(".", "..") && Regex("[A-Za-z0-9._-]+").matches(name)) { L.settings.setup.badFile }
-            _state.update { it.copy(progress = L.blender.manager.downloadingNameIndexTotal(name, i + 1, files.length())) }
-            val target = File(shareDir, name)
-            val partial = File(shareDir, "$name.part")
-            partial.writeText(httpGet(rawUrl(name)))
+            relocateSetupFiles()
+            appendLog(L.blender.manager.setupFilesVersionInAbsolutepath(version, shareDir.absolutePath))
+            UbuntuSetup.checkTarget(runInstall?.path)
+            runInstall?.let { install ->
+                if (!filesSupportChroot()) throw IllegalStateException(chrootFilesError())
+                if (!copyFilesToChroot(install)) throw IllegalStateException(L.blender.manager.couldNotCopyTheSetupFiles)
+                appendLog(L.blender.manager.copiedIntoTheUbuntuChrootChroot(CHROOT_SHARE))
+            }
             currentCoroutineContext().ensureActive()
-            if (!partial.renameTo(target)) { partial.copyTo(target, overwrite = true); partial.delete() }
-            if (!name.endsWith(".json")) runCatching { Os.chmod(target.absolutePath, 493) }
-            appendLog("✓ $name")
+            File(shareDir, "files.json").writeText(index.toString(1))
+            prefs.edit().putString("files_source", _state.value.source).apply()
+            _state.update { it.copy(filesUpdate = null) }
+        } catch (e: Exception) {
+            // Prevent a mixed partial download from being treated as ready.
+            runCatching { File(shareDir, "files.json").delete() }
+            runCatching { names.forEach { File(shareDir, "$it.part").delete() } }
+            throw e
         }
-        currentCoroutineContext().ensureActive()
-        File(shareDir, "files.json").writeText(index.toString(1))
-        relocateSetupFiles()
-        appendLog(L.blender.manager.setupFilesVersionInAbsolutepath(version, shareDir.absolutePath))
-        UbuntuSetup.checkTarget(runInstall?.path)
-        runInstall?.let { install ->
-            if (!filesSupportChroot()) throw IllegalStateException(chrootFilesError())
-            if (!copyFilesToChroot(install)) throw IllegalStateException(L.blender.manager.couldNotCopyTheSetupFiles)
-            appendLog(L.blender.manager.copiedIntoTheUbuntuChrootChroot(CHROOT_SHARE))
-        }
-        currentCoroutineContext().ensureActive()
-        prefs.edit().putString("files_source", _state.value.source).apply()
-        _state.update { it.copy(filesUpdate = null) }
     }
 
     fun checkForUpdate() = scope.launch {
@@ -493,12 +503,32 @@ object BlenderManager {
         if (!_state.value.busy || _state.value.stopping) return
         _state.update { it.copy(stopping = true) }
         val chroot = runInstall
-        if (_state.value.task !in setOf("status")) {
+        val task = _state.value.task
+        if (task !in setOf("status")) {
             if (chroot != null) {
-                stopJob = scope.launch { ChrootSetup.stopScript(appContext, chroot, CHROOT_SHARE) }
+                stopJob = scope.launch {
+                    ChrootSetup.stopScript(appContext, chroot, CHROOT_SHARE)
+                    if (task == "server-start") {
+                        // The detached server can outlive the setup-script session; best-effort stop it too.
+                        runCatching { ChrootSetup.runScript(appContext, chroot, CHROOT_SHARE, "blender-setup.sh", listOf("stop"), 30_000L) {} }
+                    }
+                }
             } else {
                 val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
-                if (pid != null) stopJob = scope.launch { killTree(pid) }
+                stopJob = scope.launch {
+                    if (pid != null) killTree(pid)
+                    if (task == "server-start") {
+                        val script = File(shareDir, "blender-setup.sh")
+                        if (script.exists()) {
+                            runCatching {
+                                LocalEnvironmentManager.executeCommand(
+                                    "bash '${script.absolutePath}' stop < /dev/null", appContext, timeoutSeconds = 30,
+                                    customEnv = mapOf("DEBIAN_FRONTEND" to "noninteractive")
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         job?.cancel()
@@ -529,6 +559,8 @@ object BlenderManager {
         if (!waitForPort(SERVER_PORT, 15_000L)) {
             val tail = serverLogTail()
             _state.update { it.copy(serverLog = tail) }
+            // Script already launched a detached process; stop it so we don't leak a half-started server.
+            runCatching { shellTask(L.blender.manager.stoppingServer, "stop", 30) }
             if (tail.isNotBlank()) {
                 tail.lineSequence().forEach { appendLog(it) }
                 report(L.blender.manager.serverDidNotOpenPortWithLog(SERVER_PORT, tail.takeLast(1200)), isError = true)
