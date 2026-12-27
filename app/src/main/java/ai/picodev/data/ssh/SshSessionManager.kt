@@ -194,6 +194,7 @@ object SshSessionManager {
     /**
      * Kill all commands and reset all sessions.
      */
+    @Synchronized
     fun clearAllSessions() {
         runningChannels.forEach { (cmdId, channel) ->
             try {
@@ -201,6 +202,10 @@ object SshSessionManager {
             } catch (_: Exception) {}
         }
         runningChannels.clear()
+        try { activeSshSession?.disconnect() } catch (_: Exception) {}
+        activeSshSession = null
+        currentConfigKey = ""
+        _connectionStatus.value = SshConnectionStatus.DISCONNECTED
 
         _tabs.value = listOf(
             TerminalSessionTab(

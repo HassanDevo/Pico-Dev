@@ -192,6 +192,12 @@ object PcConnect {
         _enabled.value = on
     }
 
+    /** Deep Reset: stop using the paired PC on this run without forgetting it (the user can pick it again). */
+    fun clearActiveForReset(context: Context) {
+        prefs(context.applicationContext)?.edit()?.putString(KEY_ACTIVE, "")?.commit()
+        _activeId.value = null
+    }
+
     fun rename(id: String, name: String) {
         val clean = name.trim().take(40).ifBlank { return }
         writePcs(_pcs.value.map { if (it.id == id) it.copy(name = clean) else it })

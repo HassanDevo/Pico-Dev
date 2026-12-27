@@ -5,7 +5,7 @@ terminal, an editor, a browser, mini apps and a desktop companion, all in one ap
 
 ## What this project is
 
-- Complete Kotlin/Compose source tree, released as **Pico Dev 1.6.0** (version code 176).
+- Complete Kotlin/Compose source tree, released as **Pico Dev 1.7.0** (version code 177).
 - The Termux terminal and am sources are vendored in this tree: no Git submodules are needed.
 - The Go IDE bridge and the Network Interceptor engine are built by Gradle; a Go toolchain
   (1.26.12 or newer) is part of the build environment.
@@ -20,7 +20,7 @@ cd "Pico Dev"
 ./gradlew :app:assembleDebug --no-daemon
 ```
 
-Output: `app/build/outputs/apk/debug/picoDev-debug.apk` (packaged as `PicoDev-v1.6.0.apk`)
+Output: `app/build/outputs/apk/debug/picoDev-debug.apk` (packaged as `PicoDev-v1.7.0.apk`)
 
 The debug build is signed with the bundled debug key (`app/debug.keystore`). The release signing block
 still expects a release keystore and is not used for local builds.
