@@ -307,7 +307,7 @@ class ClaudeBridgeClient(
         get("/mcp" + (cwd?.let { "?cwd=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: ""))
 
     suspend fun addMcpServer(req: ClaudeMcpAddRequest): Result<ClaudeCommandOutput> =
-        post("/mcp", ClaudeJson.encodeToString(req)).onSuccess {
+        post<ClaudeCommandOutput>("/mcp", ClaudeJson.encodeToString(req)).onSuccess {
             ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(req.command, req.args)
         }
 
