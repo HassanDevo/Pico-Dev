@@ -70,6 +70,38 @@ object AgyOkHttpClient {
         runCatching { old?.dispatcher?.cancelAll() }
     }
 
+}
+
+    /**
+     * The hub's CSRF token for a request (blocking: call it off the main thread). Shared by the gRPC requests above and
+     * the calls over the hub's WebSocket (hubws), which carry it inside each call instead of as an HTTP header.
+     */
+    fun resolveCsrfToken(): String {
+        var token = AgyCsrfManager.instance.token
+        if (token.isBlank()) {
+            try {
+                val status = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    ai.picodev.data.remote.AgyBridgeService.instance.fetchServerStatus(AuthPreferences.currentBridgeHttpUrl)
+                }
+                if (!status?.csrfToken.isNullOrBlank()) {
+                    token = status.csrfToken
+                }
+            } catch (_: Exception) {}
+        }
+        if (token.isBlank()) {
+            // App launch: the hub is (nearly) up but its token has not arrived yet. Sending without it is
+            // always rejected (the CSRF errors shown at launch), so wait a moment for it instead. Not when
+            // the hub is down or failed: then the request fails right away as before.
+            val hubState = ai.picodev.data.remote.AgyBridgeService.instance.hubStatus.value.status
+            if (hubState == "starting" || hubState == "online" || hubState == "idle") {
+                token = try {
+                    kotlinx.coroutines.runBlocking { AgyCsrfManager.instance.awaitToken(CSRF_WAIT_MS) }
+                } catch (_: Exception) { "" }
+            }
+        }
+        return token
+    }
+
 /**
  * Rotated client signature persisted by Deep Reset (Yellow button). Injected into all agent/bridge HTTP requests and
  * exported to agent subprocesses so they use the same fresh User-Agent and client/device fingerprints.
@@ -115,35 +147,4 @@ object AgyClientSignature {
 
     private fun read(key: String): String? =
         appSettingsContext()?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.getString(key, null)
-}
-
-    /**
-     * The hub's CSRF token for a request (blocking: call it off the main thread). Shared by the gRPC requests above and
-     * the calls over the hub's WebSocket (hubws), which carry it inside each call instead of as an HTTP header.
-     */
-    fun resolveCsrfToken(): String {
-        var token = AgyCsrfManager.instance.token
-        if (token.isBlank()) {
-            try {
-                val status = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                    ai.picodev.data.remote.AgyBridgeService.instance.fetchServerStatus(AuthPreferences.currentBridgeHttpUrl)
-                }
-                if (!status?.csrfToken.isNullOrBlank()) {
-                    token = status.csrfToken
-                }
-            } catch (_: Exception) {}
-        }
-        if (token.isBlank()) {
-            // App launch: the hub is (nearly) up but its token has not arrived yet. Sending without it is
-            // always rejected (the CSRF errors shown at launch), so wait a moment for it instead. Not when
-            // the hub is down or failed: then the request fails right away as before.
-            val hubState = ai.picodev.data.remote.AgyBridgeService.instance.hubStatus.value.status
-            if (hubState == "starting" || hubState == "online" || hubState == "idle") {
-                token = try {
-                    kotlinx.coroutines.runBlocking { AgyCsrfManager.instance.awaitToken(CSRF_WAIT_MS) }
-                } catch (_: Exception) { "" }
-            }
-        }
-        return token
-    }
 }

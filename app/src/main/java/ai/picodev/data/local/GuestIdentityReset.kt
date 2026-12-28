@@ -181,12 +181,14 @@ internal object GuestIdentityReset {
 
     /** A realistic Android Chrome/WebView User-Agent with randomized OS, build and client versions. */
     private fun newUserAgent(): String {
-        val android = listOf("13", "14", "15", "16").random(rng)
-        val build = listOf("TQ3A", "UQ1A", "VQ2A", "WQ3D", "AP4A").random(rng) + "." + (202501..202612).random(rng)
-        val chrome = (130..146).random(rng)
-        val webkit = (537..605).random(rng)
+        fun pick(list: List<String>) = list[rng.nextInt(list.size)]
+        fun between(min: Int, max: Int) = min + rng.nextInt(max - min + 1)
+        val android = pick(listOf("13", "14", "15", "16"))
+        val build = pick(listOf("TQ3A", "UQ1A", "VQ2A", "WQ3D", "AP4A")) + "." + between(202501, 202612)
+        val chrome = between(130, 146)
+        val webkit = between(537, 605)
         val mobile = if (rng.nextBoolean()) " Mobile" else ""
-        return "Mozilla/5.0 (Linux; Android $android; Pixel ${(7..10).random(rng)} Build/$build) " +
+        return "Mozilla/5.0 (Linux; Android $android; Pixel ${between(7, 10)} Build/$build) " +
             "AppleWebKit/$webkit.36 (KHTML, like Gecko) Chrome/$chrome.0.0.0${mobile} Safari/$webkit.36"
     }
 
