@@ -246,6 +246,12 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         OpenCodeJson.decodeFromString<OpenCodeStatus>(execute(Request.Builder().url(url("/status")).get().build()))
     }
 
+    /** Rewrites the bridge's config and reloads a running server (e.g. after uv / uvx were installed). */
+    suspend fun reload(): Result<Unit> = runCatching {
+        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/reload")).post("{}".toRequestBody(jsonType)).build())).obj()
+        if (o.bool("success") != true) error(o.str("error") ?: "Could not reload OpenCode")
+    }
+
     suspend fun restart(): Result<Unit> = runCatching {
         val r = OpenCodeJson.decodeFromString<SimpleResponse>(execute(Request.Builder().url(url("/restart")).post("{}".toRequestBody(jsonType)).build()))
         if (!r.success) error(r.error ?: "OpenCode did not restart")
@@ -388,7 +394,7 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name"))
             .put(OpenCodeJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)).build())).obj()
         if (o.bool("success") != true) error(o.str("error") ?: "Could not add the MCP server")
-    }
+    }.onSuccess { ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(command.firstOrNull(), command.drop(1)) }
 
     suspend fun removeMcp(name: String): Result<Unit> = runCatching {
         val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name")).delete().build())).obj()

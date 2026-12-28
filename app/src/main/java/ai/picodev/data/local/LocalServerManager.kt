@@ -554,6 +554,8 @@ object LocalServerManager {
             _status.value is LocalServerStatus.Running && bridgeStillUp(healthUrl())
         ) return
         if (!LocalEnvironmentManager.isInstalled(appContext)) return
+        // the bridge heals its MCP configs too; this covers a bridge still running from an older build before it starts
+        runCatching { McpConfigHealer.healAll(appContext) }
         recoveryEnabled = false
         exitObserverJob?.cancelAndJoin()
         exitObserverJob = null
@@ -585,6 +587,8 @@ object LocalServerManager {
         LocalEnvironmentManager.ensureOpenCodeWrapper(appContext)
         // `rish` (Shizuku) in the terminal, and the local server's port/key it reads
         ai.picodev.data.adb.DeviceAccess.ensureTerminalCommands(appContext)
+        // uv / uvx when a saved MCP server needs it (no-op when already installed or no uvx server is saved)
+        ai.picodev.data.blender.UvAutoInstaller.ensureIfConfigured(appContext)
         // after an app update the package hooks and the dpkg wrapper are refreshed here too, not only in a new terminal
         TermuxRelocation.ensurePackageHooks(appContext)
         // termux-* commands: Pico Dev's dispatcher; then the default packages (termux-api, which provides the commands, and ripgrep)

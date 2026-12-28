@@ -137,6 +137,8 @@ internal object GuestIdentityReset {
         val home = runCatching { LocalEnvironmentManager.getHomeDir(app) }.getOrNull()
         if (home != null) {
             runCatching { rotateHomeFiles(home, fresh, oldServerKey, newServerKey) }
+            // canonical X-Device-Id on every Pico Dev endpoint, even if the saved key was older than oldServerKey
+            runCatching { McpConfigHealer.healAll(app) }
         }
         runCatching { rotateMachineIds(app, fresh) }
         if (chrootInstall != null) {

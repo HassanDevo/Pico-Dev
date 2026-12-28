@@ -106,8 +106,12 @@ class DshSettings(private val scope: CoroutineScope, val client: DshBridgeClient
         setKey(_config.value?.custom_key_envs?.get(id) ?: customKeyEnv(id), "", onDone)
 
     /** Saves the whole MCP server list. */
-    fun saveMcp(list: List<DshMcpServer>, onDone: (String?) -> Unit = {}) =
+    fun saveMcp(list: List<DshMcpServer>, onDone: (String?) -> Unit = {}) {
+        list.firstOrNull { ai.picodev.data.blender.BlenderManager.usesUvx(it.command, it.args) }?.let {
+            ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(it.command, it.args)
+        }
         save(buildJsonObject { put("mcp", JsonArray(list.map { DshJson.encodeToJsonElement(DshMcpServer.serializer(), it) })) }, onDone)
+    }
 
     /** dsh's default route (used when it starts, and for chats started in the browser). */
     fun setDefaultModel(provider: String, model: String, effort: String?, onDone: (String?) -> Unit = {}) =

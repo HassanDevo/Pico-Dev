@@ -160,6 +160,10 @@ class PicoDevApplication : Application(), coil.ImageLoaderFactory, androidx.work
         ai.picodev.data.pc.PcConnect.init(this)
         // the cloud project new Antigravity chats start in (Remote Agents), before the first chat is created
         ai.picodev.data.agent.agy.AgyCloud.init(this)
+        // heal stale X-Device-Id headers of Pico Dev's own MCP servers in the OpenCode bridge configs
+        Thread { runCatching { ai.picodev.data.local.McpConfigHealer.healAll(this) } }.start()
+        // uv / uvx for MCP servers that run `uvx …` (after an update or reset)
+        ai.picodev.data.blender.UvAutoInstaller.ensureIfConfigured(this)
     }
 }
 

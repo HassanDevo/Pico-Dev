@@ -495,6 +495,7 @@ object BlenderManager {
                 refreshNow(force = true)
             }
             report(if (components.size == 1) L.blender.manager.labelInstalled(components[0].label) else L.blender.manager.installedComponentscountParts(components.size))
+            if (Component.UV in components) runCatching { onUvInstalled?.invoke() }
         }
     }
 
@@ -614,25 +615,32 @@ object BlenderManager {
     // ---------------- helpers ----------------
 
     @Synchronized private fun runTask(task: String, block: suspend () -> Unit) {
-        if (job?.isCompleted == false) return
+        tryRunTask(task, quiet = false, block = block)
+    }
+
+    /** Starts [task]; false when another setup is using the container (quiet: don't report it, the caller retries). */
+    @Synchronized private fun tryRunTask(task: String, quiet: Boolean, block: suspend () -> Unit): Boolean {
+        if (job?.isCompleted == false) return false
         // REA and Android Development install into the same container: two apt runs at once would wait on each other's lock
         if (ReaManager.state.value.busy) {
-            report(L.blender.manager.reasSetupIsRunningInThe, isError = true)
-            return
+            if (!quiet) report(L.blender.manager.reasSetupIsRunningInThe, isError = true)
+            return false
         }
         if (AndroidDevManager.state.value.busy) {
-            report(L.blender.manager.androidDevSetupIsRunningInThe, isError = true)
-            return
+            if (!quiet) report(L.blender.manager.androidDevSetupIsRunningInThe, isError = true)
+            return false
         }
         val target = ChrootSetup.install()
         if (_state.value.ready && _state.value.runtimePath != target?.path) {
-            report(L.settings.setup.runtimeChanged, isError = true)
-            refreshPage()
-            return
+            if (!quiet) {
+                report(L.settings.setup.runtimeChanged, isError = true)
+                refreshPage()
+            }
+            return false
         }
         runInstall = target
         stopJob = null
-        job = UbuntuSetup.launchOnce(scope, { report(L.settings.setup.runOther, isError = true) }) {
+        job = UbuntuSetup.launchOnce(scope, { if (!quiet) report(L.settings.setup.runOther, isError = true) }) {
             _state.update {
                 it.copy(task = task, runId = it.runId + 1, outputHidden = false, stopping = false, logTask = task, log = emptyList(), progress = null, message = null, isError = false,
                     installing = null, batch = emptyList(), batchIndex = 0)
@@ -667,6 +675,7 @@ object BlenderManager {
                 }
             }
         }
+        return job != null
     }
 
     /**
@@ -769,6 +778,99 @@ object BlenderManager {
             return tool && list.getOrNull(1) == "run" && list.getOrNull(2) == "mcp-for-blender"
         }
         return false
+    }
+
+    // ---------------- uv / uvx for MCP servers ----------------
+
+    @Volatile private var uvJob: Job? = null
+    /** Called after uv / uvx are installed so agents can retry local MCP servers that failed without them. */
+    @Volatile var onUvInstalled: (() -> Unit)? = null
+
+    /** True when an MCP server command runs through `uvx` (or `uv tool run`). */
+    fun usesUvx(command: String?, args: List<String>? = null): Boolean {
+        val name = command?.trim().orEmpty().substringAfterLast('/').substringAfterLast('\\')
+        if (name == "uvx") return true
+        return name == "uv" && args.orEmpty().let { it.firstOrNull() == "tool" && it.getOrNull(1) == "run" }
+    }
+
+    /**
+     * Makes sure uv / uvx are available for MCP servers that run `uvx …` (Blender, Unity, the recommended Python
+     * presets). Runs the same `blender-setup.sh uv` step as Settings → Blender: uv / uvx in Ubuntu and the Termux
+     * wrapper that runs it inside the container. No-op when they are already installed, when the Ubuntu container is
+     * missing, or (with [ifConfigured]) when no saved agent MCP server uses uvx. Works in the background.
+     */
+    @Synchronized fun ensureUv(context: Context, ifConfigured: Boolean = false) {
+        init(context)
+        if (uvJob?.isActive == true) return
+        uvJob = scope.launch {
+            if (ifConfigured && !configuredAgentsUseUvx(LocalEnvironmentManager.getHomeDir(appContext))) return@launch
+            if (uvInstalled()) return@launch
+            if (ChrootSetup.install() == null && !File(rootfs(), "usr/bin/apt-get").exists()) return@launch
+            // another setup (Blender, REA, Android Development) may be using the container: wait for it quietly
+            var waited = 0L
+            while (true) {
+                if (uvInstalled()) return@launch
+                val target = ChrootSetup.install()
+                if (target == null && !File(rootfs(), "usr/bin/apt-get").exists()) return@launch
+                if (_state.value.ready && _state.value.runtimePath != target?.path) return@launch
+                if (job?.isActive == true || ReaManager.state.value.busy || AndroidDevManager.state.value.busy) {
+                    if (waited >= 5 * 60_000L) return@launch
+                    delay(2_000L)
+                    waited += 2_000L
+                    continue
+                }
+                val started = tryRunTask("uv", quiet = true) {
+                    if (!_state.value.filesReady || (ChrootSetup.install() != null && !filesSupportChroot())) {
+                        fetchSetupFiles()
+                        if (_state.value.isError) return@tryRunTask
+                    }
+                    if (shellTask(L.blender.manager.uvAndUvxRunner, "uv", 1800)) {
+                        report(L.blender.manager.labelInstalled(Component.UV.label))
+                        runCatching { onUvInstalled?.invoke() }
+                    }
+                }
+                if (started || waited >= 5 * 60_000L) return@launch
+                delay(2_000L)
+                waited += 2_000L
+            }
+        }
+    }
+
+    private suspend fun uvInstalled(): Boolean {
+        val install = ChrootSetup.install()
+        if (install != null) {
+            val status = runCatching { chrootStatus(install, force = false) }.getOrNull() ?: return false
+            return status["uv"] == "yes"
+        }
+        val root = rootfs()
+        val bin = File(prefix, "bin")
+        return File(root, "usr/local/bin/uvx").exists() && File(root, "usr/local/bin/uv").exists() &&
+            File(bin, "uvx").exists() && File(bin, "uv").exists()
+    }
+
+    /** Whether any saved agent MCP server runs a uvx command (the files are small and local). */
+    private fun configuredAgentsUseUvx(home: File): Boolean {
+        val files = listOf(
+            ".picodev_bridge/opencode/mcp_servers.json",
+            ".picodev_bridge/opencode/crew.json",
+            ".picodev_bridge/opencode/opencode.json",
+            ".config/opencode/opencode.json",
+            ".config/opencode/opencode.jsonc",
+            ".claude.json",
+            ".codex/config.toml",
+            ".dsh/config.json",
+            ".gemini/config/mcp_config.json",
+            ".gemini/antigravity/mcp_config.json",
+            ".gemini/antigravity-cli/mcp_config.json",
+        )
+        return files.any { rel ->
+            val f = File(home, rel)
+            runCatching {
+                f.isFile && f.length() in 1L..2_000_000L && f.readText().let { text ->
+                    text.contains("\"uvx\"") || text.contains("'uvx'") || text.contains("uvx ")
+                }
+            }.getOrDefault(false)
+        }
     }
 
     private const val PRETTY_NAME_PREFIX = "PRETTY_NAME="

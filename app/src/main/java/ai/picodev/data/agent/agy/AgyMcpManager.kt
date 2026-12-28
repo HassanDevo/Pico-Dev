@@ -262,6 +262,16 @@ class AgyMcpManager(
     }
 
     fun saveMcpServer(spec: ai.picodev.domain.model.McpServerSpec, rawJsonString: String? = null) {
+        val (uvCommand, uvArgs) = if (!rawJsonString.isNullOrBlank()) {
+            runCatching {
+                val obj = org.json.JSONObject(rawJsonString)
+                val command = obj.optString("command").ifBlank { spec.command }
+                val arr = obj.optJSONArray("args")
+                val args = if (arr != null) List(arr.length()) { arr.optString(it) } else spec.args
+                command to args
+            }.getOrDefault(spec.command to spec.args)
+        } else spec.command to spec.args
+        ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(uvCommand, uvArgs)
         backendScope.launch {
             _isMcpLoading.value = true
             _mcpErrorMessage.value = null

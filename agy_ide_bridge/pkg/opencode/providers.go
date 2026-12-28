@@ -298,6 +298,11 @@ func (m *Manager) writeConfig() error {
 	if crew, err := m.loadCrew(); err == nil {
 		mergeCrew(cfg, servers, crew)
 	}
+	// Crew servers are not stored in mcp_servers.json: heal their Pico Dev headers in memory too, and prepare local
+	// stdio servers for Android in the generated config (mcp_heal.go; never saved to mcp_servers.json).
+	port, token := m.appDeviceAccess()
+	healMcpDeviceIDs(servers, port, token)
+	m.adaptLocalMcp(servers)
 	if len(servers) > 0 {
 		cfg["mcp"] = map[string]interface{}{"servers": servers}
 	}
@@ -616,6 +621,17 @@ func (m *Manager) reloadQuietly(ctx context.Context) {
 	_ = m.Call(cctx, http.MethodPost, "/api/location/reload", nil, nil)
 }
 
+// handleReload: POST /api/opencode/reload — rewrite the config from the saved providers and MCP servers, then make a
+// running server reload it. Used after uv / uvx were installed so local MCP servers that failed without them can start.
+func (m *Manager) handleReload(w http.ResponseWriter, r *http.Request) {
+	if err := m.writeConfig(); err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": err.Error()})
+		return
+	}
+	m.reloadQuietly(r.Context())
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+}
+
 type fetchModelsRequest struct {
 	Kind    string `json:"kind"`
 	BaseURL string `json:"base_url"`
@@ -797,6 +813,15 @@ func (m *Manager) loadMcp() (map[string]json.RawMessage, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("mcp_servers.json: %w", err)
 	}
+	// Pico Dev's own MCP endpoints authenticate with X-Device-Id = LocalServerAuth's key, which Deep Reset rotates;
+	// a server saved with an older key would stay Unauthorized. Heal it here (the caller holds provMu) and persist
+	// the canonical header, so the app's list and OpenCode always agree. Other servers are left untouched.
+	port, token := m.appDeviceAccess()
+	if healMcpDeviceIDs(out, port, token) {
+		if err := writePrivate(m.mcpPath(), out); err != nil {
+			return out, nil
+		}
+	}
 	return out, nil
 }
 
@@ -884,6 +909,10 @@ func (m *Manager) handleMcp(w http.ResponseWriter, r *http.Request, name string)
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"success": false, "error": "method not allowed"})
 		return
 	}
+	// A remote server pointing at one of Pico Dev's own endpoints always gets the current X-Device-Id, even when the
+	// app sent a stale/duplicate header or none.
+	port, token := m.appDeviceAccess()
+	healMcpDeviceIDs(servers, port, token)
 	m.provMu.Lock()
 	err = writePrivate(m.mcpPath(), servers)
 	m.provMu.Unlock()

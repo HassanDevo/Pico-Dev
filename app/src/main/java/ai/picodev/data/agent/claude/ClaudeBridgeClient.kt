@@ -306,7 +306,10 @@ class ClaudeBridgeClient(
     suspend fun mcpServers(cwd: String? = null): Result<ClaudeMcpResponse> =
         get("/mcp" + (cwd?.let { "?cwd=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: ""))
 
-    suspend fun addMcpServer(req: ClaudeMcpAddRequest): Result<ClaudeCommandOutput> = post("/mcp", ClaudeJson.encodeToString(req))
+    suspend fun addMcpServer(req: ClaudeMcpAddRequest): Result<ClaudeCommandOutput> =
+        post("/mcp", ClaudeJson.encodeToString(req)).onSuccess {
+            ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(req.command, req.args)
+        }
 
     internal suspend fun updateMcpDeviceId(req: ClaudeMcpAddRequest, deviceId: String): Result<Unit> = runCatching {
         check(McpDeviceId.isAppEndpoint(req.url)) { L.settings.mcpDeviceId.serverChanged }
