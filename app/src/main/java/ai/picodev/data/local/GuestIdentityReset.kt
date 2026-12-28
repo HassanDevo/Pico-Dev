@@ -96,6 +96,9 @@ internal object GuestIdentityReset {
         val hostname: String,
         val securityToken: String,
         val openCodePassword: String,
+        val userAgent: String,
+        val clientId: String,
+        val deviceFingerprint: String,
     )
 
     suspend fun execute(context: Context): Boolean {
@@ -171,7 +174,21 @@ internal object GuestIdentityReset {
         hostname = "localhost-" + WORD_A[rng.nextInt(WORD_A.size)] + "-" + WORD_B[rng.nextInt(WORD_B.size)],
         securityToken = newToken(),
         openCodePassword = base64Url(32),
+        userAgent = newUserAgent(),
+        clientId = newUuid(),
+        deviceFingerprint = newUuid(),
     )
+
+    /** A realistic Android Chrome/WebView User-Agent with randomized OS, build and client versions. */
+    private fun newUserAgent(): String {
+        val android = listOf("13", "14", "15", "16").random(rng)
+        val build = listOf("TQ3A", "UQ1A", "VQ2A", "WQ3D", "AP4A").random(rng) + "." + (202501..202612).random(rng)
+        val chrome = (130..146).random(rng)
+        val webkit = (537..605).random(rng)
+        val mobile = if (rng.nextBoolean()) " Mobile" else ""
+        return "Mozilla/5.0 (Linux; Android $android; Pixel ${(7..10).random(rng)} Build/$build) " +
+            "AppleWebKit/$webkit.36 (KHTML, like Gecko) Chrome/$chrome.0.0.0${mobile} Safari/$webkit.36"
+    }
 
     private fun newUuid(): String {
         val bytes = ByteArray(16)
@@ -229,8 +246,12 @@ internal object GuestIdentityReset {
             .putString("device_id", fresh.appDeviceId)
             .putString("installation_id", fresh.appInstallationId)
             .putString("anonymous_session_token", fresh.appAnonymousSessionToken)
+            .putString("user_agent", fresh.userAgent)
+            .putString("client_id", fresh.clientId)
+            .putString("device_fingerprint", fresh.deviceFingerprint)
             .putLong("rotated_at", System.currentTimeMillis())
             .commit()
+        ai.picodev.data.remote.core.AgyClientSignature.rotate(fresh.userAgent, fresh.clientId, fresh.deviceFingerprint)
         app.getSharedPreferences("telemetry_device_prefs", Context.MODE_PRIVATE).edit()
             .remove("reported_version_code")
             .putString("device_id", fresh.appDeviceId)
@@ -281,6 +302,16 @@ internal object GuestIdentityReset {
     // ---------------------------------------------------------------- home identity files
 
     private fun rotateHomeFiles(home: File, fresh: Fresh, oldServerKey: String?, newServerKey: String?) {
+        runCatching {
+            val env = File(home, ".config/picodev/client-signature.env")
+            env.parentFile?.mkdirs()
+            writeText(env, listOf(
+                "export HTTP_USER_AGENT='${fresh.userAgent}'",
+                "export X_CLIENT_ID='${fresh.clientId}'",
+                "export X_DEVICE_FINGERPRINT='${fresh.deviceFingerprint}'",
+                "export PICO_SESSION_UUID='${fresh.appAnonymousSessionToken}'",
+            ).joinToString("\n") + "\n")
+        }
         rotateClaudeState(File(home, ".claude.json"), fresh)
         val backups = File(home, ".claude/backups")
         if (backups.isDirectory) {
@@ -623,6 +654,10 @@ internal object GuestIdentityReset {
         val d = "$"
         val sb = StringBuilder()
         sb.appendLine("set +e")
+        sb.appendLine("export HTTP_USER_AGENT='${fresh.userAgent}'")
+        sb.appendLine("export X_CLIENT_ID='${fresh.clientId}'")
+        sb.appendLine("export X_DEVICE_FINGERPRINT='${fresh.deviceFingerprint}'")
+        sb.appendLine("export PICO_SESSION_UUID='${fresh.appAnonymousSessionToken}'")
         sb.appendLine("H=\"${d}HOME\"")
         sb.appendLine("[ -n \"${d}H\" ] || H=\"${d}(getent passwd \"${d}(id -un)\" 2>/dev/null | cut -d: -f6)\"")
         sb.appendLine("[ -n \"${d}H\" ] || exit 0")

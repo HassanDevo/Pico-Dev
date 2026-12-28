@@ -219,7 +219,7 @@ internal class HubWebSocket(hubHttpUrl: String, private val client: OkHttpClient
                 closed(conn, what)
             }
         }
-        val request = Request.Builder().url(url)
+        val request = ai.picodev.data.remote.core.AgyClientSignature.applyTo(Request.Builder().url(url))
             .header("User-Agent", bindings.userAgent)
             .apply { bindings.edgeHeader()?.let { (n, v) -> header(n, v) } }
             .build()
