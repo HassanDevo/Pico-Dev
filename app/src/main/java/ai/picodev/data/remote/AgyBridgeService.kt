@@ -110,7 +110,7 @@ sealed class AgyStreamEvent {
 class AgyBridgeService(
     val client: OkHttpClient = TransportPolicy.bridge(AuthPreferences.isRemoteEndpoint())
         .addInterceptor { chain ->
-            val b = ai.picodev.data.remote.core.AgyClientSignature.applyTo(chain.request().newBuilder())
+            val b = chain.request().newBuilder()
                 .header(AuthPreferences.currentFramedHeader, "true")
             AuthPreferences.edgeHeader()?.let { (n, v) -> b.header(n, v) }
             chain.proceed(b.build())
@@ -139,7 +139,7 @@ class AgyBridgeService(
     // (a TLS handshake over mobile data cannot finish in 500ms and would make a healthy server look offline)
     val fastClient: OkHttpClient = TransportPolicy.fast(AuthPreferences.isRemoteEndpoint())
         .addInterceptor { chain ->
-            val b = ai.picodev.data.remote.core.AgyClientSignature.applyTo(chain.request().newBuilder())
+            val b = chain.request().newBuilder()
                 .header(AuthPreferences.currentFramedHeader, "true")
             AuthPreferences.edgeHeader()?.let { (n, v) -> b.header(n, v) }
             chain.proceed(b.build())
@@ -160,7 +160,7 @@ class AgyBridgeService(
 
     private fun monitorClient(remote: Boolean) = TransportPolicy.monitor(remote)
         .addInterceptor { chain ->
-            val b = ai.picodev.data.remote.core.AgyClientSignature.applyTo(chain.request().newBuilder())
+            val b = chain.request().newBuilder()
                 .header(AuthPreferences.currentFramedHeader, "true")
             AuthPreferences.edgeHeader()?.let { (n, v) -> b.header(n, v) }
             chain.proceed(b.build())
@@ -279,10 +279,10 @@ class AgyBridgeService(
 
     /** Deep Reset: drop pooled sockets so nothing reuses connections from before the identity/port change. */
     fun clearConnectionPools() {
-        listOf(client, fastClient, localMonitor, remoteMonitor).forEach { c ->
-            runCatching { c.connectionPool.evictAll() }
-            runCatching { c.dispatcher.cancelAll() }
-        }
+        runCatching { client.connectionPool.evictAll() }
+        runCatching { fastClient.connectionPool.evictAll() }
+        runCatching { localMonitor.connectionPool.evictAll() }
+        runCatching { remoteMonitor.connectionPool.evictAll() }
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()

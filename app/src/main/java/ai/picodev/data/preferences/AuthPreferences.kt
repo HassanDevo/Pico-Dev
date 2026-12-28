@@ -22,9 +22,6 @@ import kotlinx.coroutines.flow.map
 @Volatile
 private var settingsContext: Context? = null
 
-/** App context for network clients that read persisted client-signature headers without a Context parameter. */
-internal fun appSettingsContext(): Context? = settingsContext
-
 /**
  * The settings file can come back damaged (all zero bytes) after the phone turns off or restarts while saving: a
  * storage-level failure, and every read then threw, so the app crashed at each start. Instead it is rebuilt from the
