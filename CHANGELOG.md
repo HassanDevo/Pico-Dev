@@ -13,6 +13,12 @@ documentation as one text file, for AI tools: [llms-full.txt](https://HassanDevo
 2. Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset
 3. On-demand Blender setup scripts downloaded from Pico-Dev-RSS with update checks and per-part install/doctor controls
 
+## 1.7.2 · 2026-12-28
+
+1. Deep Reset rotates a fresh User-Agent and X-Client-ID / X-Device-Fingerprint headers across agent and bridge HTTP requests, evicts connection pools, and clears OpenCode auth/state/cache leftovers.
+2. Deep Reset rotates guest identity, local bridge/session tokens and local ports, and clears caches/temp data.
+3. Blender · 3D Modeling device tool with uv/uvx, Blender + Xvfb, MCP add-on and background server on port 9876.
+
 ## 1.7.1 · 2026-12-27
 
 1. Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session
