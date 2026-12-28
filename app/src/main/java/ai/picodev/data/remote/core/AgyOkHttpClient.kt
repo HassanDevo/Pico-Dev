@@ -70,8 +70,6 @@ object AgyOkHttpClient {
         runCatching { old?.dispatcher?.cancelAll() }
     }
 
-}
-
     /**
      * The hub's CSRF token for a request (blocking: call it off the main thread). Shared by the gRPC requests above and
      * the calls over the hub's WebSocket (hubws), which carry it inside each call instead of as an HTTP header.
@@ -101,6 +99,7 @@ object AgyOkHttpClient {
         }
         return token
     }
+}
 
 /**
  * Rotated client signature persisted by Deep Reset (Yellow button). Injected into all agent/bridge HTTP requests and
