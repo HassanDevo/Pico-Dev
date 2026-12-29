@@ -109,7 +109,6 @@ private data class SimpleResponse(val success: Boolean = false, val error: Strin
  */
 class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.instance) {
     private val jsonType = "application/json".toMediaType()
-    private val promptDispatchPath = Regex("^/session/[^/]+/(prompt|command)$")
 
     internal fun commands(chat: String) = ai.picodev.data.agent.watchBridgeCommands(
         streamClient, url("/commands"), ai.picodev.domain.model.AgentKind.OPENCODE, chat
@@ -154,13 +153,8 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
             method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonType)
             else -> null
         }
-        // Prompt dispatch gets a fresh connection: evict idle sockets and ask the bridge to close this one.
-        val freshTurn = method == "POST" && promptDispatchPath.matches(path.substringBefore('?'))
-        if (freshTurn) runCatching { client.connectionPool.evictAll() }
         val perfStart = if (ChatPerf.on) System.nanoTime() else 0L
-        val requestBuilder = Request.Builder().url(url("/x$path")).method(method, rb)
-        if (freshTurn) requestBuilder.header("Connection", "close")
-        val text = execute(requestBuilder.build())
+        val text = execute(Request.Builder().url(url("/x$path")).method(method, rb).build())
         if (!ChatPerf.on) return@runCatching if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
         val perfFetched = System.nanoTime()
         val parsed = if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
