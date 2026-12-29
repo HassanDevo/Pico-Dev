@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -21,7 +22,8 @@ internal fun SetupPart(
     label: String, description: String, size: String, installed: Boolean, running: Boolean,
     enabled: Boolean, checked: Boolean, onCheck: ((Boolean) -> Unit)?,
     action: String, plan: List<String>, source: String, chroot: Boolean, filesReady: Boolean,
-    install: (() -> Unit)?
+    install: (() -> Unit)?,
+    icon: ImageVector? = null
 ) {
     var details by rememberSaveable { mutableStateOf(false) }
     var review by remember(label, source, chroot, plan, enabled, filesReady) { mutableStateOf(false) }
@@ -34,6 +36,9 @@ internal fun SetupPart(
                 running -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 installed -> Icon(Icons.Outlined.CheckCircle, L.common.installed, tint = MaterialTheme.colorScheme.primary)
                 onCheck != null -> Checkbox(checked, onCheckedChange = null, enabled = enabled)
+            }
+            if (icon != null) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(label, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium)

@@ -204,6 +204,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     ANDROID_AUTOMATION({ L.settings.dialog.androidAutomation }, { L.settings.dialog.letAiAgentsSeeAndControl }),
     NETWORK_INTERCEPTOR({ L.settings.dialog.networkInterceptor }, { L.settings.dialog.networkInterceptorSubtitle }),
     SCULTA({ L.settings.dialog.sculta3dModeling }, { L.settings.dialog.create3dModelsPartsAndScenes }),
+    AGENT_TOOLKIT({ L.settings.dialog.agentToolkitCodeMemory }, { L.settings.dialog.agentToolkitHint }),
     REA({ L.settings.dialog.reaReverseEngineering }, { L.settings.dialog.letAgentsAnalyzeApksFlutterReact }),
     REA_GROUPS({ L.settings.dialog.reaToolGroups }, { L.settings.dialog.whichReaToolsEachReaMcp }),
     ANDROID_DEV({ L.settings.dialog.androidDevelopment }, { L.settings.dialog.buildKotlinComposeFlutterAndReact }),
@@ -276,7 +277,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         MESSAGE_QUEUE, STEM_RENDERING, FLOATING_PILLS, BOTTOM_NAVIGATION -> CHAT_NAVIGATION
         ANTIGRAVITY, CLAUDE, OPENCODE, CODEX, DSH, LOCAL, AGENT_SELECTION -> AGENTS
         SERVERS, CONNECT_PC, GITHUB, GITLAB -> CONNECTIONS
-        ADB_CONNECT, ANDROID_AUTOMATION, NETWORK_INTERCEPTOR, SCULTA, REA, ANDROID_DEV -> DEVICE_TOOLS
+        ADB_CONNECT, ANDROID_AUTOMATION, NETWORK_INTERCEPTOR, SCULTA, AGENT_TOOLKIT, REA, ANDROID_DEV -> DEVICE_TOOLS
         WEBVIEW_EXTENSIONS, SLASH_COMMANDS, AGENT_TOOLS -> EXTENSIONS
         PLUGIN_REPOSITORIES -> WEBVIEW_EXTENSIONS
         PLUGIN_AUTHORS -> PLUGIN_REPOSITORIES

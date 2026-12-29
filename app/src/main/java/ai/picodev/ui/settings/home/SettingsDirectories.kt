@@ -105,6 +105,10 @@ internal fun SettingsDirectory(
                     SCULTA.title, id = SCULTA.name
                 ) { open(SettingsRoute.of(SCULTA)) })
                 add(link(REA, Icons.Outlined.BugReport))
+                add(SettingsRowItem(
+                    { Icon(painterResource(R.drawable.ic_tool_agent_toolkit), null, tint = Color.Unspecified, modifier = it) },
+                    AGENT_TOOLKIT.title, id = AGENT_TOOLKIT.name
+                ) { open(SettingsRoute.of(AGENT_TOOLKIT)) })
                 if (access.allows(ANDROID_DEV)) add(link(ANDROID_DEV, Icons.Outlined.Android))
                 add(link(NETWORK_INTERCEPTOR, Icons.Outlined.NetworkCheck))
             }
