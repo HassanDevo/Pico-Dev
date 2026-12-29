@@ -119,7 +119,7 @@ func (m *Manager) CheckRelease(ctx context.Context) cliutil.Release {
 	if err != nil {
 		return cliutil.Release{State: "absent"}
 	}
-	target, err := installTarget()
+	_, err = installTarget()
 	if err != nil || !cliutil.SamePath(bin, filepath.Join(m.installDir(), "opencode")) {
 		return cliutil.Release{State: "external"}
 	}
