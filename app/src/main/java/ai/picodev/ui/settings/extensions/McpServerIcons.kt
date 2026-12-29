@@ -2,7 +2,6 @@ package ai.picodev.ui.settings
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DeveloperMode
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Extension
@@ -486,6 +485,188 @@ internal object McpServerIcons {
         }
     }
 
+    // ---------------- plugin-backed MCP servers (App plugins) ----------------
+
+    private val AndroidDev = icon("AndroidDev") {
+        stroke {
+            moveTo(5.4f, 12.8f)
+            curveTo(5.4f, 9.1f, 8.3f, 6.1f, 12f, 6.1f)
+            curveTo(15.7f, 6.1f, 18.6f, 9.1f, 18.6f, 12.8f)
+            close()
+            line(8.2f, 4.2f, 9.9f, 6.5f)
+            line(15.8f, 4.2f, 14.1f, 6.5f)
+        }
+        fill {
+            ring(9.5f, 10.2f, .85f)
+            ring(14.5f, 10.2f, .85f)
+        }
+        stroke {
+            moveTo(8.3f, 16f)
+            verticalLineTo(18.8f)
+            moveTo(15.7f, 16f)
+            verticalLineTo(18.8f)
+            line(5.4f, 15.4f, 6.6f, 17.8f)
+            line(18.6f, 15.4f, 17.4f, 17.8f)
+            line(10.2f, 15.8f, 13.8f, 15.8f)
+        }
+    }
+
+    private val BrowserSkill = icon("BrowserSkill") {
+        stroke {
+            box(3.2f, 5.2f, 17.6f, 13.6f, 2.2f)
+            line(3.2f, 9.1f, 20.8f, 9.1f)
+            line(6f, 7.2f, 7.3f, 7.2f)
+        }
+        fill {
+            moveTo(10.3f, 11.2f)
+            lineTo(10.3f, 17.4f)
+            lineTo(12.2f, 15.6f)
+            lineTo(13.8f, 18.5f)
+            lineTo(15f, 17.9f)
+            lineTo(13.4f, 15.1f)
+            lineTo(15.8f, 15f)
+            close()
+        }
+    }
+
+    private val ClipPolish = icon("ClipPolish") {
+        stroke {
+            ring(12f, 12f, 7.6f)
+        }
+        fill {
+            moveTo(10.2f, 8.4f)
+            lineTo(15.8f, 12f)
+            lineTo(10.2f, 15.6f)
+            close()
+            moveTo(18.7f, 3.2f)
+            lineTo(19.4f, 5.1f)
+            lineTo(21.3f, 5.8f)
+            lineTo(19.4f, 6.5f)
+            lineTo(18.7f, 8.4f)
+            lineTo(18f, 6.5f)
+            lineTo(16.1f, 5.8f)
+            lineTo(18f, 5.1f)
+            close()
+        }
+    }
+
+    private val Rea = icon("Rea") {
+        stroke {
+            ring(10.5f, 10.5f, 6.4f)
+            line(15.2f, 15.2f, 20.5f, 20.5f)
+            moveTo(8.8f, 8.8f)
+            lineTo(7.3f, 10.5f)
+            lineTo(8.8f, 12.2f)
+            moveTo(12.2f, 8.8f)
+            lineTo(13.7f, 10.5f)
+            lineTo(12.2f, 12.2f)
+        }
+    }
+
+    private val GoogleFlow = icon("GoogleFlow") {
+        fill {
+            moveTo(11.2f, 2.8f)
+            curveTo(11.8f, 7.8f, 15f, 11f, 20f, 11.6f)
+            curveTo(15f, 12.2f, 11.8f, 15.4f, 11.2f, 20.4f)
+            curveTo(10.6f, 15.4f, 7.4f, 12.2f, 2.4f, 11.6f)
+            curveTo(7.4f, 11f, 10.6f, 7.8f, 11.2f, 2.8f)
+            close()
+            moveTo(18.2f, 14.4f)
+            lineTo(19.2f, 17.2f)
+            lineTo(22f, 18.2f)
+            lineTo(19.2f, 19.2f)
+            lineTo(18.2f, 22f)
+            lineTo(17.2f, 19.2f)
+            lineTo(14.4f, 18.2f)
+            lineTo(17.2f, 17.2f)
+            close()
+        }
+    }
+
+    private val Superpowers = icon("Superpowers") {
+        stroke {
+            moveTo(12f, 3.2f)
+            lineTo(19f, 5.8f)
+            verticalLineTo(11.6f)
+            curveTo(19f, 15.8f, 16.1f, 19.4f, 12f, 21f)
+            curveTo(7.9f, 19.4f, 5f, 15.8f, 5f, 11.6f)
+            verticalLineTo(5.8f)
+            close()
+        }
+        fill {
+            moveTo(13.1f, 7.1f)
+            lineTo(8.7f, 13.4f)
+            lineTo(11.6f, 13.4f)
+            lineTo(10.6f, 17.7f)
+            lineTo(15.5f, 11.2f)
+            lineTo(12.4f, 11.2f)
+            close()
+        }
+    }
+
+    private val GameDev = icon("GameDev") {
+        stroke {
+            moveTo(8.4f, 7.8f)
+            horizontalLineTo(15.6f)
+            curveTo(18f, 7.8f, 19.3f, 9.7f, 19.9f, 12.2f)
+            curveTo(20.7f, 15.2f, 19.5f, 17.6f, 17.6f, 17.6f)
+            curveTo(16.2f, 17.6f, 15.4f, 16.6f, 14.6f, 15.8f)
+            horizontalLineTo(9.4f)
+            curveTo(8.6f, 16.6f, 7.8f, 17.6f, 6.4f, 17.6f)
+            curveTo(4.5f, 17.6f, 3.3f, 15.2f, 4.1f, 12.2f)
+            curveTo(4.7f, 9.7f, 6f, 7.8f, 8.4f, 7.8f)
+            close()
+            line(8.1f, 10.3f, 8.1f, 13.5f)
+            line(6.5f, 11.9f, 9.7f, 11.9f)
+        }
+        fill {
+            ring(15.3f, 10.9f, .8f)
+            ring(17.2f, 12.5f, .8f)
+        }
+    }
+
+    private val PStack = icon("PStack") {
+        stroke {
+            moveTo(12f, 3.8f)
+            lineTo(20.2f, 8f)
+            lineTo(12f, 12.2f)
+            lineTo(3.8f, 8f)
+            close()
+            moveTo(3.8f, 12.2f)
+            lineTo(12f, 16.4f)
+            lineTo(20.2f, 12.2f)
+            moveTo(3.8f, 16.2f)
+            lineTo(12f, 20.4f)
+            lineTo(20.2f, 16.2f)
+        }
+    }
+
+    private val ContextMode = icon("ContextMode") {
+        stroke {
+            moveTo(4.2f, 4.2f)
+            lineTo(9.7f, 9.7f)
+            moveTo(6.3f, 9.7f)
+            lineTo(9.7f, 9.7f)
+            lineTo(9.7f, 6.3f)
+            moveTo(19.8f, 4.2f)
+            lineTo(14.3f, 9.7f)
+            moveTo(17.7f, 9.7f)
+            lineTo(14.3f, 9.7f)
+            lineTo(14.3f, 6.3f)
+            moveTo(4.2f, 19.8f)
+            lineTo(9.7f, 14.3f)
+            moveTo(6.3f, 14.3f)
+            lineTo(9.7f, 14.3f)
+            lineTo(9.7f, 17.7f)
+            moveTo(19.8f, 19.8f)
+            lineTo(14.3f, 14.3f)
+            moveTo(17.7f, 14.3f)
+            lineTo(14.3f, 14.3f)
+            lineTo(14.3f, 17.7f)
+        }
+        fill { ring(12f, 12f, 1.5f) }
+    }
+
     private val recommendedVisuals: Map<String, McpIconVisual> = mapOf(
         "context7" to McpIconVisual(Context7, Color(0xFF34D399)),
         "deepwiki" to McpIconVisual(DeepWiki, Color(0xFF38BDF8)),
@@ -555,9 +736,30 @@ internal object McpServerIcons {
         val language = McpIconVisual(Icons.Outlined.Translate, accents[0])
         val pets = McpIconVisual(Icons.Outlined.Pets, accents[3])
         val stitch = McpIconVisual(Icons.Outlined.Palette, accents[4])
-        val rea = McpIconVisual(Icons.Outlined.BugReport, accents[2])
+        val androidDev = McpIconVisual(AndroidDev, Color(0xFF3DDC84))
+        val browserSkill = McpIconVisual(BrowserSkill, Color(0xFF60A5FA))
+        val clipPolish = McpIconVisual(ClipPolish, Color(0xFF8B5CF6))
+        val googleFlow = McpIconVisual(GoogleFlow, Color(0xFFA78BFA))
+        val superpowers = McpIconVisual(Superpowers, Color(0xFFFBBF24))
+        val gameDev = McpIconVisual(GameDev, Color(0xFF38BDF8))
+        val pstack = McpIconVisual(PStack, Color(0xFFF472B6))
+        val contextMode = McpIconVisual(ContextMode, Color(0xFF34D399))
+        val rea = McpIconVisual(Rea, Color(0xFFF472B6))
         val blender = McpIconVisual(Icons.Outlined.ViewInAr, accents[0])
         return when {
+            key == "extension-android-dev" || key == "android-dev" || probe.contains("extension=android-dev") -> androidDev
+            key == "extension-browser-skill" || key == "browser-skill" ||
+                probe.contains("extension=browser_skill") || probe.contains("extension=browser-skill") -> browserSkill
+            key == "extension-clippolish" || key == "clippolish" || probe.contains("extension=clippolish") -> clipPolish
+            key == "rea" || key == "rea-mcp" || key == "extension-rea" || key.startsWith("rea-") ||
+                probe.contains("rea-mcp") || probe.contains("extension=rea") -> rea
+            key == "google-flow-mcp" || key == "extension-google-flow" || key == "google-flow" ||
+                probe.contains("extension=google-flow") -> googleFlow
+            key == "extension-superpowers" || key == "superpowers" || probe.contains("extension=superpowers") -> superpowers
+            key == "extension-gamedev-skills" || key == "gamedev-skills" || key == "gamedev" ||
+                probe.contains("extension=gamedev-skills") -> gameDev
+            key == "extension-pstack" || key == "pstack" || probe.contains("extension=pstack") -> pstack
+            key == "extension-context-mode" || key == "context-mode" || probe.contains("extension=context-mode") -> contextMode
             key == "custom-plugin-mcp" || key == "custom-plugin" || key.startsWith("extension-") ||
                 key == "google-flow-mcp" -> extensions
             key == "custom-plugin-developer-mcp" || key == "webview-extension-developer-mcp" ||
@@ -574,7 +776,6 @@ internal object McpServerIcons {
             key == "language-mcp" || key == "language" || probe.contains("/language") -> language
             key == "pet-mcp" || key == "pet" || key == "pets" || probe.contains("/pet") -> pets
             key == "stitch" || probe.contains("stitch.googleapis.com") -> stitch
-            key == "rea" || key == "rea-mcp" || key.startsWith("rea-") || probe.contains("rea-mcp") -> rea
             key == "blender" || probe.contains("mcp-for-blender") -> blender
             else -> null
         }

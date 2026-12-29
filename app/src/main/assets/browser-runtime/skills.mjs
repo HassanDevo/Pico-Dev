@@ -11,11 +11,32 @@ const skillsDir = dir => path.join(dir, 'skills');
 const inside = (root, file) => { const real = fs.realpathSync(file); return real === root || real.startsWith(root + path.sep) ? real : null; };
 const readText = file => { const size = fs.statSync(file).size; const text = fs.readFileSync(file, 'utf8').slice(0, MAX_READ); return size > MAX_READ ? text + `\n\n[Truncated: file is ${size} bytes, first ${MAX_READ} shown]` : text; };
 
+/** Reads `key: value` frontmatter, including YAML `>` folded and `|` literal multi-line blocks (upstream skills use them). */
+function frontmatter(text) {
+  const meta = {}, lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z_-]+):\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    let value = m[2].trim();
+    if (/^[>|][+-]?\d*$/.test(value)) {
+      const folded = value[0] === '>', block = [];
+      while (i + 1 < lines.length && (/^[ \t]+\S/.test(lines[i + 1]) || lines[i + 1].trim() === '')) block.push(lines[++i]);
+      const indents = block.filter(l => l.trim()).map(l => l.match(/^[ \t]*/)[0].length);
+      const indent = indents.length ? Math.min(...indents) : 0;
+      const body = block.map(l => l.slice(Math.min(indent, l.length)));
+      value = folded ? body.join(' ').replace(/\s+/g, ' ').trim() : body.join('\n').trim();
+    } else value = value.replace(/^(['"])(.*)\1$/, '$2');
+    if (key === 'name' || key === 'title' || key === 'description') meta[key] = value;
+  }
+  return meta;
+}
+
 /** Title and description from optional `---` frontmatter, else the first heading and paragraph. */
 export function describe(text, fallback) {
   let body = text, meta = {};
   const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
-  if (front) { body = text.slice(front[0].length); for (const line of front[1].split(/\r?\n/)) { const m = /^([A-Za-z_-]+):\s*(.*)$/.exec(line); if (m) meta[m[1].toLowerCase()] = m[2].trim().replace(/^(['"])(.*)\1$/, '$2'); } }
+  if (front) { body = text.slice(front[0].length); meta = frontmatter(front[1]); }
   const lines = body.split(/\r?\n/); const heading = lines.find(l => /^#\s+\S/.test(l));
   let description = meta.description || '';
   if (!description) {

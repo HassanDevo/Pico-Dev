@@ -3,6 +3,7 @@
   "name": "Google Flow Extension",
   "version": "2.1.0",
   "description": "Google Flow MCP workflows, fast verified batch generation and Chrome Flow tool compatibility for Pico Dev WebView.",
+  "icon": "icon.svg",
   "permissions": [
     "tabs",
     "scripting",

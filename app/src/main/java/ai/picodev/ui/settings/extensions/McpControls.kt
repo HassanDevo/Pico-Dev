@@ -25,7 +25,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import ai.picodev.ui.browser.BrowserExtensionManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -183,6 +185,17 @@ internal fun PluginChoices(selected: Int, pick: (Int) -> Unit, titles: List<Stri
 }
 
 
+/** The App plugin id behind an MCP server name or URL (`extension_<id>` or `?extension=<id>`), or null. */
+private fun extensionIdForServer(name: String, address: String?): String? {
+    val probe = address.orEmpty()
+    Regex("[?&]extension=([^&#]+)").find(probe)?.groupValues?.get(1)?.let { raw ->
+        return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+    }
+    val n = name.trim()
+    if (n.equals("google_flow_mcp", true) || n.equals("extension_google-flow", true)) return "google-flow"
+    return Regex("^extension[_-](.+)$", RegexOption.IGNORE_CASE).find(n)?.groupValues?.get(1)
+}
+
 /** Keep management buttons outside the switch semantics and below long server names. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -196,6 +209,10 @@ internal fun ConfiguredServer(
     var details by rememberSaveable(name) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val visual = McpServerIcons.forServer(name, local, address, homeAccents(), ai.picodev.theme.isAppInDarkTheme())
+    // Plugin-backed servers show the plugin's own icon when it has one; otherwise the distinct catalog mark above.
+    val pluginIcon = remember(name, address) { extensionIdForServer(name, address) }?.let { id ->
+        BrowserExtensionManager.instance.extensions.firstOrNull { it.id == id }?.iconPath?.takeIf { it.isNotBlank() }
+    }
     // The overview identifies the target without printing command arguments or URL credentials.
     val summary = remember(address, local) {
         if (local) address?.trim()?.substringBefore(' ')
@@ -208,8 +225,12 @@ internal fun ConfiguredServer(
         Row(Modifier.fillMaxWidth().settingsFocusRing()
             .toggleable(checked, enabled = enabled && !changing, role = Role.Switch, onValueChange = toggle)
             .heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(visual.icon, null, Modifier.size(24.dp),
-                tint = if (checked) visual.color else visual.color.copy(alpha = .45f))
+            if (pluginIcon != null) {
+                Box(Modifier.size(24.dp).alpha(if (checked) 1f else .45f)) { PluginIcon(pluginIcon, 24.dp) }
+            } else {
+                Icon(visual.icon, null, Modifier.size(24.dp),
+                    tint = if (checked) visual.color else visual.color.copy(alpha = .45f))
+            }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 19.sp)
                 Text(listOfNotNull(transport, status).joinToString(" · "), fontSize = 12.sp, lineHeight = 16.sp, color = color)
