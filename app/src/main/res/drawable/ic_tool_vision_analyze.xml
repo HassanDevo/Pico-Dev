@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- eye outline -->
+    <path
+        android:pathData="M2.5,12C4.5,7.5 8,5 12,5s7.5,2.5 9.5,7c-2,4.5 -5.5,7 -9.5,7S4.5,16.5 2.5,12z"
+        android:strokeColor="#34D399"
+        android:strokeWidth="1.5"
+        android:fillColor="#00000000"
+        android:strokeLineJoin="round" />
+    <!-- iris -->
+    <path
+        android:pathData="M12,8.5a3.5,3.5 0 1,0 0,7a3.5,3.5 0 1,0 0,-7z"
+        android:strokeColor="#34D399"
+        android:strokeWidth="1.5"
+        android:fillColor="#00000000" />
+    <!-- pupil -->
+    <path
+        android:pathData="M12,10.5a1.5,1.5 0 1,0 0,3a1.5,1.5 0 1,0 0,-3z"
+        android:fillColor="#34D399" />
+    <!-- lens highlight -->
+    <path
+        android:pathData="M10.6,9.4l1.2,-1.2"
+        android:strokeColor="#34D399"
+        android:strokeWidth="1.2"
+        android:fillColor="#00000000"
+        android:strokeLineCap="round" />
+</vector>

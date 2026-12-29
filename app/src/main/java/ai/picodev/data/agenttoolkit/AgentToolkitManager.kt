@@ -65,7 +65,8 @@ object AgentToolkitManager {
         CODE2PROMPT("code2prompt", { L.agentToolkit.manager.code2prompt }, { L.agentToolkit.manager.code2promptDescription }, "~3 MB", "code2prompt", "code2prompt", "code2prompt_version"),
         TREE_SITTER("tree-sitter", { L.agentToolkit.manager.treeSitter }, { L.agentToolkit.manager.treeSitterDescription }, "~4 MB", "tree-sitter", "tree_sitter", "tree_sitter_version"),
         SPAN("span", { L.agentToolkit.manager.span }, { L.agentToolkit.manager.spanDescription }, "~2 MB", "span", "span", "span_version"),
-        LLM_WIKI("llm-wiki", { L.agentToolkit.manager.llmWikiCli }, { L.agentToolkit.manager.llmWikiCliDescription }, "~3 MB", "llm-wiki-cli", "llm_wiki", "llm_wiki_version");
+        LLM_WIKI("llm-wiki", { L.agentToolkit.manager.llmWikiCli }, { L.agentToolkit.manager.llmWikiCliDescription }, "~3 MB", "llm-wiki-cli", "llm_wiki", "llm_wiki_version"),
+        VISION_ANALYZE("vision-analyze", { L.agentToolkit.manager.visionAnalyze }, { L.agentToolkit.manager.visionAnalyzeDescription }, "~15 KB", "vision.ts", "vision_analyze", "vision_analyze_version");
 
         val label: String get() = labelText()
         val description: String get() = descriptionText()
@@ -208,9 +209,14 @@ object AgentToolkitManager {
     private fun binPath(name: String): File = File(prefix, "bin/$name")
     private fun isInstalledLocal(c: Component): Boolean = when (c) {
         Component.LLM_WIKI -> binPath("llm-wiki-cli").canExecute() || binPath("llm-wiki").canExecute()
+        Component.VISION_ANALYZE -> File(LocalEnvironmentManager.getHomeDir(appContext), ".config/opencode/plugins/vision.ts").let { it.isFile && it.length() > 0 }
         else -> binPath(c.bin).canExecute()
     }
     private fun localVersion(c: Component): String? {
+        if (c == Component.VISION_ANALYZE) {
+            val f = File(LocalEnvironmentManager.getHomeDir(appContext), ".config/opencode/plugins/vision.ts")
+            return if (f.isFile && f.length() > 0) "free_first" else null
+        }
         val cmd = when (c) {
             Component.LLM_WIKI -> when {
                 binPath("llm-wiki-cli").canExecute() -> binPath("llm-wiki-cli")

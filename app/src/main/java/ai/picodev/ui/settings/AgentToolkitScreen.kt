@@ -255,6 +255,7 @@ private fun iconFor(c: Component): ImageVector = when (c) {
     Component.TREE_SITTER -> Icons.Outlined.AccountTree
     Component.SPAN -> Icons.Outlined.SwapHoriz
     Component.LLM_WIKI -> Icons.Outlined.MenuBook
+    Component.VISION_ANALYZE -> Icons.Outlined.Visibility
 }
 
 @OptIn(ExperimentalLayoutApi::class)

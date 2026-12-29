@@ -13932,7 +13932,7 @@
     "settings.dialog.agentToolkitHint": "Rust CLI tools for faster agent coding and project memory",
     "settings.agentToolkit.notSetUp": "Not set up",
     "settings.agentToolkit.purpose": "Set up ultra-lightweight Rust CLI tools in Ubuntu to boost agent coding speed, save tokens, and persist project memory. Total size ~20 MB.",
-    "settings.agentToolkit.readyText": "Ready. Agents can use rg, ast-grep, code2prompt, tree-sitter, span and llm-wiki-cli in Ubuntu.",
+    "settings.agentToolkit.readyText": "Ready. Agents can use rg, ast-grep, code2prompt, tree-sitter, span, llm-wiki-cli and vision-analyze in Ubuntu.",
     "settings.agentToolkit.installOnlyThePartsYouNeed": "Install only the tools you need. Each one can be installed or updated on its own.",
     "settings.agentToolkit.setupFiles": "Setup files",
     "settings.agentToolkit.setupFilesHelp": "Agent Toolkit's installer script is not part of the app. It is downloaded from the Pico Dev plugins repository when you need it.",
@@ -13983,6 +13983,8 @@
     "agentToolkit.manager.spanDescription": "Copies or moves exact line ranges between files with zero token waste.",
     "agentToolkit.manager.llmWikiCli": "llm-wiki-cli",
     "agentToolkit.manager.llmWikiCliDescription": "Persistent local Markdown wiki so agents remember project decisions across sessions.",
+    "agentToolkit.manager.visionAnalyze": "vision-analyze",
+    "agentToolkit.manager.visionAnalyzeDescription": "Zero-dependency OpenCode vision plugin (`free_first` fallback) that lets text-only models inspect screenshots, UI, and Sculta 3D renders.",
     "agentToolkit.manager.removingAgentToolkitTools": "Removing the Agent Toolkit tools",
     "agentToolkit.manager.agentToolkitToolsRemoved": "Agent Toolkit tools removed",
     "agentToolkit.manager.scultaSetupIsRunning": "Sculta setup is running in the terminal. Wait for it to finish."
