@@ -67,6 +67,20 @@ Each agent has its own Skills and MCP servers pages under Settings → Agents �
 On MCP servers, recommended third-party servers are part of the Quick presets grid, from Context7 and DeepWiki to GitHub, Playwright and Unity. Tap a tile, review the fields and save. Some presets ask for a key or token, and stdio presets need Node.js or Python in the terminal environment. A server already configured shows Added.
 Add a skill or server separately for each agent. One agent's page does not change the others.
 
+## Chat notification sound
+Open **Settings → Notifications & alerts** and turn on **Chat notifications**. Under **Presentation**, **Notification sound** is on by default. Turn it off to keep chat alerts quiet. The vibration switches are independent.
+
+An approval, question, completed reply or error in another chat can play a short chime. With **Banner while Pico Dev is open** enabled, you hear it with the banner. In the background, Android handles the notification. Opening that chat or moving an existing request to the notification shade does not play it again.
+
+If alerts stay silent, check notification volume, silent mode and Do Not Disturb. Tap **Android notification settings** on the same page to check the sound assigned to each channel. Pico Dev keeps your existing channel choices.
+
+## Check for agent updates
+Open Settings → Agents → Agent updates or Settings → About & help → Updates. Automatic checks are on by default and repeat every 30 days. Select which agents to check, change the interval from 1 to 365 days, or turn off automatic checks. Tap **Check agents now** for a manual check. Each phone environment and server keeps its own settings. Manage a connected computer’s agents on that computer.
+
+Automatic checks start no earlier than two minutes after launch while Pico Dev is open, connected and idle. Checks read versions only. When updates are available, review the device and versions, select agents and tap **Update selected**. **Later** waits until the next scheduled check. **Skip these versions** hides those releases from automatic reminders. Finish active work first. Updating Antigravity restarts its server.
+
+For one agent, open its CLI settings and tap **Check for updates**. If a newer compatible release is available, tap **Update**, then **Update selected**. DeepSeek Harness uses the supported pinned version. Termux checks the local Codex package list, which can be out of date. If Codex reports a missing OpenSSL library, open Settings → Agents → Codex → Account & CLI and tap **Refresh and update Codex and OpenSSL**. If checks report an old bridge, update the bridge first.
+
 ## Examples of common requests
 “Where can I change Codex approvals?” For the current chat use the sliders menu and look for Permissions. For new chats open Settings → Agents → Codex → Permissions → Approvals.
 “How can I get a different default answer style?” For shared instructions see Settings → Agents → Global context. For one tool or agent, check its own instructions and defaults first. For a reusable prompt you choose when to run, create a custom command.

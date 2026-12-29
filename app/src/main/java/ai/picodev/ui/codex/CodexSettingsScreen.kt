@@ -178,8 +178,16 @@ fun CodexSettingsScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text(if (jobRunning) L.common.installing else L.codex.settings.installCodex) }
                 } else {
-                    OutlinedButton(onClick = { backend.startCliJob("update") }, enabled = !jobRunning, shape = RoundedCornerShape(12.dp)) {
-                        Text(if (jobRunning) L.common.checking else L.common.checkForUpdates)
+                    ai.picodev.ui.settings.CliUpdateCheck(
+                        ai.picodev.domain.model.AgentKind.CODEX, jobRunning,
+                        Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.common.checkForUpdates, page = "ACCOUNT"),
+                        Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.common.update, page = "ACCOUNT")
+                    )
+                    if (status?.termux_package == true && ai.picodev.data.preferences.AuthPreferences.pcOverride == null) {
+                        androidx.compose.material3.TextButton(onClick = { backend.startCliJob("update") }, enabled = !jobRunning,
+                            modifier = Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.agentUpdates.repair, page = "ACCOUNT")) {
+                            Text(L.settings.agentUpdates.repair)
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(

@@ -353,6 +353,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val activeInstances = agyBackend.activeInstances
     /** An Antigravity voice call is on (it keeps the screen on, minimized too). */
     private val voiceCallActive = ai.picodev.data.voice.AgyVoiceCall.state.map { it.active }.distinctUntilChanged()
+    internal val agentUpdates by lazy { AgentUpdateController(application, this, viewModelScope) }
     private val activeWork = observeActiveWork()
         .onEach { WorkPower.running(it.ids) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -805,6 +806,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * hidden list of their paths at the end (the agent opens them in place). Sends once copies still running are done.
      */
     fun sendMessage(content: String): Boolean {
+        if (content.isBlank() && _attachments.value.isEmpty()) return false
         // The empty draft isn't a normal chat while its DM is being created. Leave a second
         // message in the composer instead of accidentally sending it without the member.
         if (preparingTeamDm()) return false
@@ -889,7 +891,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Backends synchronously take the composer's files. Preserve files added for the next draft. */
     private inline fun withSendAttachments(attachments: List<ChatAttachment>, delivery: QueueDelivery?, send: () -> Unit) {
         if (delivery != null) return send()
-        val next = _attachments.value
+        val sent = attachments.mapTo(hashSetOf()) { it.id }
+        val next = _attachments.value.filterNot { it.id in sent }
         _attachments.value = attachments
         try {
             send()

@@ -131,6 +131,7 @@ internal fun UpdateSettingsScreen() {
                 })
             }
         }
+        AgentUpdateSettings()
         SettingsCardRow {
             SearchableSetting(SettingsSection.UPDATES, L.settings.updateSettings.checkInTheBackground,
                 hint = L.settings.updateSettings.notifiesYouWhenANewVersion, keywords = "automatic schedule interval notify") {

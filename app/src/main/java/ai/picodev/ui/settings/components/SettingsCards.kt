@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
@@ -36,6 +38,22 @@ internal fun Modifier.settingsFocusRing(): Modifier {
 internal fun settingsCardColor(): Color {
     val c = MaterialTheme.colorScheme
     return if (ai.picodev.theme.isAppInDarkTheme() && c.surface == Color.Black) Color(0xFF1B1B1B) else c.surfaceContainer
+}
+
+/** Measure each action against the whole line so a long label can't squeeze the next button. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsActions(
+    modifier: Modifier = Modifier,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp),
+    content: @Composable () -> Unit
+) {
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = horizontalArrangement,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically
+    ) { content() }
 }
 
 @Composable

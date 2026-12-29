@@ -113,6 +113,25 @@ func getJSON(ctx context.Context, u string, out interface{}) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
 }
 
+// CheckRelease reports the installed and latest OpenCode versions (metadata only).
+func (m *Manager) CheckRelease(ctx context.Context) cliutil.Release {
+	bin, err := m.ResolveBinary()
+	if err != nil {
+		return cliutil.Release{State: "absent"}
+	}
+	target, err := installTarget()
+	if err != nil || !cliutil.SamePath(bin, filepath.Join(m.installDir(), "opencode")) {
+		return cliutil.Release{State: "external"}
+	}
+	var latest struct {
+		Version string `json:"version"`
+	}
+	if err := getJSON(ctx, latestURL, &latest); err != nil || latest.Version == "" {
+		return cliutil.Release{State: "failed"}
+	}
+	return cliutil.Versions(m.Version(bin), latest.Version)
+}
+
 // install downloads the latest OpenCode into ~/.opencode/bin (an update replaces the binary; a running server is
 // restarted on the next request).
 func (m *Manager) install(ctx context.Context, j *installJob, update bool) error {

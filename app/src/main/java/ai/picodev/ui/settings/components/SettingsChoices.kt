@@ -24,21 +24,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** The row owns touch, keyboard and semantics. Its switch or checkbox has a null callback. */
+@Composable
+internal fun Modifier.settingsToggle(
+    checked: Boolean, onChange: (Boolean) -> Unit, role: Role = Role.Switch, enabled: Boolean = true
+): Modifier {
+    val feedback = LocalHapticFeedback.current
+    return settingsFocusRing().toggleable(checked, enabled = enabled, role = role) {
+        onChange(it)
+        feedback.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+    }.heightIn(min = 48.dp)
+}
 
 @Composable
 internal fun SettingsSwitch(
     title: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true, hint: String? = null,
-    compact: Boolean = false
+    compact: Boolean = false, modifier: Modifier = Modifier, horizontalPadding: Dp = 16.dp
 ) {
-    val feedback = LocalHapticFeedback.current
     Row(
-        Modifier.fillMaxWidth().settingsFocusRing().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = {
-            onChange(it)
-            feedback.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-        })
-            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 12.dp),
+        modifier.fillMaxWidth().settingsToggle(checked, onChange, Role.Switch, enabled)
+            .heightIn(min = 52.dp).padding(horizontal = horizontalPadding, vertical = if (compact) 8.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {

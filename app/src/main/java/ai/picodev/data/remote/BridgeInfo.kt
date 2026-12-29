@@ -159,9 +159,9 @@ object BridgeInfo {
      * agy was installed the server restarts right away (chats running a reply are stopped); already up to date:
      * nothing restarts.
      */
-    fun updateAgy(context: Context) {
+    fun updateAgy(context: Context): kotlinx.coroutines.Job {
         val app = context.applicationContext
-        runAgyJob("update") { ok ->
+        return runAgyJob("update") { ok ->
             // the bridge writes "Updated agy <old> -> <new>." only when the version changed
             val to = _job.value?.log?.let { log ->
                 Regex("""^Updated agy (\S+) -> (\S+)\.$""", RegexOption.MULTILINE).findAll(log).lastOrNull()?.groupValues?.get(2)
@@ -176,10 +176,10 @@ object BridgeInfo {
         }
     }
 
-    private fun runAgyJob(action: String, body: String = "{}", onFinished: (Boolean) -> Unit = {}) {
+    private fun runAgyJob(action: String, body: String = "{}", onFinished: (Boolean) -> Unit = {}): kotlinx.coroutines.Job {
         val label = action.replaceFirstChar { it.uppercase() }
         if (action == "update" || action == "uninstall") _agyUpdatedTo.value = null
-        scope.launch {
+        return scope.launch {
             val started = runCatching {
                 val req = Request.Builder()
                     .url("${base()}/api/agy/cli/$action")
