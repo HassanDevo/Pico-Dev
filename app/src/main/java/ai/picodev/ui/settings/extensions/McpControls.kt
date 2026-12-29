@@ -108,11 +108,11 @@ internal fun <T> McpPresets(
 @Composable
 internal fun McpPresetCell(
     tag: Modifier, name: String, subtitle: String, icon: ImageVector, added: Boolean,
-    enabled: Boolean = true, addedLabel: String = L.common.added,
+    enabled: Boolean = true, addedLabel: String = L.common.added, tint: androidx.compose.ui.graphics.Color? = null,
     onClick: () -> Unit
 ) {
     val accents = homeAccents()
-    val accent = when (icon) {
+    val accent = tint ?: when (icon) {
         Icons.Outlined.Terminal, Icons.Outlined.PhoneAndroid -> accents[1]
         Icons.Outlined.EditNote, Icons.Outlined.BugReport -> accents[2]
         Icons.Outlined.Extension, Icons.Outlined.Pets -> accents[3]
@@ -195,6 +195,7 @@ internal fun ConfiguredServer(
 ) {
     var details by rememberSaveable(name) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
+    val visual = McpServerIcons.forServer(name, local, address, homeAccents(), ai.picodev.theme.isAppInDarkTheme())
     // The overview identifies the target without printing command arguments or URL credentials.
     val summary = remember(address, local) {
         if (local) address?.trim()?.substringBefore(' ')
@@ -207,8 +208,8 @@ internal fun ConfiguredServer(
         Row(Modifier.fillMaxWidth().settingsFocusRing()
             .toggleable(checked, enabled = enabled && !changing, role = Role.Switch, onValueChange = toggle)
             .heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (local) Icons.Outlined.Terminal else Icons.Outlined.Hub, null,
-                Modifier.size(24.dp), tint = if (checked) scheme.primary else scheme.onSurfaceVariant)
+            Icon(visual.icon, null, Modifier.size(24.dp),
+                tint = if (checked) visual.color else visual.color.copy(alpha = .45f))
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 19.sp)
                 Text(listOfNotNull(transport, status).joinToString(" · "), fontSize = 12.sp, lineHeight = 16.sp, color = color)

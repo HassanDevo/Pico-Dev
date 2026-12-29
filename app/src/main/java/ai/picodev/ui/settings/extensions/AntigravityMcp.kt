@@ -36,7 +36,8 @@ private data class McpPreset(
     val spec: McpServerSpec?,
     /** Opens a picker before editing or saving a server. */
     val onClick: (() -> Unit)? = null,
-    val added: Boolean = false
+    val added: Boolean = false,
+    val tint: androidx.compose.ui.graphics.Color? = null
 )
 
 @Composable
@@ -116,15 +117,16 @@ internal fun AntigravityMcp(
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.playwright),
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.chromeDevTools),
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.godot),
-                Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.blender),
                 Modifier.searchableSetting(SettingsSection.MCP, L.settings.recommended.mcp.unity)
             )
+            val darkTheme = ai.picodev.theme.isAppInDarkTheme()
             val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+                val visual = McpServerIcons.recommended(m.id, darkTheme)
                 McpPreset(
-                    tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
-                    if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+                    tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey), visual.icon,
                     if (m.transport == "stdio") McpServerSpec(serverName = m.id, command = m.command, args = m.args, env = m.env)
-                    else McpServerSpec(serverName = m.id, serverUrl = m.url, headers = m.headers)
+                    else McpServerSpec(serverName = m.id, serverUrl = m.url, headers = m.headers),
+                    tint = visual.color
                 )
             }
             val presets = listOfNotNull(
@@ -177,7 +179,7 @@ internal fun AntigravityMcp(
                 val found = p.spec?.let { existing(it) }
                 McpPresetCell(p.tag, p.name, p.subtitle, p.icon, added = found != null || p.added,
                     addedLabel = if (found != null) L.settings.dialog.addedTapToEdit else L.common.added,
-                    enabled = !isLoading) {
+                    tint = p.tint, enabled = !isLoading) {
                     when {
                         p.onClick != null -> p.onClick.invoke()
                         else -> { serverToEdit = found?.spec ?: p.spec; showDialog = true }

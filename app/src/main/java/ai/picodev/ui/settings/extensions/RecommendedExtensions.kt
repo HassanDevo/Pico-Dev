@@ -94,8 +94,6 @@ val MCP_SERVERS = listOf(
         command = "npx", args = listOf("-y", "chrome-devtools-mcp@latest")),
     RecommendedMcp("godot", "settings.recommended.mcp.godot", "settings.recommended.mcp.godotHint", "stdio",
         command = "npx", args = listOf("--yes", "@tugcantopaloglu/godot-mcp@latest")),
-    RecommendedMcp("blender", "settings.recommended.mcp.blender", "settings.recommended.mcp.blenderHint", "stdio",
-        command = "uvx", args = listOf("mcp-for-blender")),
     RecommendedMcp("unity", "settings.recommended.mcp.unity", "settings.recommended.mcp.unityHint", "stdio",
         command = "uvx", args = listOf("--from", "mcpforunityserver", "mcp-for-unity", "--transport", "stdio"))
 )

@@ -64,6 +64,7 @@ import ai.picodev.data.rea.ReaManager
 import ai.picodev.data.remote.McpDeviceId
 import ai.picodev.i18n.L
 import ai.picodev.ui.settings.McpDeviceIdWarning
+import ai.picodev.ui.settings.McpServerIcons
 import ai.picodev.ui.settings.MCP_SERVERS
 import ai.picodev.ui.settings.SettingsSection
 import ai.picodev.ui.settings.currentMcpDeviceId
@@ -106,7 +107,8 @@ private class DshMcpPreset(
     val icon: ImageVector,
     val draft: DshMcpDraft?,
     val rea: Boolean = false,
-    val blender: Boolean = false
+    val blender: Boolean = false,
+    val tint: androidx.compose.ui.graphics.Color? = null
 )
 
 private fun dshHeaderLines(map: Map<String, String>) = map.entries.joinToString("\n") { "${it.key}: ${it.value}" }
@@ -292,15 +294,16 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
         Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.playwright, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.chromeDevTools, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.godot, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.blender, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.mcp.unity, page = "MCP")
     )
+    val darkTheme = ai.picodev.theme.isAppInDarkTheme()
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+        val visual = McpServerIcons.recommended(m.id, darkTheme)
         DshMcpPreset(
-            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
-            if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey), visual.icon,
             if (m.transport == "stdio") DshMcpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "), env = dshEnvLines(m.env))
-            else DshMcpDraft(name = m.id, url = m.url, headers = dshHeaderLines(m.headers))
+            else DshMcpDraft(name = m.id, url = m.url, headers = dshHeaderLines(m.headers)),
+            tint = visual.color
         )
     }
     val presets = listOfNotNull(
@@ -425,7 +428,7 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
                 }
                 ai.picodev.ui.settings.McpPresetCell(
                     tag = p.tag,
-                    name = p.name, subtitle = p.subtitle, icon = p.icon,
+                    name = p.name, subtitle = p.subtitle, icon = p.icon, tint = p.tint,
                     added = added, addedLabel = L.common.added,
                     // REA and Blender can be added more than once
                     enabled = loaded && busy == null && (p.rea || p.blender || !added),

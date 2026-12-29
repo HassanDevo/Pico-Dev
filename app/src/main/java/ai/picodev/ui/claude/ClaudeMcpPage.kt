@@ -76,6 +76,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import ai.picodev.i18n.L
 import ai.picodev.ui.components.label
 import ai.picodev.ui.settings.McpDeviceIdWarning
+import ai.picodev.ui.settings.McpServerIcons
 import ai.picodev.ui.settings.MCP_SERVERS
 import ai.picodev.ui.settings.SettingsSection
 import ai.picodev.ui.settings.currentMcpDeviceId
@@ -157,15 +158,16 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
         Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.playwright, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.chromeDevTools, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.godot, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.blender, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.mcp.unity, page = "MCP")
     )
+    val darkTheme = ai.picodev.theme.isAppInDarkTheme()
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+        val visual = McpServerIcons.recommended(m.id, darkTheme)
         ClaudeMcpPreset(
-            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
-            if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey), visual.icon,
             if (m.transport == "stdio") ClaudeMcpAddRequest(name = m.id, transport = "stdio", command = m.command, args = m.args, env = m.env)
-            else ClaudeMcpAddRequest(name = m.id, transport = "http", url = m.url, headers = m.headers)
+            else ClaudeMcpAddRequest(name = m.id, transport = "http", url = m.url, headers = m.headers),
+            tint = visual.color
         )
     }
     val presets = listOfNotNull(
@@ -278,6 +280,7 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
                 name = p.name,
                 subtitle = if (busy) L.claude.settings.adding else p.subtitle,
                 icon = p.icon,
+                tint = p.tint,
                 added = added,
                 addedLabel = L.common.added,
                 // REA and Blender can be added more than once
@@ -361,8 +364,10 @@ internal fun ClaudeMcpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOp
         val target = url ?: listOfNotNull(cfgStr("command"),
             (cfg?.get("args") as? kotlinx.serialization.json.JsonArray)?.joinToString(" ") { (it as? JsonPrimitive)?.content.orEmpty() }).joinToString(" ").trim()
         ClaudeCard {
+            val visual = McpServerIcons.forServer(srv.name, transport == "stdio", url ?: target,
+                ai.picodev.ui.settings.home.homeAccents(), ai.picodev.theme.isAppInDarkTheme())
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Extension, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                Icon(visual.icon, null, tint = visual.color, modifier = Modifier.size(24.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(srv.name, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
@@ -611,5 +616,6 @@ private data class ClaudeMcpPreset(
     val name: String,
     val subtitle: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val request: ClaudeMcpAddRequest?
+    val request: ClaudeMcpAddRequest?,
+    val tint: Color? = null
 )

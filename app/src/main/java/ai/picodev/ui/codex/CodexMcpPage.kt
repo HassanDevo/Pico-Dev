@@ -69,6 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 import ai.picodev.i18n.L
 import ai.picodev.ui.settings.McpDeviceIdWarning
+import ai.picodev.ui.settings.McpServerIcons
 import ai.picodev.ui.settings.MCP_SERVERS
 import ai.picodev.ui.settings.SettingsSection
 import ai.picodev.ui.settings.currentMcpDeviceId
@@ -87,7 +88,7 @@ private data class McpDraft(
     val refreshDeviceId: Boolean = false
 )
 
-private class CodexMcpPreset(val tag: Modifier, val name: String, val subtitle: String, val icon: ImageVector, val draft: McpDraft?)
+private class CodexMcpPreset(val tag: Modifier, val name: String, val subtitle: String, val icon: ImageVector, val draft: McpDraft?, val tint: androidx.compose.ui.graphics.Color? = null)
 
 private fun lines(map: Map<String, String>) = map.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 
@@ -181,15 +182,16 @@ fun CodexMcpPage(backend: CodexChatBackend, onOpenRea: () -> Unit = {}, onOpenRe
         Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.recommended.mcp.playwright, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.recommended.mcp.chromeDevTools, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.recommended.mcp.godot, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.recommended.mcp.blender, page = "MCP"),
         Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.recommended.mcp.unity, page = "MCP")
     )
+    val darkTheme = ai.picodev.theme.isAppInDarkTheme()
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
+        val visual = McpServerIcons.recommended(m.id, darkTheme)
         CodexMcpPreset(
-            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey),
-            if (m.transport == "stdio") Icons.Outlined.Terminal else Icons.Outlined.Hub,
+            tag, recommendedText(m.nameKey), recommendedText(m.subtitleKey), visual.icon,
             if (m.transport == "stdio") McpDraft(name = m.id, remote = false, command = (listOf(m.command) + m.args).joinToString(" "), env = envLines(m.env))
-            else McpDraft(name = m.id, url = m.url, headers = lines(m.headers))
+            else McpDraft(name = m.id, url = m.url, headers = lines(m.headers)),
+            tint = visual.color
         )
     }
     val presets = listOfNotNull(
@@ -311,7 +313,7 @@ fun CodexMcpPage(backend: CodexChatBackend, onOpenRea: () -> Unit = {}, onOpenRe
                 }
                 ai.picodev.ui.settings.McpPresetCell(
                     tag = p.tag,
-                    name = p.name, subtitle = p.subtitle, icon = p.icon,
+                    name = p.name, subtitle = p.subtitle, icon = p.icon, tint = p.tint,
                     added = added, addedLabel = L.common.added,
                     // REA and Blender can be added more than once
                     enabled = loadedServers && !loading && (isRea || isBlender || !added),
