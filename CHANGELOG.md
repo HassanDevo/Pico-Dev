@@ -7,6 +7,13 @@ edit it by hand.
 For what the app can do today, see the [README](README.md) and the [docs](https://HassanDevo.github.io/Pico-Dev/docs/). The whole
 documentation as one text file, for AI tools: [llms-full.txt](https://HassanDevo.github.io/Pico-Dev/llms-full.txt).
 
+## 1.7.3 · 2026-12-29
+
+1. Green quick-action button: clean minimal 2-second app restart (AlarmManager relaunch + exit); projects, chats and Linux rootfs stay untouched
+2. Red quick-action button: OpenCode quota reset & failover - stops OpenCode, clears only auth/state/cache (keeps opencode.db chat history, projects and binaries), and rotates a fresh public proxy with a 3-second health check (direct connection fallback)
+3. Red quick-action button: merges a GitHub Models backup provider (DeepSeek-R1, DeepSeek-V3, gpt-4o, Llama-3.3-70B-Instruct; GITHUB_TOKEN) into ~/.config/opencode/opencode.json and cleanly stops bridge, SSH and agent processes
+4. OpenCode launcher and local bridge apply the rotated proxy environment from ~/.config/picodev/active_proxy.env on next launch
+
 ## 1.7.2 · 2026-12-29
 
 1. Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session
