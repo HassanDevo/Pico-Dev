@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
+	"regexp"
 	"strings"
 
 	"gemini-server/pkg/security"
@@ -83,10 +84,11 @@ func newBridgeHTTPHandler(secToken string, mux http.Handler) http.Handler {
 			}
 			if err == nil && len(bodyBytes) > 0 && r.URL.Path != "/api/fs/storage" {
 				trimmed := strings.TrimSpace(string(bodyBytes))
-				if len(trimmed) > 300 {
-					reqPayload = trimmed[:300] + "... (truncated)"
+				redacted := redactPayload(trimmed)
+				if len(redacted) > 300 {
+					reqPayload = redacted[:300] + "... (truncated)"
 				} else {
-					reqPayload = trimmed
+					reqPayload = redacted
 				}
 			}
 		}
@@ -156,12 +158,19 @@ func newBridgeHTTPHandler(secToken string, mux http.Handler) http.Handler {
 	return security.GuardResponse(secToken, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-		// "*" lets any request header through without ever naming the secret one
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, *")
+		// Enumerate allowed headers explicitly; never use "*" (would allow arbitrary secret header names).
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Accept, Origin")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		authed.ServeHTTP(w, r)
 	}))
+}
+
+
+// redactPayload masks obvious secret fields in a logged request body.
+func redactPayload(s string) string {
+	re := regexp.MustCompile(`(?i)"(api_?key|password|token|secret|authorization)"\s*:\s*"[^"]*"`)
+	return re.ReplaceAllString(s, `"$1":"***"`)
 }

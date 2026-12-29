@@ -199,7 +199,7 @@ object AgentToolkitManager {
     private suspend fun copyFilesToChroot(install: ChrootInstall): Boolean {
         val names = runCatching {
             val arr = JSONObject(File(shareDir, "files.json").readText()).optJSONArray("files")
-            (0 until (arr?.length() ?: 0)).map { arr!!.getString(it) }
+            arr?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
         }.getOrDefault(emptyList()).filter { Regex("[A-Za-z0-9._-]+").matches(it) } + "files.json"
         val r = ChrootSetup.copyIn(appContext, install, shareDir, names.distinct(), CHROOT_SHARE) { name -> !name.endsWith(".json") }
         if (!r.ok) Log.w(TAG, "copying the setup files into the chroot: ${r.message()}")
@@ -227,8 +227,10 @@ object AgentToolkitManager {
         } ?: return null
         return runCatching {
             val p = ProcessBuilder(cmd.absolutePath, "--version").redirectErrorStream(true).start()
-            val out = p.inputStream.bufferedReader().use { it.readText() }.lineSequence().firstOrNull()?.trim().orEmpty()
-            if (!p.waitFor(3, TimeUnit.SECONDS)) { p.destroyForcibly(); null } else out.ifBlank { null }
+            val finished = p.waitFor(3, TimeUnit.SECONDS)
+            val out = if (finished) p.inputStream.bufferedReader().use { it.readText() }.lineSequence().firstOrNull()?.trim().orEmpty() else null
+            if (!finished) p.destroyForcibly()
+            if (finished) out?.ifBlank { null } else null
         }.getOrNull()
     }
 

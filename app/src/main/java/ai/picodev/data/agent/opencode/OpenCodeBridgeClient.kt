@@ -366,7 +366,9 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp")).get().build(), timeoutMs)).obj()
         if (o.bool("success") == false) error(o.str("error") ?: "Could not list the MCP servers")
         val saved = o.o("servers") ?: JsonObject(emptyMap())
-        val live = o.o("status").a("data").orEmpty().mapNotNull { it.obj() }.associateBy { it.str("name").orEmpty() }
+        val live = o.o("status").a("data").orEmpty().mapNotNull { it.obj() }
+            .mapNotNull { obj -> obj.str("name")?.takeIf { it.isNotBlank() }?.let { it to obj } }
+            .toMap()
         // turned off in the app: OpenCode leaves them out of its live list, the bridge names them
         val off = o.a("off").orEmpty().mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.toSet()
         (saved.keys + live.keys + off).filter { it.isNotBlank() }.distinct().sorted().map { name ->

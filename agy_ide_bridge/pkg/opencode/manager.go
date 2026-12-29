@@ -64,6 +64,7 @@ type Manager struct {
 	verMu      sync.Mutex
 	verBin     string
 	verModTime time.Time
+	verSize    int64
 	version    string
 
 	provMu sync.Mutex
@@ -217,7 +218,7 @@ func (m *Manager) Version(bin string) string {
 	}
 	m.verMu.Lock()
 	defer m.verMu.Unlock()
-	if m.verBin == bin && m.verModTime.Equal(fi.ModTime()) && m.version != "" {
+	if m.verBin == bin && m.verModTime.Equal(fi.ModTime()) && m.verSize == fi.Size() && m.version != "" {
 		return m.version
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -231,7 +232,7 @@ func (m *Manager) Version(bin string) string {
 		return ""
 	}
 	v := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "opencode"))
-	m.verBin, m.verModTime, m.version = bin, fi.ModTime(), strings.TrimSpace(v)
+	m.verBin, m.verModTime, m.verSize, m.version = bin, fi.ModTime(), fi.Size(), strings.TrimSpace(v)
 	return m.version
 }
 
@@ -368,7 +369,8 @@ func (m *Manager) start() error {
 		return err
 	}
 	dir := m.WorkspaceDir
-	if fi, err := os.Stat(dir); dir == "" || err != nil || !fi.IsDir() {
+	fi, err := os.Stat(dir)
+	if dir == "" || err != nil || fi == nil || !fi.IsDir() {
 		dir = m.HomeDir
 	}
 	cmd.Dir = dir
@@ -416,7 +418,11 @@ func (m *Manager) start() error {
 			return fmt.Errorf("opencode exited while starting: %s", strings.Join(m.recentLogs(6), " | "))
 		default:
 		}
-		req, _ := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/info", nil)
+		req, rerr := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/info", nil)
+		if rerr != nil {
+			time.Sleep(300 * time.Millisecond)
+			continue
+		}
 		req.SetBasicAuth("opencode", password)
 		if resp, err := client.Do(req); err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)

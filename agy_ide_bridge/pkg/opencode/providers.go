@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -659,6 +660,22 @@ func (m *Manager) handleFetchModels(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "the base URL must start with http:// or https://"})
 		return
+	}
+	// SSRF guard: reject cloud-metadata / link-local targets while still allowing local endpoints (Ollama, LM Studio).
+	if u, perr := url.Parse(base); perr == nil {
+		host := strings.ToLower(u.Hostname())
+		if host == "169.254.169.254" || host == "metadata.google.internal" || host == "metadata" {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "metadata endpoints are not allowed"})
+			return
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLinkLocalUnicast() && !ip.IsLoopback() {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "link-local endpoints are not allowed"})
+			return
+		}
+		if u.User != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "userinfo in the base URL is not allowed"})
+			return
+		}
 	}
 	key := strings.TrimSpace(req.APIKey)
 	if key == "" && req.ID != "" {

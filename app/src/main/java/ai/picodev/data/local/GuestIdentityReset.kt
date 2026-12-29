@@ -220,7 +220,12 @@ internal object GuestIdentityReset {
             }.getOrDefault(-1)
             if (port in 1024..65535 && port !in avoid) return port
         }
-        return 20000 + rng.nextInt(20000)
+        // Fallback: keep rolling until we land on a free, non-avoided port.
+        repeat(64) {
+            val port = 20000 + rng.nextInt(20000)
+            if (port in 1024..65535 && port !in avoid) return port
+        }
+        return (20000 + rng.nextInt(20000)).coerceIn(1024, 65535)
     }
 
     // ---------------------------------------------------------------- app prefs
