@@ -26,9 +26,8 @@ Chat starts with no wallpaper. Open Settings → Appearance → Chat wallpaper a
 Use Choose picture to pick a photo. Pico Dev keeps a local copy that you can select again with My picture. Adjust Fade below the preview to make text easier to read. Photos and built-in scenes have separate fade settings. Soften the picture blurs the whole photo. For blur behind the chat controls, use Settings → Appearance → Glass & motion → Glass effects on a supported device.
 
 ## Theme card power buttons
-On the Settings home page, the Theme card has three power buttons on the right. Green restarts Pico Dev cleanly after 2 seconds; projects, chats and the Linux rootfs stay untouched. Amber runs Deep Reset. Red resets OpenCode's quota state and switches to a fresh route before exiting.
+On the Settings home page, the Theme card has three power buttons on the right. Green restarts Pico Dev, amber runs Deep Reset, and red exits the app.
 Deep Reset starts over as a new guest: it stops agents, SSH and the local bridge, rotates anonymous device, installation and machine IDs, clears temporary caches and browser data, and restarts the local bridge on fresh ports with a new session token. Projects, chats, memory, uploads, installed Linux packages and agent binaries stay untouched. When it finishes, Pico Dev shows "Fresh guest identity & quotas initialized".
-Red stops OpenCode and clears its sign-in, state and cache files while keeping chat history, projects and binaries. It tests fresh public proxies against opencode.ai with a 3-second limit and saves the fastest working one for the next launch, or falls back to a direct connection when none answers in time. It also adds a GitHub Models backup provider to the OpenCode config when a GitHub token is available in the environment, then stops the local bridge, SSH sessions and agent processes and closes Pico Dev.
 
 ## Battery and background work
 Open Settings → Battery & background. Check Battery optimization at the top. If it says On (Android may stop Pico Dev in the background), tap Manage battery optimization and allow Pico Dev. Also check the phone maker's battery settings in Pico Dev's app info.

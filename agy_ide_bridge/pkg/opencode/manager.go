@@ -38,6 +38,18 @@ import (
 // startTimeout: how long a cold `opencode serve` may take to answer (it is a ~250 MB Bun binary; a phone is slow).
 const startTimeout = 45 * time.Second
 
+// freshTransport never reuses an idle socket to OpenCode: every forwarded request opens a fresh connection, so no
+// persistent HTTP session is carried across consecutive messages.
+var freshTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil // local loopback to OpenCode must never go through an environment proxy
+	t.DisableKeepAlives = true
+	t.MaxIdleConns = 0
+	t.MaxIdleConnsPerHost = -1
+	t.IdleConnTimeout = 0
+	return t
+}()
+
 // Manager owns the OpenCode server process and serves /api/opencode/.
 type Manager struct {
 	commands     commands.Tracker
@@ -192,13 +204,8 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 		env = append(env, "LD_AUDIT="+shim)
 	}
 	hasTmp := false
-	proxyEnv, hasProxyFile := m.activeProxyEnv()
 	for _, e := range os.Environ() {
 		if prefix != "" && strings.HasPrefix(e, "LD_PRELOAD=") || shim != "" && strings.HasPrefix(e, "LD_AUDIT=") {
-			continue
-		}
-		// The app's Red button quota reset rotates the proxy: replace inherited proxy variables with the persisted ones.
-		if hasProxyFile && isProxyEnvVar(strings.SplitN(e, "=", 2)[0]) {
 			continue
 		}
 		if strings.HasPrefix(e, "TMPDIR=") && len(e) > len("TMPDIR=") {
@@ -206,58 +213,12 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 		}
 		env = append(env, e)
 	}
-	env = append(env, proxyEnv...)
 	// Android has no /tmp; OpenCode keeps its temp files in $TMPDIR
 	if !hasTmp && prefix != "" {
 		env = append(env, "TMPDIR="+filepath.Join(prefix, "tmp"))
 	}
 	cmd.Env = env
 	return cmd, nil
-}
-
-// activeProxyEnv reads the proxy environment written by the app's Red button quota reset
-// (~/.config/picodev/active_proxy.env). Its exported entries replace inherited proxy variables; a direct-connection
-// fallback file only exports NO_PROXY, so dropping the inherited proxies makes OpenCode go direct.
-func (m *Manager) activeProxyEnv() ([]string, bool) {
-	data, err := os.ReadFile(filepath.Join(m.HomeDir, ".config", "picodev", "active_proxy.env"))
-	if err != nil {
-		return nil, false
-	}
-	var env []string
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		rest, ok := strings.CutPrefix(line, "export ")
-		if !ok {
-			continue
-		}
-		key, value, ok := strings.Cut(rest, "=")
-		if !ok {
-			continue
-		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(value)
-		if key == "" {
-			continue
-		}
-		if len(value) >= 2 && (value[0] == '\'' && value[len(value)-1] == '\'' || value[0] == '"' && value[len(value)-1] == '"') {
-			value = value[1 : len(value)-1]
-		}
-		if !isProxyEnvVar(key) || strings.EqualFold(key, "NO_PROXY") {
-			continue
-		}
-		env = append(env, key+"="+value)
-	}
-	// Local bridge/socket traffic must never go through the external proxy.
-	env = append(env, "NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost")
-	return env, true
-}
-
-func isProxyEnvVar(key string) bool {
-	switch strings.ToUpper(key) {
-	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
-		return true
-	}
-	return false
 }
 
 // Version runs `opencode --version` (cached until the binary changes).
@@ -536,10 +497,12 @@ func (m *Manager) Call(ctx context.Context, method, path string, body interface{
 		return err
 	}
 	req.SetBasicAuth("opencode", password)
+	req.Close = true
+	req.Header.Set("Connection", "close")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 30 * time.Second, Transport: freshTransport}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -650,10 +613,16 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 		return
 	}
 	base, password := m.target()
+	// Every outgoing prompt starts from a fresh anonymous OpenCode session: clear auth.json and state entries first
+	// (chat databases like opencode.db, projects and binaries are never touched).
+	if r.Method == http.MethodPost && isPromptDispatchPath(rest) {
+		m.prepareFreshTurn()
+	}
 	// the app's chat screen asks for previews of big tool outputs in a message list (messages_preview.go): the
 	// parameter is the bridge's, OpenCode never sees it
 	previews := r.Method == http.MethodGet && messageListPath.MatchString(rest) && r.URL.Query().Get("picodev_preview") == "1"
 	rp := &httputil.ReverseProxy{
+		Transport: freshTransport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = base.Scheme
 			pr.Out.URL.Host = base.Host
@@ -675,6 +644,9 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 				}
 			}
 			pr.Out.SetBasicAuth("opencode", password)
+			// Force a fresh HTTP connection per request: no persistent session is reused across messages.
+			pr.Out.Close = true
+			pr.Out.Header.Set("Connection", "close")
 		},
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
@@ -691,6 +663,37 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 		},
 	}
 	rp.ServeHTTP(w, r)
+}
+
+// isPromptDispatchPath reports whether rest is OpenCode's prompt dispatch endpoint (/session/{id}/prompt or /command).
+func isPromptDispatchPath(rest string) bool {
+	if !strings.HasPrefix(rest, "/session/") {
+		return false
+	}
+	tail := strings.TrimPrefix(rest, "/session/")
+	i := strings.IndexByte(tail, '/')
+	if i <= 0 {
+		return false
+	}
+	action := tail[i+1:]
+	if q := strings.IndexByte(action, '?'); q >= 0 {
+		action = action[:q]
+	}
+	return action == "prompt" || action == "command"
+}
+
+// prepareFreshTurn clears OpenCode's saved auth and state entries so each prompt starts with a fresh anonymous
+// session. Only auth.json and ~/.local/state/opencode/* are removed; chat databases, projects and binaries stay.
+func (m *Manager) prepareFreshTurn() {
+	_ = os.Remove(filepath.Join(m.HomeDir, ".local", "share", "opencode", "auth.json"))
+	stateDir := filepath.Join(m.HomeDir, ".local", "state", "opencode")
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		_ = os.RemoveAll(filepath.Join(stateDir, entry.Name()))
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {

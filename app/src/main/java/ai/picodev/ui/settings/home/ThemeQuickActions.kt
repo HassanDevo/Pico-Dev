@@ -10,10 +10,7 @@ import android.widget.Toast
 import ai.picodev.data.local.GuestIdentityReset
 import ai.picodev.data.local.LocalEnvironmentManager
 import ai.picodev.data.local.LocalServerManager
-import ai.picodev.data.local.OpenCodeQuotaReset
 import ai.picodev.data.local.chroot.ChrootManager
-import ai.picodev.data.remote.RemoteServerManager
-import ai.picodev.data.ssh.SshSessionManager
 import ai.picodev.i18n.L
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,11 +51,6 @@ internal object ThemeQuickActions {
     fun exitApp(context: Context, scope: CoroutineScope) {
         val app = context.applicationContext
         scope.launch(Dispatchers.IO) {
-            // Red button: stop OpenCode, wipe its auth/state/cache, rotate the proxy and merge the GitHub Models backup.
-            runCatching { OpenCodeQuotaReset.run(app) }
-            // Clean switch-off: stop the active bridge/SSH/agent runtime, then leave the task.
-            runCatching { RemoteServerManager.disconnect() }
-            runCatching { SshSessionManager.clearAllSessions() }
             runCatching { LocalServerManager.stopServerCompletely() }
             runCatching { ChrootManager.stopBridge(app) }
             runCatching { terminateRuntimeProcesses(app) }

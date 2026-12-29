@@ -477,12 +477,6 @@ object LocalEnvironmentManager {
                 |fi
                 |# termux-exec is a bionic library: it must not be preloaded into the glibc process
                 |unset LD_PRELOAD
-                |# Red button quota reset: apply the rotated public proxy (or direct fallback) persisted by the app
-                |if [ -f "${'$'}HOME/.config/picodev/active_proxy.env" ]; then
-                |    . "${'$'}HOME/.config/picodev/active_proxy.env"
-                |    export NO_PROXY='127.0.0.1,localhost'
-                |    export no_proxy='127.0.0.1,localhost'
-                |fi
                 |# Android has no /tmp; OpenCode keeps its temp files in ${'$'}TMPDIR
                 |[ -n "${'$'}TMPDIR" ] || export TMPDIR="$prefix/tmp"
                 |${shimLine}# Through the loader OpenCode thinks it *is* the loader, so its own start of the background server
