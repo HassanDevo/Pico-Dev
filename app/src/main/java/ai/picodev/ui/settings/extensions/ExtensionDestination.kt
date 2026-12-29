@@ -38,7 +38,7 @@ private fun AntigravityServers(vm: ChatViewModel, nav: SettingsNavigation) {
         onDeleteServer = { vm.deleteMcpServer(it) },
         onOpenRea = { nav.openPrerequisite(SettingsSection.REA) },
         onOpenReaGroups = { nav.openPrerequisite(SettingsSection.REA_GROUPS) },
-        onOpenBlender = { nav.openPrerequisite(SettingsSection.BLENDER) }
+        onOpenSculta = { nav.openPrerequisite(SettingsSection.SCULTA) }
     )
 }
 

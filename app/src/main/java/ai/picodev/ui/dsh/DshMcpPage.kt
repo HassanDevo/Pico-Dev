@@ -99,7 +99,7 @@ private data class DshMcpDraft(
     val refreshDeviceId: Boolean = false
 )
 
-/** A quick preset: [draft] opens the server dialog; null opens the plugin picker, or REA's / Blender's own dialog. */
+/** A quick preset: [draft] opens the server dialog; null opens the plugin picker, or REA's / Sculta's own dialog. */
 private class DshMcpPreset(
     val tag: Modifier,
     val name: String,
@@ -107,7 +107,7 @@ private class DshMcpPreset(
     val icon: ImageVector,
     val draft: DshMcpDraft?,
     val rea: Boolean = false,
-    val blender: Boolean = false,
+    val sculta: Boolean = false,
     val tint: androidx.compose.ui.graphics.Color? = null
 )
 
@@ -190,7 +190,7 @@ private fun validateDshMcp(list: List<DshMcpServer>): String? {
  * restarts (by itself, on its next idle use). There is no live per-server state to show.
  */
 @Composable
-fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () -> Unit = {}, onOpenReaGroups: () -> Unit = {}, onOpenBlender: () -> Unit = {}) {
+fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () -> Unit = {}, onOpenReaGroups: () -> Unit = {}, onOpenSculta: () -> Unit = {}) {
     val settings = backend.settings
     val scope = rememberCoroutineScope()
     val config by settings.config.collectAsState()
@@ -204,7 +204,8 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
     var draft by remember { mutableStateOf<DshMcpDraft?>(null) }
     var choosePlugin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showReaDialog by ai.picodev.ui.settings.rememberReaEditor()
-    var showBlenderDialog by ai.picodev.ui.settings.rememberBlenderEditor()
+    var showScultaDialog by ai.picodev.ui.settings.rememberScultaEditor()
+    val scultaRoot = ai.picodev.ui.settings.toolProject() ?: "/storage/emulated/0"
     var toRemove by remember { mutableStateOf<DshMcpServer?>(null) }
 
     suspend fun reload() {
@@ -337,9 +338,9 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
         // REA runs in the terminal's proot-distro Ubuntu; its tile picks the tool groups
         DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.rea, page = "MCP"),
             L.settings.extensions.rea, L.codex.mcp.reverseEngineeringApkNative, Icons.Outlined.BugReport, null, rea = true),
-        // Blender runs in Ubuntu behind a background server; its tile adds the MCP preset
-        DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.blender, page = "MCP"),
-            L.settings.extensions.blender, L.settings.recommended.mcp.blenderHint, Icons.Outlined.ViewInAr, null, blender = true),
+        // Sculta runs as a native MCP server over stdio; its tile adds the MCP preset
+        DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.sculta, page = "MCP"),
+            L.settings.extensions.sculta, L.settings.recommended.mcp.scultaHint, Icons.Outlined.ViewInAr, null, sculta = true),
         DshMcpPreset(Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.codex.mcp.customServer, page = "MCP"),
             L.codex.mcp.customServer, L.codex.mcp.anyRemoteHttpOrLocalCommand, Icons.Outlined.Add, DshMcpDraft())
     ) + recommendedPresets
@@ -347,10 +348,10 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
     val reaServers = remember(servers) {
         servers.filter { it.transport == DSH_MCP_STDIO && ReaManager.isReaCommand(it.command) }.associate { it.name to it.env }
     }
-    // Blender servers: local stdio servers running `uvx mcp-for-blender`
-    val blenderServers = remember(servers) {
+    // Sculta servers: local stdio servers running `sculta-mcp --root <project>`
+    val scultaServers = remember(servers) {
         servers.filter {
-            it.transport == DSH_MCP_STDIO && ai.picodev.data.blender.BlenderManager.isBlenderMcpCommand(it.command, it.args)
+            it.transport == DSH_MCP_STDIO && ai.picodev.data.sculta.ScultaManager.isScultaMcpCommand(it.command, it.args)
         }.map { it.name }.toSet()
     }
     if (showReaDialog && loaded && !loading) ai.picodev.ui.settings.ReaServerDialog(
@@ -373,17 +374,17 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
         onOpenRea = onOpenRea,
         onOpenGroups = onOpenReaGroups
     )
-    if (showBlenderDialog && loaded && !loading) ai.picodev.ui.settings.BlenderServerDialog(
+    if (showScultaDialog && loaded && !loading) ai.picodev.ui.settings.ScultaServerDialog(
         agent = L.common.deepseekHarness,
-        existing = blenderServers,
+        existing = scultaServers,
         takenNames = servers.map { it.name }.toSet(),
         canReplace = true,
-        onDismiss = { showBlenderDialog = false },
+        onDismiss = { showScultaDialog = false },
         onSave = { name ->
-            showBlenderDialog = false
+            showScultaDialog = false
             val old = settings.config.value?.mcp?.find { it.name == name }
             val server = (old ?: DshMcpServer(name = name)).copy(
-                transport = DSH_MCP_STDIO, command = "uvx", args = listOf("mcp-for-blender"),
+                transport = DSH_MCP_STDIO, command = "sculta-mcp", args = listOf("--root", scultaRoot),
                 env = emptyMap(), url = "", headers = emptyMap()
             )
             putServer(server, old?.name) { err ->
@@ -391,7 +392,7 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
                 else AppToastHelper.showToast(L.codex.mcp.couldNotSaveMessage(err), ChatToastType.ERROR)
             }
         },
-        onOpenBlender = onOpenBlender
+        onOpenSculta = onOpenSculta
     )
     if (choosePlugin) ai.picodev.ui.settings.WebViewExtensionMcpPicker(onDismiss = { choosePlugin = false }) { extension ->
         val m = ai.picodev.ui.browser.BrowserExtensionManager.instance
@@ -423,19 +424,19 @@ fun DshMcpPage(backend: ai.picodev.data.agent.dsh.DshChatBackend, onOpenRea: () 
                 val name = d?.name.orEmpty()
                 val added = when {
                     p.rea -> reaServers.isNotEmpty()
-                    p.blender -> blenderServers.isNotEmpty()
+                    p.sculta -> scultaServers.isNotEmpty()
                     else -> name.isNotBlank() && servers.any { it.name == name || (bridge.isDeveloperMcpName(name) && bridge.isDeveloperMcpName(it.name)) }
                 }
                 ai.picodev.ui.settings.McpPresetCell(
                     tag = p.tag,
                     name = p.name, subtitle = p.subtitle, icon = p.icon, tint = p.tint,
                     added = added, addedLabel = L.common.added,
-                    // REA and Blender can be added more than once
-                    enabled = loaded && busy == null && (p.rea || p.blender || !added),
+                    // REA and Sculta can be added more than once
+                    enabled = loaded && busy == null && (p.rea || p.sculta || !added),
                 ) {
                     when {
                         p.rea -> showReaDialog = true
-                        p.blender -> showBlenderDialog = true
+                        p.sculta -> showScultaDialog = true
                         d == null -> choosePlugin = true
                         else -> draft = d
                     }

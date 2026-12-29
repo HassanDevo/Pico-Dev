@@ -1967,7 +1967,7 @@ class CodexChatBackend(
             put("command", command.first())
             if (command.size > 1) put("args", JsonArray(command.drop(1).map { JsonPrimitive(it) }))
             if (env.isNotEmpty()) put("env", JsonObject(env.mapValues { JsonPrimitive(it.value) }))
-        }).onSuccess { ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(command.first(), command.drop(1)) }
+        }).onSuccess { ai.picodev.data.sculta.UvAutoInstaller.onMcpSaved(command.first(), command.drop(1)) }
     }
 
     /** Adds (or replaces) a remote (HTTP) MCP server for every Codex chat. */

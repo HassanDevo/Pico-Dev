@@ -107,8 +107,8 @@ class DshSettings(private val scope: CoroutineScope, val client: DshBridgeClient
 
     /** Saves the whole MCP server list. */
     fun saveMcp(list: List<DshMcpServer>, onDone: (String?) -> Unit = {}) {
-        list.firstOrNull { ai.picodev.data.blender.BlenderManager.usesUvx(it.command, it.args) }?.let {
-            ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(it.command, it.args)
+        list.firstOrNull { ai.picodev.data.sculta.ScultaManager.usesUvx(it.command, it.args) }?.let {
+            ai.picodev.data.sculta.UvAutoInstaller.onMcpSaved(it.command, it.args)
         }
         save(buildJsonObject { put("mcp", JsonArray(list.map { DshJson.encodeToJsonElement(DshMcpServer.serializer(), it) })) }, onDone)
     }

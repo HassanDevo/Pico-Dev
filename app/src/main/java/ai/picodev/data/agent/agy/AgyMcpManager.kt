@@ -271,7 +271,7 @@ class AgyMcpManager(
                 command to args
             }.getOrDefault(spec.command to spec.args)
         } else spec.command to spec.args
-        ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(uvCommand, uvArgs)
+        ai.picodev.data.sculta.UvAutoInstaller.onMcpSaved(uvCommand, uvArgs)
         backendScope.launch {
             _isMcpLoading.value = true
             _mcpErrorMessage.value = null

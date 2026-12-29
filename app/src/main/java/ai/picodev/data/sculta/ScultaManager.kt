@@ -1,4 +1,4 @@
-package ai.picodev.data.blender
+package ai.picodev.data.sculta
 
 import android.content.Context
 import android.system.Os
@@ -34,58 +34,47 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.io.RandomAccessFile
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.concurrent.TimeUnit
 
 /**
- * Settings → Blender · 3D Modeling: installs Blender 4.0 with Xvfb, uv / uvx and the mcp-for-blender add-on in the
- * proot-distro Ubuntu container of the terminal, or in Pico Dev's Ubuntu chroot when that is the phone's runtime.
- * It also starts and stops the background Blender server agents talk to through `uvx mcp-for-blender`.
+ * Settings → Sculta · 3D Modeling: installs `sculta` and `sculta-mcp`, the lightweight native Rust 3D modeling engine
+ * and its stdio MCP server, next to the other Device Tools. In Pico Dev's terminal environment they go into
+ * `$PREFIX/bin`; in Pico Dev's Ubuntu chroot (when that is the phone's runtime) they go into `/usr/local/bin`.
  *
- * Nothing ships in the APK: the setup script lives in the Pico-Dev-RSS repository
- * (blender/skills/blender/scripts) and is downloaded into $PREFIX/share/picodev-blender when needed. Every install
- * step runs `blender-setup.sh <step>`, the same script the Blender skill tells agents to run.
+ * Nothing ships in the APK: the setup script lives in the Pico-Dev-RSS repository (sculta/skills/sculta/scripts) and is
+ * downloaded into `$PREFIX/share/picodev-sculta` when needed. The engine runs directly: no container, Xvfb, add-on or
+ * background server. The uv / uvx helper stays available for other MCP presets (Unity, Python) that run `uvx`.
  */
-object BlenderManager {
-    private const val TAG = "BlenderManager"
-    private const val PREFS = "blender_settings"
+object ScultaManager {
+    private const val TAG = "ScultaManager"
+    private const val PREFS = "sculta_settings"
 
     /** Where the setup files come from (owner/repo@branch). */
     const val DEFAULT_SOURCE = ReaManager.DEFAULT_SOURCE
-    private const val SCRIPTS_PATH = "blender/skills/blender/scripts"
+    private const val SCRIPTS_PATH = "sculta/skills/sculta/scripts"
     const val CONTAINER = ReaManager.CONTAINER
-    /** The port the mcp-for-blender add-on listens on. */
-    const val SERVER_PORT = 9876
     /** Where the setup files go in the Ubuntu chroot. */
-    private val CHROOT_SHARE = ChrootSetup.shareDir("picodev-blender")
+    private val CHROOT_SHARE = ChrootSetup.shareDir("picodev-sculta")
 
-    /** One part of the setup, installed by `blender-setup.sh <step>`. [needs] are installed first when missing. */
+    /** One part of the setup, installed by `sculta-setup.sh <step>`. */
     enum class Component(
         val step: String,
         private val labelText: () -> String,
         private val descriptionText: () -> String,
         val size: String
     ) {
-        UV("uv", { L.blender.manager.uvAndUvxRunner }, { L.blender.manager.uvAndUvxRunnerDescription }, "≈60 MB"),
-        BLENDER("blender", { L.blender.manager.blenderAndXvfb }, { L.blender.manager.blenderAndXvfbDescription }, "≈350 MB"),
-        ADDON("addon", { L.blender.manager.blenderMcpAddon }, { L.blender.manager.blenderMcpAddonDescription }, "<1 MB");
+        SCULTA("install", { L.sculta.manager.scultaEngineAndMcp }, { L.sculta.manager.scultaEngineAndMcpDescription }, "≈12 MB");
 
         val label: String get() = labelText()
         val description: String get() = descriptionText()
 
-        val needs: List<Component>
-            get() = when (this) {
-                UV, BLENDER -> emptyList()
-                ADDON -> listOf(UV, BLENDER)
-            }
+        val needs: List<Component> get() = emptyList()
     }
 
     data class State(
         val ready: Boolean = false,
         val bootstrapInstalled: Boolean = false,
-        /** The tools live in the Ubuntu chroot (the phone's runtime), not in the terminal's proot container. */
+        /** The tools live in the Ubuntu chroot (the phone's runtime), not in Pico Dev's own environment. */
         val chroot: Boolean = false,
         val source: String = DEFAULT_SOURCE,
         /** Version of the downloaded setup files, null when not downloaded. */
@@ -93,9 +82,8 @@ object BlenderManager {
         /** Newer setup files seen in the source, or null. */
         val filesUpdate: String? = null,
         val installed: Set<Component> = emptySet(),
-        val containerName: String? = null,
-        val blenderVersion: String? = null,
-        /** What is running (a [Component] step, "files", "batch", "doctor", "uninstall", "server-start", "server-stop", "status"). */
+        val scultaVersion: String? = null,
+        /** What is running (a [Component] step, "files", "batch", "doctor", "uninstall", "status", "uv"). */
         val task: String? = null,
         val runId: Long = 0,
         val outputHidden: Boolean = false,
@@ -114,11 +102,7 @@ object BlenderManager {
         val log: List<String> = emptyList(),
         val logTask: String? = null,
         val message: String? = null,
-        val isError: Boolean = false,
-        /** The background Blender server is listening (or its process is alive). */
-        val serverRunning: Boolean = false,
-        val serverPid: Int? = null,
-        val serverLog: String = ""
+        val isError: Boolean = false
     ) {
         val filesReady: Boolean get() = filesVersion != null
         val requiredDone: Boolean get() = Component.entries.all { it in installed }
@@ -134,7 +118,7 @@ object BlenderManager {
     @Volatile private var job: Job? = null
     @Volatile private var runInstall: ChrootInstall? = null
     @Volatile private var stopJob: Job? = null
-    private val wakeLock = ai.picodev.data.power.CpuLock("picodev:blender-setup")
+    private val wakeLock = ai.picodev.data.power.CpuLock("picodev:sculta-setup")
 
     private val http by lazy {
         OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
@@ -145,12 +129,10 @@ object BlenderManager {
     // ---------------- paths ----------------
 
     private val prefix get() = LocalEnvironmentManager.getPrefixDir(appContext)
-    private val shareDir get() = File(prefix, "share/picodev-blender")
+    private val shareDir get() = File(prefix, "share/picodev-sculta")
     private val pidFile get() = File(shareDir, ".task.pid")
-    private val serverPidFile get() = File(shareDir, "server.pid")
-    private val serverLogFile get() = File(shareDir, "server.log")
     private fun rootfs() = File(prefix, "var/lib/proot-distro/containers/$CONTAINER/rootfs")
-    val setupScriptPath: String get() = File(shareDir, "blender-setup.sh").absolutePath
+    val setupScriptPath: String get() = File(shareDir, "sculta-setup.sh").absolutePath
 
     fun init(context: Context) {
         if (::appContext.isInitialized) return
@@ -169,13 +151,12 @@ object BlenderManager {
     // ---------------- state ----------------
 
     /**
-     * Re-reads what is installed, the setup files and the server state: only local files, cheap enough to poll. In the
-     * Ubuntu chroot what is installed comes from the setup script (a root call), at most every [CHROOT_STATUS_MS]
-     * unless [force].
+     * Re-reads what is installed and the setup files: only local files, cheap enough to poll. In the Ubuntu chroot what
+     * is installed comes from the setup script (a root call), at most every [CHROOT_STATUS_MS] unless [force].
      */
     fun refresh(force: Boolean = false) = scope.launch { refreshNow(force) }
 
-    /** No su, copying or server operations from a passive Settings visit. */
+    /** No su, copying or install operations from a passive Settings visit. */
     fun refreshPage() = scope.launch { if (!_state.value.busy) refreshNow(passive = true) }
 
     fun checkEnvironment() = runTask("status") {
@@ -193,11 +174,11 @@ object BlenderManager {
     private suspend fun chrootStatus(install: ChrootInstall, force: Boolean): Map<String, String>? {
         val fresh = chrootStatusFor == install.path && System.currentTimeMillis() - chrootStatusAt < CHROOT_STATUS_MS
         if (!force && fresh) return chrootStatus
-        var status = ChrootSetup.status(appContext, install, CHROOT_SHARE, "blender-setup.sh")
+        var status = ChrootSetup.status(appContext, install, CHROOT_SHARE, "sculta-setup.sh")
         // the setup files were downloaded but never copied into this chroot (e.g. it became the runtime later)
         if (status == null && prefs.getString("files_source", _state.value.source) == _state.value.source &&
-            File(shareDir, "blender-setup.sh").exists() && copyFilesToChroot(install)) {
-            status = ChrootSetup.status(appContext, install, CHROOT_SHARE, "blender-setup.sh")
+            File(shareDir, "sculta-setup.sh").exists() && copyFilesToChroot(install)) {
+            status = ChrootSetup.status(appContext, install, CHROOT_SHARE, "sculta-setup.sh")
         }
         chrootStatus = status
         chrootStatusFor = install.path
@@ -207,7 +188,7 @@ object BlenderManager {
 
     private fun filesVersion(): String? = runCatching {
         JSONObject(File(shareDir, "files.json").readText()).optString("version").ifBlank { null }
-    }.getOrNull()?.takeIf { File(shareDir, "blender-setup.sh").exists() }
+    }.getOrNull()?.takeIf { File(shareDir, "sculta-setup.sh").exists() }
 
     /** [refreshNow] for the Ubuntu chroot: everything from the setup script's status. */
     private suspend fun refreshChroot(install: ChrootInstall, force: Boolean, passive: Boolean) {
@@ -215,10 +196,9 @@ object BlenderManager {
             else chrootStatus(install, force)
         val status = snapshot.orEmpty()
         val installed = buildSet {
-            Component.entries.filter { status[it.step] == "yes" }.forEach { add(it) }
+            Component.entries.filter { status[it.step] == "yes" || status["sculta"] == "yes" }.forEach { add(it) }
         }
         val filesVersion = filesVersion()
-        val serverPid = status["server_pid"]?.trim()?.toIntOrNull()
         _state.update {
             it.copy(
                 ready = true,
@@ -231,32 +211,13 @@ object BlenderManager {
                 previousSource = filesVersion != null && prefs.getString("files_source", it.source) != it.source,
                 filesUpdate = it.filesUpdate?.takeIf { v -> v != filesVersion },
                 installed = installed,
-                containerName = status["os"]?.ifBlank { null } ?: install.os,
-                blenderVersion = status["blender_version"]?.ifBlank { null },
-                serverRunning = status["server"] == "yes",
-                serverPid = serverPid,
-                serverLog = if (status["server"] == "yes") it.serverLog else ""
+                scultaVersion = status["sculta_version"]?.ifBlank { null }
             )
         }
     }
 
-    /**
-     * Whether the downloaded setup files know the Ubuntu chroot (the manifest lists blender-chroot). Older ones only
-     * know Termux and would run their Termux steps inside the chroot.
-     */
-    private fun filesSupportChroot(): Boolean = runCatching {
-        val arr = JSONObject(File(shareDir, "files.json").readText()).optJSONArray("files")
-        (0 until (arr?.length() ?: 0)).any { arr!!.getString(it) == "blender-chroot" }
-    }.getOrDefault(false)
-
-    private fun chrootFilesError(): String {
-        val v = runCatching { JSONObject(File(shareDir, "files.json").readText()).optString("version") }.getOrNull()?.ifBlank { null }
-        return L.blender.manager.theseSetupFilesVersionAreFrom(v ?: L.blender.manager.unknownVersion)
-    }
-
     /** The downloaded setup files, copied into the chroot's [CHROOT_SHARE] (they run there). */
     private suspend fun copyFilesToChroot(install: ChrootInstall): Boolean {
-        if (!filesSupportChroot()) return false
         val names = runCatching {
             val arr = JSONObject(File(shareDir, "files.json").readText()).optJSONArray("files")
             (0 until (arr?.length() ?: 0)).map { arr!!.getString(it) }
@@ -266,70 +227,39 @@ object BlenderManager {
         return r.ok
     }
 
-    private fun hasAddon(root: File): Boolean {
-        val base = File(root, "root/.config/blender")
-        return base.listFiles().orEmpty().any { ver ->
-            File(ver, "scripts/addons/blender_mcp.py").exists() || File(ver, "extensions/user_default/blender_mcp.py").exists()
-        }
-    }
-
-    private fun blenderConfigVersion(root: File): String? {
-        val base = File(root, "root/.config/blender")
-        return base.listFiles().orEmpty()
-            .firstOrNull { File(it, "scripts/addons/blender_mcp.py").exists() || File(it, "scripts/addons").isDirectory }
-            ?.name?.ifBlank { null }
-    }
-
-    private fun dpkgVersion(root: File, pkg: String): String? = runCatching {
-        val status = File(root, "var/lib/dpkg/status")
-        if (!status.exists()) return@runCatching null
-        status.readText().split("\n\n").firstOrNull { block ->
-            block.lineSequence().any { it.trim() == "Package: $pkg" }
-        }?.lineSequence()?.firstOrNull { it.startsWith("Version:") }
-            ?.substringAfter(':')?.trim()?.substringAfterLast(':')?.substringBefore('+')?.substringBefore('-')?.substringBefore('~')?.ifBlank { null }
-    }.getOrNull()
-
-    private fun isServerProcess(pid: Int): Boolean {
-        if (pid <= 0) return false
-        if (!File("/proc/$pid").exists()) return false
-        val cmd = runCatching { File("/proc/$pid/cmdline").readBytes().toString(Charsets.UTF_8) }.getOrNull() ?: return false
-        if (cmd.isBlank()) return false
-        return cmd.contains("start_blender_mcp") || cmd.contains("xvfb-run") || cmd.contains("Xvfb")
-    }
-
-    private fun readLocalServerLog(): String {
-        val file = serverLogFile
-        if (!file.isFile) return ""
+    private fun scultaVersion(): String? {
+        val cached = runCatching {
+            File(shareDir, "sculta.version").readText().lineSequence().firstOrNull()?.trim()
+        }.getOrNull()?.ifBlank { null }
+        if (cached != null) return cached.replace(Regex("^sculta\\s+"), "").ifBlank { null }
+        val bin = File(prefix, "bin/sculta")
+        if (!bin.canExecute()) return null
         return runCatching {
-            RandomAccessFile(file, "r").use { raf ->
-                val len = raf.length()
-                val start = (len - 8192).coerceAtLeast(0)
-                raf.seek(start)
-                val bytes = ByteArray((len - start).toInt())
-                raf.readFully(bytes)
-                bytes.toString(Charsets.UTF_8)
+            val process = ProcessBuilder(bin.absolutePath, "--version").redirectErrorStream(true).start()
+            val out = process.inputStream.bufferedReader().use { it.readText() }.lineSequence().firstOrNull()?.trim().orEmpty()
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                null
+            } else if (process.exitValue() == 0) {
+                out.replace(Regex("^sculta\\s+"), "").ifBlank { null }
+            } else null
+        }.getOrNull()?.also { v ->
+            runCatching {
+                shareDir.mkdirs()
+                File(shareDir, "sculta.version").writeText("sculta $v\n")
             }
-        }.getOrDefault("").trim()
-    }
-
-    private fun localServerPid(): Int? {
-        val pid = runCatching { serverPidFile.readText().trim().toInt() }.getOrNull() ?: return null
-        return pid.takeIf { isServerProcess(it) }
+        }
     }
 
     private suspend fun refreshNow(force: Boolean = false, passive: Boolean = false) {
         val ctx = appContext
         ChrootSetup.install()?.let { refreshChroot(it, force, passive); return }
-        val root = rootfs()
         val bin = File(prefix, "bin")
         val installed = buildSet {
-            if (File(root, "usr/local/bin/uvx").exists() && File(root, "usr/local/bin/uv").exists() &&
-                File(bin, "uvx").exists() && File(bin, "uv").exists()) add(Component.UV)
-            if (File(root, "usr/bin/blender").exists() && File(root, "usr/bin/xvfb-run").exists()) add(Component.BLENDER)
-            if (hasAddon(root)) add(Component.ADDON)
+            if (File(bin, "sculta").canExecute() && File(bin, "sculta-mcp").canExecute()) add(Component.SCULTA)
         }
         val filesVersion = filesVersion()
-        val pid = localServerPid()
+        val version = if (Component.SCULTA in installed) scultaVersion() else null
         _state.update {
             it.copy(
                 ready = true,
@@ -342,14 +272,7 @@ object BlenderManager {
                 previousSource = filesVersion != null && prefs.getString("files_source", it.source) != it.source,
                 filesUpdate = it.filesUpdate?.takeIf { v -> v != filesVersion },
                 installed = installed,
-                containerName = runCatching {
-                    File(root, "etc/os-release").readLines().firstOrNull { l -> l.startsWith(PRETTY_NAME_PREFIX) }
-                        ?.substringAfter('=')?.trim('"')
-                }.getOrNull(),
-                blenderVersion = dpkgVersion(root, "blender") ?: blenderConfigVersion(root),
-                serverRunning = pid != null,
-                serverPid = pid,
-                serverLog = readLocalServerLog()
+                scultaVersion = version
             )
         }
     }
@@ -357,7 +280,7 @@ object BlenderManager {
     // ---------------- setup files (downloaded, never bundled) ----------------
 
     @Synchronized fun setSource(source: String) {
-        check(job?.isCompleted != false) { L.blender.manager.somethingIsAlreadyRunningWaitFor }
+        check(job?.isCompleted != false) { L.sculta.manager.somethingIsAlreadyRunningWaitFor }
         val value = source.trim().ifBlank { DEFAULT_SOURCE }
         val parsed = PluginRepositories.parse(value)
         val label = if (parsed.ref.isBlank()) "${parsed.slug}@main" else parsed.label
@@ -377,13 +300,13 @@ object BlenderManager {
     fun downloadSetupFiles() = runTask("files") { fetchSetupFiles() }
 
     private suspend fun fetchSetupFiles() {
-        _state.update { it.copy(progress = L.blender.manager.readingTheFileList) }
+        _state.update { it.copy(progress = L.sculta.manager.readingTheFileList) }
         val listUrl = rawUrl("files.json")
-        appendLog(L.blender.manager.sourceSource(_state.value.source))
+        appendLog(L.sculta.manager.sourceSource(_state.value.source))
         appendLog(listUrl)
         val index = JSONObject(httpGet(listUrl))
-        val version = index.optString("version").ifBlank { throw IllegalStateException(L.blender.manager.filesJsonHasNoVersion) }
-        val files = index.optJSONArray("files") ?: throw IllegalStateException(L.blender.manager.filesJsonListsNoFiles)
+        val version = index.optString("version").ifBlank { throw IllegalStateException(L.sculta.manager.filesJsonHasNoVersion) }
+        val files = index.optJSONArray("files") ?: throw IllegalStateException(L.sculta.manager.filesJsonListsNoFiles)
         shareDir.mkdirs()
         // Partial replacements must not validate against a previous manifest.
         prefs.edit().putString("files_source", "").apply()
@@ -396,7 +319,7 @@ object BlenderManager {
                 val name = files.getString(i)
                 require(name !in setOf(".", "..") && Regex("[A-Za-z0-9._-]+").matches(name)) { L.settings.setup.badFile }
                 names += name
-                _state.update { it.copy(progress = L.blender.manager.downloadingNameIndexTotal(name, i + 1, files.length())) }
+                _state.update { it.copy(progress = L.sculta.manager.downloadingNameIndexTotal(name, i + 1, files.length())) }
                 val target = File(shareDir, name)
                 val partial = File(shareDir, "$name.part")
                 partial.writeText(httpGet(rawUrl(name)))
@@ -407,12 +330,11 @@ object BlenderManager {
             }
             currentCoroutineContext().ensureActive()
             relocateSetupFiles()
-            appendLog(L.blender.manager.setupFilesVersionInAbsolutepath(version, shareDir.absolutePath))
+            appendLog(L.sculta.manager.setupFilesVersionInAbsolutepath(version, shareDir.absolutePath))
             UbuntuSetup.checkTarget(runInstall?.path)
             runInstall?.let { install ->
-                if (!filesSupportChroot()) throw IllegalStateException(chrootFilesError())
-                if (!copyFilesToChroot(install)) throw IllegalStateException(L.blender.manager.couldNotCopyTheSetupFiles)
-                appendLog(L.blender.manager.copiedIntoTheUbuntuChrootChroot(CHROOT_SHARE))
+                if (!copyFilesToChroot(install)) throw IllegalStateException(L.sculta.manager.couldNotCopyTheSetupFiles)
+                appendLog(L.sculta.manager.copiedIntoTheUbuntuChrootChroot(CHROOT_SHARE))
             }
             currentCoroutineContext().ensureActive()
             File(shareDir, "files.json").writeText(index.toString(1))
@@ -462,21 +384,21 @@ object BlenderManager {
         return result.sortedBy { it.ordinal }
     }
 
-    /** Installs one component (and what it needs); installs it again when it is already there (repair / update). */
+    /** Installs one component; installs it again when it is already there (repair / update). */
     fun install(component: Component) = installAll(plan(listOf(component), reinstall = true), single = component)
 
     /** Installs [components] (already planned) one step after another, stopping at the first failure. */
     fun installAll(components: List<Component>, single: Component? = null) {
         if (components.isEmpty()) {
-            report(L.blender.manager.everythingSelectedIsAlreadyInstalled)
+            report(L.sculta.manager.everythingSelectedIsAlreadyInstalled)
             return
         }
         runTask(single?.step ?: "batch") {
-            // Enough storage for every part (their listed sizes, plus room for apt / downloads while they install)?
+            // Enough storage for every part (their listed sizes, plus room for downloads while they install)?
             val chroot = ChrootSetup.install()
             val needed = components.sumOf { StorageSpace.parseSize(it.size) }
             StorageSpace.shortage(chroot?.let { File(it.path) } ?: appContext.filesDir, needed + StorageSpace.MARGIN_BYTES,
-                if (components.size == 1) components[0].label else L.blender.manager.theseComponentscountParts(components.size))?.let {
+                if (components.size == 1) components[0].label else L.sculta.manager.theseComponentscountParts(components.size))?.let {
                 report(it, isError = true)
                 return@runTask
             }
@@ -490,46 +412,26 @@ object BlenderManager {
                 currentCoroutineContext().ensureActive()
                 UbuntuSetup.checkTarget(runInstall?.path)
                 _state.update { it.copy(installing = c, batchIndex = i) }
-                val label = if (components.size > 1) L.blender.manager.stepValueOfComponentscountLabel(i + 1, components.size, c.label) else c.label
+                val label = if (components.size > 1) L.sculta.manager.stepValueOfComponentscountLabel(i + 1, components.size, c.label) else c.label
                 if (!shellTask("$label…", c.step, 3600)) return@runTask
                 refreshNow(force = true)
             }
-            report(if (components.size == 1) L.blender.manager.labelInstalled(components[0].label) else L.blender.manager.installedComponentscountParts(components.size))
-            if (Component.UV in components) runCatching { onUvInstalled?.invoke() }
+            report(if (components.size == 1) L.sculta.manager.labelInstalled(components[0].label) else L.sculta.manager.installedComponentscountParts(components.size))
         }
     }
 
-    /** Stops the running step: kills the setup script and everything it started (apt, downloads, server start). */
+    /** Stops the running step: kills the setup script and everything it started (download, unpack). */
     @Synchronized fun stop() {
         if (!_state.value.busy || _state.value.stopping) return
         _state.update { it.copy(stopping = true) }
         val chroot = runInstall
         val task = _state.value.task
-        if (task !in setOf("status")) {
+        if (task != "status") {
             if (chroot != null) {
-                stopJob = scope.launch {
-                    ChrootSetup.stopScript(appContext, chroot, CHROOT_SHARE)
-                    if (task == "server-start") {
-                        // The detached server can outlive the setup-script session; best-effort stop it too.
-                        runCatching { ChrootSetup.runScript(appContext, chroot, CHROOT_SHARE, "blender-setup.sh", listOf("stop"), 30_000L) {} }
-                    }
-                }
+                stopJob = scope.launch { ChrootSetup.stopScript(appContext, chroot, CHROOT_SHARE) }
             } else {
                 val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
-                stopJob = scope.launch {
-                    if (pid != null) killTree(pid)
-                    if (task == "server-start") {
-                        val script = File(shareDir, "blender-setup.sh")
-                        if (script.exists()) {
-                            runCatching {
-                                LocalEnvironmentManager.executeCommand(
-                                    "bash '${script.absolutePath}' stop < /dev/null", appContext, timeoutSeconds = 30,
-                                    customEnv = mapOf("DEBIAN_FRONTEND" to "noninteractive")
-                                )
-                            }
-                        }
-                    }
-                }
+                stopJob = scope.launch { if (pid != null) killTree(pid) }
             }
         }
         job?.cancel()
@@ -538,78 +440,15 @@ object BlenderManager {
 
     fun runDoctor() = runTask("doctor") {
         _state.update { it.copy(doctorAt = null) }
-        val passed = shellTask(L.blender.manager.checkingTheTools, "doctor", 300)
+        val passed = shellTask(L.sculta.manager.checkingTheTools, "doctor", 300)
         _state.update { it.copy(doctorAt = System.currentTimeMillis(), doctorPassed = passed, doctorLog = it.log) }
     }
 
     fun uninstall() = runTask("uninstall") {
-        if (shellTask(L.blender.manager.removingTheBlenderTools, "uninstall", 900)) {
-            report(L.blender.manager.blenderToolsRemoved)
+        if (shellTask(L.sculta.manager.removingTheScultaTools, "uninstall", 900)) {
+            runCatching { File(shareDir, "sculta.version").delete() }
+            report(L.sculta.manager.scultaToolsRemoved)
         }
-    }
-
-    // ---------------- background server ----------------
-
-    /** Starts `xvfb-run -a blender --python ~/start_blender_mcp.py` in the background; false when port 9876 never opens. */
-    fun startServer() = runTask("server-start") {
-        if (!_state.value.filesReady) {
-            fetchSetupFiles()
-            if (_state.value.isError) return@runTask
-        }
-        if (!shellTask(L.blender.manager.startingServer, "start", 120)) return@runTask
-        if (!waitForPort(SERVER_PORT, 15_000L)) {
-            val tail = serverLogTail()
-            _state.update { it.copy(serverLog = tail) }
-            // Script already launched a detached process; stop it so we don't leak a half-started server.
-            runCatching { shellTask(L.blender.manager.stoppingServer, "stop", 30) }
-            if (tail.isNotBlank()) {
-                tail.lineSequence().forEach { appendLog(it) }
-                report(L.blender.manager.serverDidNotOpenPortWithLog(SERVER_PORT, tail.takeLast(1200)), isError = true)
-            } else {
-                report(L.blender.manager.serverDidNotOpenPort(SERVER_PORT), isError = true)
-            }
-            return@runTask
-        }
-        refreshNow(force = true)
-        report(L.blender.manager.serverStarted)
-    }
-
-    fun stopServer() = runTask("server-stop") {
-        if (!shellTask(L.blender.manager.stoppingServer, "stop", 60)) return@runTask
-        refreshNow(force = true)
-        report(L.blender.manager.serverStopped)
-    }
-
-    fun setServerRunning(running: Boolean) {
-        if (running) startServer() else stopServer()
-    }
-
-    private suspend fun waitForPort(port: Int, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            val open = withContext(Dispatchers.IO) {
-                runCatching {
-                    Socket().use { socket ->
-                        socket.connect(InetSocketAddress("127.0.0.1", port), 400)
-                        true
-                    }
-                }.getOrDefault(false)
-            }
-            if (open) return true
-            delay(350)
-        }
-        return false
-    }
-
-    private suspend fun serverLogTail(): String {
-        val install = runInstall
-        if (install != null) {
-            val r = runCatching {
-                ChrootSetup.asRoot(appContext, install, "tail -n 40 '$CHROOT_SHARE/server.log' 2>/dev/null", timeoutMs = 20_000L)
-            }.getOrNull()
-            return if (r?.ok == true) r.out.joinToString("\n").trim() else ""
-        }
-        return readLocalServerLog().lineSequence().toList().takeLast(40).joinToString("\n")
     }
 
     // ---------------- helpers ----------------
@@ -618,16 +457,16 @@ object BlenderManager {
         tryRunTask(task, quiet = false, block = block)
     }
 
-    /** Starts [task]; false when another setup is using the container (quiet: don't report it, the caller retries). */
+    /** Starts [task]; false when another setup is using the terminal or the container (quiet: don't report it). */
     @Synchronized private fun tryRunTask(task: String, quiet: Boolean, block: suspend () -> Unit): Boolean {
         if (job?.isCompleted == false) return false
-        // REA and Android Development install into the same container: two apt runs at once would wait on each other's lock
+        // REA and Android Development install into the same Ubuntu container: uv would wait on their apt lock
         if (ReaManager.state.value.busy) {
-            if (!quiet) report(L.blender.manager.reasSetupIsRunningInThe, isError = true)
+            if (!quiet) report(L.sculta.manager.reasSetupIsRunning, isError = true)
             return false
         }
         if (AndroidDevManager.state.value.busy) {
-            if (!quiet) report(L.blender.manager.androidDevSetupIsRunningInThe, isError = true)
+            if (!quiet) report(L.sculta.manager.androidDevSetupIsRunning, isError = true)
             return false
         }
         val target = ChrootSetup.install()
@@ -648,7 +487,7 @@ object BlenderManager {
             wakeLock.acquire(appContext, 3 * 60 * 60 * 1000L)
             try {
                 UbuntuSetup.checkTarget(target?.path)
-                if (task in setOf("doctor", "uninstall", "server-start", "server-stop")) {
+                if (task in setOf("doctor", "uninstall")) {
                     check(!_state.value.previousSource) { L.settings.setup.sourceChanged }
                 }
                 block()
@@ -657,7 +496,7 @@ object BlenderManager {
             } catch (e: Exception) {
                 Log.e(TAG, "$task failed", e)
                 appendLog("✗ ${e.message ?: e.javaClass.simpleName}")
-                report(e.message ?: L.blender.manager.failed, isError = true)
+                report(e.message ?: L.sculta.manager.failed, isError = true)
             } finally {
                 wakeLock.release()
                 pidFile.delete()
@@ -679,24 +518,23 @@ object BlenderManager {
     }
 
     /**
-     * The setup files are written for com.termux (/data/data/com.termux/files/…). In ai.picodev they are rewritten for
-     * this app's package, like Termux packages, else the scripts look for the container and their tools in com.termux's
-     * folder. Runs before every step too, for files downloaded before.
+     * The setup files may carry com.termux paths. In ai.picodev they are rewritten for this app's package, like Termux
+     * packages, else the scripts look for their tools in com.termux's folder. Runs before every step too.
      */
     private fun relocateSetupFiles() {
         runCatching { TermuxRelocation.relocateIfNeeded(appContext, shareDir) }
             .onFailure { Log.w(TAG, "relocating the setup files: ${it.message}") }
     }
 
-    /** Runs `blender-setup.sh <step>`, streaming its output into the log; false (and an error message) on failure. */
+    /** Runs `sculta-setup.sh <step>`, streaming its output into the log; false (and an error message) on failure. */
     private suspend fun shellTask(progress: String, step: String, timeoutSeconds: Long): Boolean {
-        val script = File(shareDir, "blender-setup.sh")
-        if (!script.exists()) throw IllegalStateException(L.blender.manager.theSetupFilesAreMissingTap)
+        val script = File(shareDir, "sculta-setup.sh")
+        if (!script.exists()) throw IllegalStateException(L.sculta.manager.theSetupFilesAreMissingTap)
         UbuntuSetup.checkTarget(runInstall?.path)
         runInstall?.let { return chrootTask(it, progress, step, timeoutSeconds) }
         relocateSetupFiles()
         _state.update { it.copy(progress = progress) }
-        appendLog("$ bash blender-setup.sh $step")
+        appendLog("$ bash sculta-setup.sh $step")
         // $$ is this shell, and exec keeps its PID for the script: Stop kills that process tree
         val command = "echo \$\$ > '${pidFile.absolutePath}'; exec bash '${script.absolutePath}' $step < /dev/null"
         val result = LocalEnvironmentManager.executeCommand(
@@ -707,24 +545,23 @@ object BlenderManager {
         if (result.exitCode != 0) {
             val last = if (_state.value.log.takeLast(40).any(StorageSpace::isOutOfSpaceLine)) StorageSpace.outOfSpaceMessage()
                 else _state.value.log.lastOrNull { it.startsWith("✗") }?.removePrefix("✗ ")
-            report(last ?: L.blender.manager.theStepStepFailedExitExitcode(step, result.exitCode), isError = true)
+            report(last ?: L.sculta.manager.theStepStepFailedExitExitcode(step, result.exitCode), isError = true)
             return false
         }
         return true
     }
 
-    /** [shellTask] in the Ubuntu chroot: the same `blender-setup.sh <step>`, run inside the chroot as root. */
+    /** [shellTask] in the Ubuntu chroot: the same `sculta-setup.sh <step>`, run inside the chroot as root. */
     private suspend fun chrootTask(install: ChrootInstall, progress: String, step: String, timeoutSeconds: Long): Boolean {
-        if (!filesSupportChroot()) throw IllegalStateException(chrootFilesError())
-        if (!copyFilesToChroot(install)) throw IllegalStateException(L.blender.manager.couldNotCopyTheSetupFiles2)
+        if (!copyFilesToChroot(install)) throw IllegalStateException(L.sculta.manager.couldNotCopyTheSetupFiles2)
         _state.update { it.copy(progress = progress) }
-        appendLog("$ bash blender-setup.sh $step   (in the Ubuntu chroot, as root)")
-        val r = ChrootSetup.runScript(appContext, install, CHROOT_SHARE, "blender-setup.sh", step.split(' ').filter { it.isNotBlank() },
+        appendLog("$ bash sculta-setup.sh $step   (in the Ubuntu chroot, as root)")
+        val r = ChrootSetup.runScript(appContext, install, CHROOT_SHARE, "sculta-setup.sh", step.split(' ').filter { it.isNotBlank() },
             timeoutSeconds * 1000) { line -> if (line.isNotBlank()) appendLog(line.trimEnd()) }
         if (!r.ok) {
             val last = if (_state.value.log.takeLast(40).any(StorageSpace::isOutOfSpaceLine)) StorageSpace.outOfSpaceMessage()
                 else _state.value.log.lastOrNull { it.startsWith("✗") }?.removePrefix("✗ ") ?: r.message().ifBlank { null }
-            report(last ?: L.blender.manager.theStepStepFailedExitExitcode(step, r.exitCode), isError = true)
+            report(last ?: L.sculta.manager.theStepStepFailedExitExitcode(step, r.exitCode), isError = true)
             return false
         }
         return true
@@ -756,31 +593,24 @@ object BlenderManager {
     private suspend fun httpGet(url: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).header("User-Agent", "PicoDev/${BuildConfig.VERSION_NAME}").build()
         http.newCall(request).execute().use { response ->
-            if (response.code == 404) throw IllegalStateException(L.blender.manager.notFoundUrlIsTheRepository(url))
-            if (!response.isSuccessful) throw IllegalStateException(L.blender.manager.downloadFailedHttpCodeUrl(response.code, url))
-            response.body?.string() ?: throw IllegalStateException(L.blender.manager.emptyResponseUrl(url))
+            if (response.code == 404) throw IllegalStateException(L.sculta.manager.notFoundUrlIsTheRepository(url))
+            if (!response.isSuccessful) throw IllegalStateException(L.sculta.manager.downloadFailedHttpCodeUrl(response.code, url))
+            response.body?.string() ?: throw IllegalStateException(L.sculta.manager.emptyResponseUrl(url))
         }
     }
 
     /**
-     * Whether an MCP server command starts `mcp-for-blender`:
-     * `uvx mcp-for-blender`, `uv tool run mcp-for-blender`, or the `mcp-for-blender` command itself.
+     * Whether an MCP server command starts the native `sculta-mcp` server:
+     * `sculta-mcp`, `/path/to/sculta-mcp`, `/path/to/sculta-mcp --root <dir>`.
      */
-    fun isBlenderMcpCommand(command: String?, args: List<String>?): Boolean {
+    fun isScultaMcpCommand(command: String?, args: List<String>?): Boolean {
         val cmd = command?.trim().orEmpty()
         if (cmd.isEmpty()) return false
         val name = cmd.substringAfterLast('/').substringAfterLast('\\')
-        val list = args.orEmpty().map { it.trim() }
-        if (name == "mcp-for-blender") return true
-        if (name == "uvx") return list.firstOrNull() == "mcp-for-blender"
-        if (name == "uv") {
-            val tool = list.firstOrNull() == "tool"
-            return tool && list.getOrNull(1) == "run" && list.getOrNull(2) == "mcp-for-blender"
-        }
-        return false
+        return name == "sculta-mcp"
     }
 
-    // ---------------- uv / uvx for MCP servers ----------------
+    // ---------------- uv / uvx for other MCP servers ----------------
 
     @Volatile private var uvJob: Job? = null
     /** Called after uv / uvx are installed so agents can retry local MCP servers that failed without them. */
@@ -794,10 +624,10 @@ object BlenderManager {
     }
 
     /**
-     * Makes sure uv / uvx are available for MCP servers that run `uvx …` (Blender, Unity, the recommended Python
-     * presets). Runs the same `blender-setup.sh uv` step as Settings → Blender: uv / uvx in Ubuntu and the Termux
-     * wrapper that runs it inside the container. No-op when they are already installed, when the Ubuntu container is
-     * missing, or (with [ifConfigured]) when no saved agent MCP server uses uvx. Works in the background.
+     * Makes sure uv / uvx are available for MCP servers that run `uvx …` (Unity, the recommended Python presets).
+     * Runs the `uv` step of sculta-setup.sh: uv / uvx in Ubuntu and the Termux wrapper that runs it inside the container
+     * (or in Pico Dev's Ubuntu chroot). No-op when they are already installed, when the Ubuntu container is missing, or
+     * (with [ifConfigured]) when no saved agent MCP server uses uvx. Works in the background.
      */
     @Synchronized fun ensureUv(context: Context, ifConfigured: Boolean = false) {
         init(context)
@@ -806,7 +636,7 @@ object BlenderManager {
             if (ifConfigured && !configuredAgentsUseUvx(LocalEnvironmentManager.getHomeDir(appContext))) return@launch
             if (uvInstalled()) return@launch
             if (ChrootSetup.install() == null && !File(rootfs(), "usr/bin/apt-get").exists()) return@launch
-            // another setup (Blender, REA, Android Development) may be using the container: wait for it quietly
+            // another setup (REA, Android Development) may be using the container: wait for it quietly
             var waited = 0L
             while (true) {
                 if (uvInstalled()) return@launch
@@ -820,12 +650,12 @@ object BlenderManager {
                     continue
                 }
                 val started = tryRunTask("uv", quiet = true) {
-                    if (!_state.value.filesReady || (ChrootSetup.install() != null && !filesSupportChroot())) {
+                    if (!_state.value.filesReady) {
                         fetchSetupFiles()
                         if (_state.value.isError) return@tryRunTask
                     }
-                    if (shellTask(L.blender.manager.uvAndUvxRunner, "uv", 1800)) {
-                        report(L.blender.manager.labelInstalled(Component.UV.label))
+                    if (shellTask(L.sculta.manager.uvAndUvxRunner, "uv", 1800)) {
+                        report(L.sculta.manager.labelInstalled(L.sculta.manager.uvAndUvxRunner))
                         runCatching { onUvInstalled?.invoke() }
                     }
                 }
@@ -872,6 +702,4 @@ object BlenderManager {
             }.getOrDefault(false)
         }
     }
-
-    private const val PRETTY_NAME_PREFIX = "PRETTY_NAME="
 }

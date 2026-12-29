@@ -182,8 +182,8 @@ fun recommendedText(key: String): String = when (key) {
     "settings.recommended.mcp.chromeDevToolsHint" -> L.settings.recommended.mcp.chromeDevToolsHint
     "settings.recommended.mcp.godot" -> L.settings.recommended.mcp.godot
     "settings.recommended.mcp.godotHint" -> L.settings.recommended.mcp.godotHint
-    "settings.recommended.mcp.blender" -> L.settings.recommended.mcp.blender
-    "settings.recommended.mcp.blenderHint" -> L.settings.recommended.mcp.blenderHint
+    "settings.recommended.mcp.sculta" -> L.settings.recommended.mcp.sculta
+    "settings.recommended.mcp.scultaHint" -> L.settings.recommended.mcp.scultaHint
     "settings.recommended.mcp.unity" -> L.settings.recommended.mcp.unity
     "settings.recommended.mcp.unityHint" -> L.settings.recommended.mcp.unityHint
     else -> key

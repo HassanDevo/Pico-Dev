@@ -1,4 +1,4 @@
-package ai.picodev.data.blender
+package ai.picodev.data.sculta
 
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
@@ -7,7 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Keeps uv / uvx available for MCP servers that run `uvx …` (Blender, Unity, the recommended Python presets).
+ * Keeps uv / uvx available for MCP servers that run `uvx …` (Unity, the recommended Python presets).
  * [onMcpSaved] is called when an agent's MCP server is saved; the app start and the local bridge start call
  * [ensureIfConfigured] so existing uvx servers get uv / uvx after an update or reset too. When uv / uvx finish
  * installing, agents that are already running are asked to reload their MCP servers.
@@ -17,7 +17,7 @@ object UvAutoInstaller {
     @Volatile private var appContext: Context? = null
 
     init {
-        BlenderManager.onUvInstalled = { refreshAgents() }
+        ScultaManager.onUvInstalled = { refreshAgents() }
     }
 
     fun init(context: Context) {
@@ -26,15 +26,15 @@ object UvAutoInstaller {
 
     /** Starts installing uv / uvx in the background when [command] needs uvx. */
     fun onMcpSaved(command: String?, args: List<String>? = null) {
-        if (!BlenderManager.usesUvx(command, args)) return
+        if (!ScultaManager.usesUvx(command, args)) return
         val ctx = appContext ?: return
-        BlenderManager.ensureUv(ctx)
+        ScultaManager.ensureUv(ctx)
     }
 
     /** Installs uv / uvx when a saved agent MCP server uses uvx and they are missing. */
     fun ensureIfConfigured(context: Context) {
         init(context)
-        BlenderManager.ensureUv(context, ifConfigured = true)
+        ScultaManager.ensureUv(context, ifConfigured = true)
     }
 
     private fun refreshAgents() {

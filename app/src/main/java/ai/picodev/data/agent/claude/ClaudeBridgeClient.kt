@@ -308,7 +308,7 @@ class ClaudeBridgeClient(
 
     suspend fun addMcpServer(req: ClaudeMcpAddRequest): Result<ClaudeCommandOutput> =
         post<ClaudeCommandOutput>("/mcp", ClaudeJson.encodeToString(req)).onSuccess {
-            ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(req.command, req.args)
+            ai.picodev.data.sculta.UvAutoInstaller.onMcpSaved(req.command, req.args)
         }
 
     internal suspend fun updateMcpDeviceId(req: ClaudeMcpAddRequest, deviceId: String): Result<Unit> = runCatching {

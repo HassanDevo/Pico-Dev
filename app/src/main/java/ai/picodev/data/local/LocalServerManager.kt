@@ -588,7 +588,7 @@ object LocalServerManager {
         // `rish` (Shizuku) in the terminal, and the local server's port/key it reads
         ai.picodev.data.adb.DeviceAccess.ensureTerminalCommands(appContext)
         // uv / uvx when a saved MCP server needs it (no-op when already installed or no uvx server is saved)
-        ai.picodev.data.blender.UvAutoInstaller.ensureIfConfigured(appContext)
+        ai.picodev.data.sculta.UvAutoInstaller.ensureIfConfigured(appContext)
         // after an app update the package hooks and the dpkg wrapper are refreshed here too, not only in a new terminal
         TermuxRelocation.ensurePackageHooks(appContext)
         // termux-* commands: Pico Dev's dispatcher; then the default packages (termux-api, which provides the commands, and ripgrep)

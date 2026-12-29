@@ -400,7 +400,7 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name"))
             .put(OpenCodeJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)).build())).obj()
         if (o.bool("success") != true) error(o.str("error") ?: "Could not add the MCP server")
-    }.onSuccess { ai.picodev.data.blender.UvAutoInstaller.onMcpSaved(command.firstOrNull(), command.drop(1)) }
+    }.onSuccess { ai.picodev.data.sculta.UvAutoInstaller.onMcpSaved(command.firstOrNull(), command.drop(1)) }
 
     suspend fun removeMcp(name: String): Result<Unit> = runCatching {
         val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name")).delete().build())).obj()

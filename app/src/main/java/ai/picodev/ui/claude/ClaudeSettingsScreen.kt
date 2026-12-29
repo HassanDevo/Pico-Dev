@@ -105,7 +105,7 @@ fun ClaudeSettingsScreen(
     page: ClaudeSettingsPage,
     onOpenRea: () -> Unit = {},
     onOpenReaGroups: () -> Unit = {},
-    onOpenBlender: () -> Unit = {},
+    onOpenSculta: () -> Unit = {},
     onDefaults: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -136,7 +136,7 @@ fun ClaudeSettingsScreen(
             ClaudeSettingsPage.DEFAULTS -> DefaultsPage(deps)
             ClaudeSettingsPage.PROVIDERS -> ProvidersPage(deps)
             ClaudeSettingsPage.PERMISSIONS -> PermissionsPage(deps)
-            ClaudeSettingsPage.MCP -> ClaudeMcpPage(deps, onOpenRea, onOpenReaGroups, onOpenBlender)
+            ClaudeSettingsPage.MCP -> ClaudeMcpPage(deps, onOpenRea, onOpenReaGroups, onOpenSculta)
             ClaudeSettingsPage.PLUGINS -> Unit
             ClaudeSettingsPage.SKILLS -> ai.picodev.ui.settings.AgentSkillsPanel(ai.picodev.domain.model.AgentKind.CLAUDE)
             ClaudeSettingsPage.MEMORY -> MemoryPage(deps)

@@ -693,7 +693,7 @@ internal object McpServerIcons {
         "playwright" to McpIconVisual(Playwright, Color(0xFF4ADE80)),
         "chrome-devtools" to McpIconVisual(ChromeDevTools, Color(0xFF60A5FA)),
         "godot" to McpIconVisual(Godot, Color(0xFF38BDF8)),
-        "blender" to McpIconVisual(Icons.Outlined.ViewInAr, Color(0xFF60A5FA)),
+        "sculta" to McpIconVisual(Icons.Outlined.ViewInAr, Color(0xFF60A5FA)),
         "unity" to McpIconVisual(Unity, Color(0xFFE2E8F0)),
     )
 
@@ -745,7 +745,7 @@ internal object McpServerIcons {
         val pstack = McpIconVisual(PStack, Color(0xFFF472B6))
         val contextMode = McpIconVisual(ContextMode, Color(0xFF34D399))
         val rea = McpIconVisual(Rea, Color(0xFFF472B6))
-        val blender = McpIconVisual(Icons.Outlined.ViewInAr, accents[0])
+        val sculta = McpIconVisual(Icons.Outlined.ViewInAr, accents[0])
         return when {
             key == "extension-android-dev" || key == "android-dev" || probe.contains("extension=android-dev") -> androidDev
             key == "extension-browser-skill" || key == "browser-skill" ||
@@ -776,7 +776,7 @@ internal object McpServerIcons {
             key == "language-mcp" || key == "language" || probe.contains("/language") -> language
             key == "pet-mcp" || key == "pet" || key == "pets" || probe.contains("/pet") -> pets
             key == "stitch" || probe.contains("stitch.googleapis.com") -> stitch
-            key == "blender" || probe.contains("mcp-for-blender") -> blender
+            key == "sculta" || probe.contains("sculta-mcp") -> sculta
             else -> null
         }
     }
@@ -810,7 +810,7 @@ internal object McpServerIcons {
             key.contains("playwright") || probe.contains("playwright") -> "playwright"
             key.contains("godot") || probe.contains("godot") -> "godot"
             key.contains("unity") || probe.contains("mcp-for-unity") || probe.contains("mcpforunity") -> "unity"
-            key.contains("blender") || probe.contains("mcp-for-blender") -> "blender"
+            key.contains("sculta") || probe.contains("sculta-mcp") -> "sculta"
             else -> null
         }
         return id?.let { recommendedVisuals[it] }

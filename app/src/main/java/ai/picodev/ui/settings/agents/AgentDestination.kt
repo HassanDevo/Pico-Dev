@@ -25,7 +25,7 @@ internal fun AgentDestination(
     val section = route.section
     val rea = { nav.openPrerequisite(REA) }
     val groups = { nav.openPrerequisite(REA_GROUPS) }
-    val blender = { nav.openPrerequisite(BLENDER) }
+    val sculta = { nav.openPrerequisite(SCULTA) }
     val owner = remember(visit.id, nav) { AgentEditor(visit.id, nav) }
     CompositionLocalProvider(LocalAgentEditor provides owner) {
         when (section) {
@@ -81,12 +81,12 @@ internal fun AgentDestination(
             COMMANDS, AGY_RULES, AGY_PROJECTS, AGY_APPROVAL -> AgentPermissions(vm, section, nav::open)
             CLAUDE_PAGE -> {
                 val deps = remember(vm) { ClaudeSettingsDeps(vm.claudeAccount, vm.claudeConfig, vm.claudeBackend, vm.claudePrefs) }
-                ClaudeSettingsScreen(deps, (route as SettingsRoute.Claude).page, rea, groups, blender,
+                ClaudeSettingsScreen(deps, (route as SettingsRoute.Claude).page, rea, groups, sculta,
                     onDefaults = { nav.open(SettingsRoute.Claude(ai.picodev.ui.claude.ClaudeSettingsPage.DEFAULTS)) })
             }
-            OPENCODE_PAGE -> OpenCodeSettingsScreen(vm.openCodeBackend, (route as SettingsRoute.OpenCode).page, rea, groups, blender)
-            CODEX_PAGE -> CodexSettingsScreen(vm.codexBackend, (route as SettingsRoute.Codex).page, rea, groups, blender)
-            DSH_PAGE -> DshSettingsScreen(vm.dshBackend, (route as SettingsRoute.Dsh).page, rea, groups, blender)
+            OPENCODE_PAGE -> OpenCodeSettingsScreen(vm.openCodeBackend, (route as SettingsRoute.OpenCode).page, rea, groups, sculta)
+            CODEX_PAGE -> CodexSettingsScreen(vm.codexBackend, (route as SettingsRoute.Codex).page, rea, groups, sculta)
+            DSH_PAGE -> DshSettingsScreen(vm.dshBackend, (route as SettingsRoute.Dsh).page, rea, groups, sculta)
             else -> error("Unexpected agent section $section")
         }
     }

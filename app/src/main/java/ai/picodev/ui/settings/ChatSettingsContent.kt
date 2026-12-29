@@ -78,7 +78,7 @@ internal fun ChatSettingsContent(
     }
     val jarvisChecks = remember { mutableStateMapOf<ai.picodev.domain.model.AgentKind, Boolean>() }
     var reaPresetVisit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
-    var blenderPresetVisit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+    var scultaPresetVisit by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
     SettingsScreen(launch, access, {
         val servers = vm.mcpServers.homeValue()
         remember(servers) { servers.map { it.name } }
@@ -93,7 +93,7 @@ internal fun ChatSettingsContent(
         val groups = { nav.openPrerequisite(REA_GROUPS) }
         val adb = { nav.open(ADB_CONNECT) }
         val plugins = { nav.open(WEBVIEW_EXTENSIONS) }
-        SettingsDestination(route, vm.authPreferences, access.remote, reaPresetVisit == visit.id, blenderPresetVisit == visit.id, agentStatuses, nav::openPrerequisite) { destination, chroot ->
+        SettingsDestination(route, vm.authPreferences, access.remote, reaPresetVisit == visit.id, scultaPresetVisit == visit.id, agentStatuses, nav::openPrerequisite) { destination, chroot ->
             when (destination) {
                 TERMUX_ONLY -> if (section == BACKUPS && access.allows(UBUNTU_BACKUP)) {
                     UbuntuBackupLink { nav.open(UBUNTU_BACKUP) }
@@ -244,12 +244,12 @@ internal fun ChatSettingsContent(
                             if (nav.current == target && nav.visit.id > from) reaPresetVisit = nav.visit.id
                         }
                     }, onOpenGroups = groups, onOpenAdbConnect = adb, onOpenPlugins = plugins)
-                BLENDER -> BlenderScreen(bg, border,
+                SCULTA -> ScultaScreen(bg, border,
                     agentLinks = {
                         SetupAgents(access) { target ->
                             val from = nav.visit.id
                             nav.open(target)
-                            if (nav.current == target && nav.visit.id > from) blenderPresetVisit = nav.visit.id
+                            if (nav.current == target && nav.visit.id > from) scultaPresetVisit = nav.visit.id
                         }
                     }, onOpenTerminalSetup = { nav.open(TERMINAL) })
                 ANDROID_DEV -> AndroidDevScreen(bg, border, onOpenTerminalSetup = { nav.open(TERMINAL) }, onOpenAdbConnect = adb, onOpenPlugins = plugins)
@@ -282,7 +282,7 @@ private fun SettingsDestination(
     prefs: AuthPreferences,
     remote: Boolean,
     openReaPreset: Boolean,
-    openBlenderPreset: Boolean,
+    openScultaPreset: Boolean,
     statuses: List<AgentStatusEntry>,
     openSetup: (SettingsSection) -> Unit,
     render: @Composable (SettingsSection, Boolean) -> Unit
@@ -297,7 +297,7 @@ private fun SettingsDestination(
     val target = if (section.termuxOnly && chroot) TERMUX_ONLY else section
     CompositionLocalProvider(
         LocalReaPreset provides openReaPreset,
-        LocalBlenderPreset provides openBlenderPreset,
+        LocalScultaPreset provides openScultaPreset,
         LocalToolStatuses provides statuses,
         LocalToolSetup provides openSetup
     ) {
@@ -311,7 +311,7 @@ private fun SettingsDestination(
             MESSAGE_QUEUE, STEM_RENDERING, STEM_BUNDLE, STEM_INSTRUCTIONS, CHAT_NAVIGATION, THEMES, TEXT_SIZE, GLASS_MOTION, CHAT_WALLPAPER, CUSTOM_FONTS, APPEARANCE, FLOATING_PILLS, TERMUX_SUPPORT, TERMUX_API, TERMINAL,
             TERMINAL_TEXT, TERMINAL_SESSIONS, TERMINAL_KEYBOARD, TERMINAL_KEYS,
             TERMINAL_CONNECTION, TERMINAL_GESTURES, TERMINAL_LINUX, X11_DESKTOP,
-            LANGUAGE, LANGUAGE_TEXTS, PETS, MY_PETS, PET_ADD, PET_BEHAVIOR, PET_OUTSIDE, PET_POWER, PET_EDIT, PET_STORE, BLENDER, REA, REA_GROUPS, ANDROID_DEV, ANDROID_AUTOMATION, NETWORK_INTERCEPTOR, ADB_CONNECT, SERVERS, OPENCODE_PAGE,
+            LANGUAGE, LANGUAGE_TEXTS, PETS, MY_PETS, PET_ADD, PET_BEHAVIOR, PET_OUTSIDE, PET_POWER, PET_EDIT, PET_STORE, SCULTA, REA, REA_GROUPS, ANDROID_DEV, ANDROID_AUTOMATION, NETWORK_INTERCEPTOR, ADB_CONNECT, SERVERS, OPENCODE_PAGE,
             JARVIS, JARVIS_AGENT, JARVIS_PERSONALITY, JARVIS_SETUP,
             JARVIS_WAKE, JARVIS_LISTEN, JARVIS_VOICE, JARVIS_TASKS,
             JARVIS_APPROVALS, JARVIS_SCREEN, JARVIS_CHAT, JARVIS_SEND,

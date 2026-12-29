@@ -13,36 +13,36 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import ai.picodev.data.blender.BlenderManager
+import ai.picodev.data.sculta.ScultaManager
 import ai.picodev.i18n.L
 
 /**
- * The Blender preset of every agent's MCP settings (Antigravity, Claude Code, OpenCode, Codex, DeepSeek Harness):
- * adds or updates a local stdio server that runs `uvx mcp-for-blender` and connects to the background Blender
- * server on this phone (port 9876).
+ * The Sculta preset of every agent's MCP settings (Antigravity, Claude Code, OpenCode, Codex, DeepSeek Harness):
+ * adds or updates a local stdio server that runs the native `sculta-mcp --root <project folder>` binary.
  *
- * Agent-neutral: [existing] are this agent's Blender server names, [takenNames] all its server names.
+ * Agent-neutral: [existing] are this agent's Sculta server names, [takenNames] all its server names.
  * [canReplace]: the agent can update a server in place (otherwise an existing name must be removed first).
  */
 @Composable
-internal fun BlenderServerDialog(
+internal fun ScultaServerDialog(
     agent: String,
     existing: Set<String>,
     takenNames: Set<String>,
     canReplace: Boolean,
     onDismiss: () -> Unit,
     onSave: (name: String) -> Unit,
-    onOpenBlender: (() -> Unit)? = null
+    onOpenSculta: (() -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     if (LocalSettingsReady.current) LaunchedEffect(Unit) {
-        BlenderManager.init(context)
-        BlenderManager.refreshPage().join()
+        ScultaManager.init(context)
+        ScultaManager.refreshPage().join()
     }
-    val state by BlenderManager.state.collectAsState()
-    // A free name for a new Blender server (a user can add more than one for different scenes/setups)
+    val state by ScultaManager.state.collectAsState()
+    val root = ai.picodev.ui.settings.toolProject() ?: "/storage/emulated/0"
+    // A free name for a new Sculta server (a user can add more than one for different projects)
     var name by rememberSaveable {
-        mutableStateOf(generateSequence(1) { it + 1 }.map { if (it == 1) "blender" else "blender-$it" }.first { it !in takenNames })
+        mutableStateOf(generateSequence(1) { it + 1 }.map { if (it == 1) "sculta" else "sculta-$it" }.first { it !in takenNames })
     }
     var changed by rememberSaveable { mutableStateOf(false) }
     val nameError = when {
@@ -55,27 +55,27 @@ internal fun BlenderServerDialog(
     val dismiss = toolDismiss(changed, close = onDismiss)
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(L.settings.blenderServer.addToAgent(agent)) },
+        title = { Text(L.settings.scultaServer.addToAgent(agent)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!state.usable) {
-                    Text(L.settings.blenderServer.notSetUp, fontSize = 12.5.sp, color = Amber)
-                    if (onOpenBlender != null) OutlinedButton(onClick = onOpenBlender) { Text(L.settings.blenderServer.openSetup) }
+                    Text(L.settings.scultaServer.notSetUp, fontSize = 12.5.sp, color = Amber)
+                    if (onOpenSculta != null) OutlinedButton(onClick = onOpenSculta) { Text(L.settings.scultaServer.openSetup) }
                 }
                 if (ai.picodev.data.preferences.AuthPreferences.currentRemoteMode) {
-                    Text(L.settings.blenderServer.remoteMode, fontSize = 12.5.sp, color = Amber)
+                    Text(L.settings.scultaServer.remoteMode, fontSize = 12.5.sp, color = Amber)
                 }
                 OutlinedTextField(
                     value = name, onValueChange = { changed = true; name = it.trim() }, singleLine = true,
-                    label = { Text(L.settings.blenderServer.serverName) }, isError = nameError != null,
-                    supportingText = { Text(nameError ?: L.settings.blenderServer.serverNameHint) },
+                    label = { Text(L.settings.scultaServer.serverName) }, isError = nameError != null,
+                    supportingText = { Text(nameError ?: L.settings.scultaServer.serverNameHint) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text(L.settings.blenderServer.command, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Mono("uvx mcp-for-blender")
-                Hint(L.settings.blenderServer.description)
-                if (state.usable && !state.serverRunning) Hint(L.settings.blenderServer.serverNotRunning)
+                Text(L.settings.scultaServer.command, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Mono("sculta-mcp --root $root")
+                Hint(L.settings.scultaServer.rootHint)
+                Hint(L.settings.scultaServer.description)
             }
         },
         confirmButton = {

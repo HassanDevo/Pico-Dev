@@ -89,10 +89,10 @@ fun CodexSettingsScreen(
     page: CodexSettingsPage = CodexSettingsPage.ACCOUNT,
     onOpenRea: () -> Unit = {},
     onOpenReaGroups: () -> Unit = {},
-    onOpenBlender: () -> Unit = {}
+    onOpenSculta: () -> Unit = {}
 ) {
     if (page == CodexSettingsPage.MCP) {
-        CodexMcpPage(backend, onOpenRea, onOpenReaGroups, onOpenBlender)
+        CodexMcpPage(backend, onOpenRea, onOpenReaGroups, onOpenSculta)
         return
     }
     if (page == CodexSettingsPage.PLUGINS) {

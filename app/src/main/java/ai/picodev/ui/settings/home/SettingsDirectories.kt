@@ -101,9 +101,9 @@ internal fun SettingsDirectory(
                 link(ANDROID_AUTOMATION, Icons.Outlined.TouchApp)),
             L.settings.setup.development to buildList {
                 add(SettingsRowItem(
-                    { Icon(painterResource(R.drawable.ic_blender_tool), null, tint = Color.Unspecified, modifier = it) },
-                    BLENDER.title, id = BLENDER.name
-                ) { open(SettingsRoute.of(BLENDER)) })
+                    { Icon(painterResource(R.drawable.ic_tool_sculta), null, tint = Color.Unspecified, modifier = it) },
+                    SCULTA.title, id = SCULTA.name
+                ) { open(SettingsRoute.of(SCULTA)) })
                 add(link(REA, Icons.Outlined.BugReport))
                 if (access.allows(ANDROID_DEV)) add(link(ANDROID_DEV, Icons.Outlined.Android))
                 add(link(NETWORK_INTERCEPTOR, Icons.Outlined.NetworkCheck))
