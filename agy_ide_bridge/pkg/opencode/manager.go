@@ -242,11 +242,13 @@ func (m *Manager) activeProxyEnv() ([]string, bool) {
 		if len(value) >= 2 && (value[0] == '\'' && value[len(value)-1] == '\'' || value[0] == '"' && value[len(value)-1] == '"') {
 			value = value[1 : len(value)-1]
 		}
-		if !isProxyEnvVar(key) {
+		if !isProxyEnvVar(key) || strings.EqualFold(key, "NO_PROXY") {
 			continue
 		}
 		env = append(env, key+"="+value)
 	}
+	// Local bridge/socket traffic must never go through the external proxy.
+	env = append(env, "NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost")
 	return env, true
 }
 

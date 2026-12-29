@@ -189,8 +189,8 @@ internal object OpenCodeQuotaReset {
             echo "# Pico Dev active proxy: no healthy public proxy, using a direct connection"
             echo "# rotated: ${'$'}(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)"
             echo "unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy"
-            echo "export NO_PROXY='localhost,127.0.0.1,::1'"
-            echo "export no_proxy='localhost,127.0.0.1,::1'"
+            echo "export NO_PROXY='127.0.0.1,localhost'"
+            echo "export no_proxy='127.0.0.1,localhost'"
           } > "${'$'}tmp" && mv -f "${'$'}tmp" "${'$'}OUT"
           chmod 600 "${'$'}OUT" 2>/dev/null
         }
@@ -205,8 +205,8 @@ internal object OpenCodeQuotaReset {
             echo "export http_proxy='${'$'}url'"
             echo "export https_proxy='${'$'}url'"
             echo "unset ALL_PROXY all_proxy"
-            echo "export NO_PROXY='localhost,127.0.0.1,::1'"
-            echo "export no_proxy='localhost,127.0.0.1,::1'"
+            echo "export NO_PROXY='127.0.0.1,localhost'"
+            echo "export no_proxy='127.0.0.1,localhost'"
           } > "${'$'}tmp" && mv -f "${'$'}tmp" "${'$'}OUT"
           chmod 600 "${'$'}OUT" 2>/dev/null
         }
