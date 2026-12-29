@@ -192,8 +192,13 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 		env = append(env, "LD_AUDIT="+shim)
 	}
 	hasTmp := false
+	proxyEnv, hasProxyFile := m.activeProxyEnv()
 	for _, e := range os.Environ() {
 		if prefix != "" && strings.HasPrefix(e, "LD_PRELOAD=") || shim != "" && strings.HasPrefix(e, "LD_AUDIT=") {
+			continue
+		}
+		// The app's Red button quota reset rotates the proxy: replace inherited proxy variables with the persisted ones.
+		if hasProxyFile && isProxyEnvVar(strings.SplitN(e, "=", 2)[0]) {
 			continue
 		}
 		if strings.HasPrefix(e, "TMPDIR=") && len(e) > len("TMPDIR=") {
@@ -201,12 +206,56 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 		}
 		env = append(env, e)
 	}
+	env = append(env, proxyEnv...)
 	// Android has no /tmp; OpenCode keeps its temp files in $TMPDIR
 	if !hasTmp && prefix != "" {
 		env = append(env, "TMPDIR="+filepath.Join(prefix, "tmp"))
 	}
 	cmd.Env = env
 	return cmd, nil
+}
+
+// activeProxyEnv reads the proxy environment written by the app's Red button quota reset
+// (~/.config/picodev/active_proxy.env). Its exported entries replace inherited proxy variables; a direct-connection
+// fallback file only exports NO_PROXY, so dropping the inherited proxies makes OpenCode go direct.
+func (m *Manager) activeProxyEnv() ([]string, bool) {
+	data, err := os.ReadFile(filepath.Join(m.HomeDir, ".config", "picodev", "active_proxy.env"))
+	if err != nil {
+		return nil, false
+	}
+	var env []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, "export ")
+		if !ok {
+			continue
+		}
+		key, value, ok := strings.Cut(rest, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" {
+			continue
+		}
+		if len(value) >= 2 && (value[0] == '\'' && value[len(value)-1] == '\'' || value[0] == '"' && value[len(value)-1] == '"') {
+			value = value[1 : len(value)-1]
+		}
+		if !isProxyEnvVar(key) {
+			continue
+		}
+		env = append(env, key+"="+value)
+	}
+	return env, true
+}
+
+func isProxyEnvVar(key string) bool {
+	switch strings.ToUpper(key) {
+	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+		return true
+	}
+	return false
 }
 
 // Version runs `opencode --version` (cached until the binary changes).

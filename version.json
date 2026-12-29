@@ -1,12 +1,12 @@
 {
-  "version_code": 180,
-  "version_name": "1.7.1",
+  "version_code": 182,
+  "version_name": "1.7.3",
   "min_supported_version_code": 1,
   "changelog": [
-    "Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session",
-    "Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot)",
-    "Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset",
-    "Deep Reset now also clears OpenCode auth/state/cache leftovers"
+    "Green quick-action button: clean minimal 2-second app restart (AlarmManager relaunch + exit); projects, chats and Linux rootfs stay untouched",
+    "Red quick-action button: OpenCode quota reset & failover - stops OpenCode, clears only auth/state/cache (keeps opencode.db chat history, projects and binaries), and rotates a fresh public proxy with a 3-second health check (direct connection fallback)",
+    "Red quick-action button: merges a GitHub Models backup provider (DeepSeek-R1, DeepSeek-V3, gpt-4o, Llama-3.3-70B-Instruct; GITHUB_TOKEN) into ~/.config/opencode/opencode.json and cleanly stops bridge, SSH and agent processes",
+    "OpenCode launcher and local bridge apply the rotated proxy environment from ~/.config/picodev/active_proxy.env on next launch"
   ],
   "is_critical": false
 }
