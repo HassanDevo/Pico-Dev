@@ -7,13 +7,34 @@ edit it by hand.
 For what the app can do today, see the [README](README.md) and the [docs](https://HassanDevo.github.io/Pico-Dev/docs/). The whole
 documentation as one text file, for AI tools: [llms-full.txt](https://HassanDevo.github.io/Pico-Dev/llms-full.txt).
 
-## 1.8.0 · 2026-12-27
+## 1.7.2 · 2026-12-29
 
-1. Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot)
-2. Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset
-3. On-demand Blender setup scripts downloaded from Pico-Dev-RSS with update checks and per-part install/doctor controls
+1. Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session
+2. Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot)
+3. Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset
+4. Deep Reset now also clears OpenCode auth/state/cache leftovers
 
-## 1.7.1 · 2026-12-27
+## 1.7.1 · 2026-12-29
+
+1. Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session
+2. Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot)
+3. Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset
+4. Deep Reset now also clears OpenCode auth/state/cache leftovers
+
+## 1.7.2 · 2026-12-29
+
+1. Deep Reset: rotate guest identity, local bridge/session tokens and local ports, and clear caches/temp data
+2. Deep Reset now rotates a fresh User-Agent and X-Client-ID / X-Device-Fingerprint headers across agent and bridge HTTP requests, evicts connection pools, and clears OpenCode auth/state/cache leftovers
+3. Blender · 3D Modeling device tool with uv/uvx, Blender + Xvfb, MCP add-on and background server on port 9876
+
+## 1.7.1 · 2026-12-29
+
+1. Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session
+2. Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot)
+3. Start/stop a background Blender MCP server on localhost:9876 and connect it to Antigravity, Claude Code, Codex, OpenCode or DeepSeek Harness with the Blender MCP preset
+4. Deep Reset now also clears OpenCode auth/state/cache leftovers
+
+## 1.7.0 · 2026-12-27
 
 1. Deep Reset: rotate guest identity, local bridge/session tokens and local ports, clear caches/temp data, and reinitialize a fresh guest session
 2. Blender · 3D Modeling device tool: set up Blender 4.0 + Xvfb, uv/uvx and the Blender MCP Addon in Ubuntu (Termux proot or rooted chroot)
