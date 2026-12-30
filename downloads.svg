@@ -18,21 +18,21 @@
             }
            </style>
 <rect class="bg" width="100%" height="100%" rx="14"/>
-<text x="30" y="43" class="heading" text-anchor="start">329 total release downloads</text>
-<text x="870" y="43" class="muted" text-anchor="end">29 Dec 2026 UTC</text>
-<text x="114" y="83" class="muted" text-anchor="end">329</text>
+<text x="30" y="43" class="heading" text-anchor="start">341 total release downloads</text>
+<text x="870" y="43" class="muted" text-anchor="end">30 Dec 2026 UTC</text>
+<text x="114" y="83" class="muted" text-anchor="end">341</text>
 <rect class="track" x="130" y="78" width="738" height="1"/>
 <text x="114" y="203" class="muted" text-anchor="end">66</text>
 <rect class="track" x="130" y="198" width="738" height="1"/>
-<polyline class="trend" points="130.0,198.0 253.0,176.1 376.0,157.4 499.0,135.9 622.0,122.7 745.0,89.0 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<polyline class="trend" points="130.0,198.0 235.4,177.1 340.9,159.2 446.3,138.7 551.7,126.0 657.1,93.7 762.6,83.2 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
 <text x="130" y="226" class="muted" text-anchor="start">23 Dec</text>
-<text x="870" y="226" class="muted" text-anchor="end">29 Dec</text>
+<text x="870" y="226" class="muted" text-anchor="end">30 Dec</text>
 <text x="30" y="280" class="heading" text-anchor="start">APK downloads by version</text>
 <text x="870" y="280" class="muted" text-anchor="end">Newest first</text>
 <text x="30" y="324" class="" text-anchor="start">v1.7.1</text>
 <rect class="track" x="210" y="308" width="550" height="20" rx="5"/>
-<rect class="bar" x="210" y="308" width="62.26" height="20" rx="5"/>
-<text x="870" y="324" class="" text-anchor="end">12</text>
+<rect class="bar" x="210" y="308" width="103.77" height="20" rx="5"/>
+<text x="870" y="324" class="" text-anchor="end">20</text>
 <text x="30" y="363" class="" text-anchor="start">v1.7.0</text>
 <rect class="track" x="210" y="347" width="550" height="20" rx="5"/>
 <rect class="bar" x="210" y="347" width="67.45" height="20" rx="5"/>
