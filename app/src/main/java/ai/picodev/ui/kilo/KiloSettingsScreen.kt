@@ -285,8 +285,9 @@ private fun KiloPermissionsPage(backend: KiloChatBackend) {
             Text(L.opencode.settings.agentForNewChats, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (agents.ifEmpty { listOf(ai.picodev.data.agent.opencode.OpenCodeAgent("build", "build", ""), ai.picodev.data.agent.opencode.OpenCodeAgent("plan", "plan", "")) }).forEach { a ->
-                    FilterChip(selected = defaultAgent == a.id, onClick = { backend.prefs.setAgent(a.id) }, label = { Text(a.name.replaceFirstChar { it.uppercase() }) })
+                (agents.ifEmpty { listOf(ai.picodev.data.agent.kilo.OpenCodeAgent("build", "build", ""), ai.picodev.data.agent.kilo.OpenCodeAgent("plan", "plan", "")) }).forEach { a ->
+                    val ag = a as ai.picodev.data.agent.kilo.OpenCodeAgent
+                    FilterChip(selected = defaultAgent == ag.id, onClick = { backend.prefs.setAgent(ag.id) }, label = { Text(ag.name.replaceFirstChar { it.uppercase() }) })
                 }
             }
         }

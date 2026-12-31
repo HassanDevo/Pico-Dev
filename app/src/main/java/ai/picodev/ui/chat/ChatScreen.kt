@@ -4376,8 +4376,8 @@ private fun AgentControlNotice(vm: ChatViewModel, agent: AgentKind) {
             }
         }
         AgentKind.DSH -> if (vm.dshBackend.settings.restartPending.collectAsState().value) { L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness } else null
-        AgentKind.KILO_CLI -> if (vm.kiloBackend.settings.restartPending.collectAsState().value) { L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness } else null
-        AgentKind.FREEBUFF -> if (vm.freebuffBackend.settings.restartPending.collectAsState().value) { L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness } else null
+        AgentKind.KILO_CLI -> null
+        AgentKind.FREEBUFF -> null
         else -> null
     } ?: return
     Row(
