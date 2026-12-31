@@ -35,7 +35,7 @@ internal fun SettingsDirectory(
     fun agentLinks() = AgentKind.entries.mapNotNull { kind ->
         val id = kind.settingsSection
         if (!access.allows(id)) return@mapNotNull null
-        SettingsRowItem({ AgentLogo(kind, it) }, id.title, id = id.name) { open(SettingsRoute.of(id)) }
+        SettingsRowItem({ AgentLogo(kind, it) }, id.title, id = "${id.name}:${kind.name}") { open(SettingsRoute.of(id)) }
     }
     val groups: List<Pair<String?, List<SettingsRowItem>>> = when (section) {
         FLOATING_PILLS -> listOf(
