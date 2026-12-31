@@ -1055,7 +1055,7 @@ class FreebuffChatBackend(
         val conv = store.currentConversation.value ?: return null
         if (conv.agent != AgentKind.FREEBUFF) return null
         if (_state.value.isBlocking) {
-            _toasts.tryEmit("OpenCode is not available: ${_state.value.label}. Check Settings → OpenCode.")
+            _toasts.tryEmit("Freebuff is not available: ${_state.value.label}. Check Settings → Freebuff.")
             return null
         }
         if (delivery == null) store.attachments.value = emptyList()

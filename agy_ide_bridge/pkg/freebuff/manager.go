@@ -39,12 +39,14 @@ import (
 
 const (
 	// runtimeVersion is the Freebuff runtime bundle version downloaded on install/update.
-	runtimeVersion = "0.2.40"
+	runtimeVersion = "0.2.40-r2"
+	// clientVersion is the upstream Freebuff CLI version the bundle is compatible with (sent to Freebuff).
+	clientVersion = "0.2.40"
 	// defaultRuntimeURL is the on-demand runtime bundle (Node helper + Freebuff SDK + bundled agents + models
 	// catalog), published as a GitHub release asset so it never inflates the APK.
-	defaultRuntimeURL = "https://github.com/HassanDevo/Pico-Dev/releases/download/freebuff-runtime-v0.2.40/freebuff-runtime.tar.gz"
+	defaultRuntimeURL = "https://github.com/HassanDevo/Pico-Dev/releases/download/freebuff-runtime-v0.2.40-r2/freebuff-runtime.tar.gz"
 	// defaultRuntimeSHA256 is the SHA-256 of the bundle at defaultRuntimeURL.
-	defaultRuntimeSHA256 = "cd36119d15acc416e01c2bd1f8e44a66e8108d66296f05eeccf4be0cef2a79b4"
+	defaultRuntimeSHA256 = "7a1d12435106d1881e0fc31de6a1f82adcbf533b057b588c6b08617dcaf4ebc5"
 
 	startTimeout = 30 * time.Second
 	// maxRuntimeArchiveBytes bounds the downloaded gzip; the real bundle is ~1.2 MB.
@@ -337,6 +339,40 @@ func (m *Manager) Ensure(ctx context.Context) error {
 }
 
 func (m *Manager) start() error {
+	// Keep existing installs working after an app update: silently refresh an outdated managed runtime before
+	// starting the helper (the bundle is ~1.2 MB and verified against defaultRuntimeSHA256).
+	if m.customHelper() == "" {
+		if bin, err := m.ResolveBinary(); err == nil && runtimeFilesPresent(bin) && m.Version(bin) != runtimeVersion {
+			j := &installJob{Kind: "update", Running: true, Started: time.Now()}
+			m.jobMu.Lock()
+			if m.job != nil {
+				m.job.mu.Lock()
+				running := m.job.Running
+				m.job.mu.Unlock()
+				if running {
+					m.jobMu.Unlock()
+					return errors.New("Freebuff is updating; try again in a moment")
+				}
+			}
+			m.job = j
+			m.jobMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			err := m.install(ctx, j, true)
+			cancel()
+			j.mu.Lock()
+			j.Running = false
+			code := 0
+			if err != nil {
+				j.logf("Error: %v", err)
+				code = 1
+			}
+			j.ExitCode = &code
+			j.mu.Unlock()
+			if err != nil {
+				return fmt.Errorf("updating the Freebuff runtime: %w", err)
+			}
+		}
+	}
 	helper, err := m.ResolveBinary()
 	if err != nil {
 		return err
@@ -397,7 +433,7 @@ func (m *Manager) start() error {
 		"TMPDIR="+tmpDir,
 		"CODEBUFF_TREE_SITTER_WASM_PATH="+filepath.Join(helperDir, "tree-sitter.wasm"),
 		"NEXT_PUBLIC_CB_ENVIRONMENT=prod",
-		"CODEBUFF_CLI_VERSION="+runtimeVersion,
+		"CODEBUFF_CLI_VERSION="+clientVersion,
 	)
 	if prefix != "" {
 		// Termux tools (bash, git, rg…) live in $PREFIX/bin; help the SDK's shell tool find them.

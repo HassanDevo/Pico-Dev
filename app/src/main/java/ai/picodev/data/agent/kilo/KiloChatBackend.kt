@@ -998,7 +998,7 @@ class KiloChatBackend(
         val conv = store.currentConversation.value ?: return null
         if (conv.agent != AgentKind.KILO_CLI) return null
         if (_state.value.isBlocking) {
-            _toasts.tryEmit("OpenCode is not available: ${_state.value.label}. Check Settings → OpenCode.")
+            _toasts.tryEmit("Kilo CLI is not available: ${_state.value.label}. Check Settings → Kilo.")
             return null
         }
         if (delivery == null) store.attachments.value = emptyList()
