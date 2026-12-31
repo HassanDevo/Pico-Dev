@@ -9,6 +9,15 @@ import kotlinx.coroutines.flow.asStateFlow
 class FreebuffPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("freebuff_prefs", Context.MODE_PRIVATE)
 
+    private val _manualBaseUrl = MutableStateFlow(prefs.getString(KEY_MANUAL_BASE_URL, "").orEmpty())
+    val manualBaseUrl: StateFlow<String> = _manualBaseUrl.asStateFlow()
+
+    private val _manualApiKey = MutableStateFlow(prefs.getString(KEY_MANUAL_API_KEY, "").orEmpty())
+    val manualApiKey: StateFlow<String> = _manualApiKey.asStateFlow()
+
+    private val _manualModels = MutableStateFlow(prefs.getString(KEY_MANUAL_MODELS, "").orEmpty())
+    val manualModels: StateFlow<String> = _manualModels.asStateFlow()
+
     private val _model = MutableStateFlow(prefs.getString(KEY_MODEL, "").orEmpty())
     /** "provider/model" for new chats; blank = OpenCode's default. */
     val model: StateFlow<String> = _model.asStateFlow()
@@ -53,6 +62,17 @@ class FreebuffPreferences(context: Context) {
         _model.value = id
     }
 
+    fun setManualEndpoint(baseUrl: String, apiKey: String, models: String) {
+        prefs.edit()
+            .putString(KEY_MANUAL_BASE_URL, baseUrl)
+            .putString(KEY_MANUAL_API_KEY, apiKey)
+            .putString(KEY_MANUAL_MODELS, models)
+            .apply()
+        _manualBaseUrl.value = baseUrl
+        _manualApiKey.value = apiKey
+        _manualModels.value = models
+    }
+
     fun setAgent(id: String) {
         prefs.edit().putString(KEY_AGENT, id).apply()
         _agent.value = id
@@ -83,6 +103,9 @@ class FreebuffPreferences(context: Context) {
     companion object {
         private const val KEY_VARIANT_PREFIX = "variant:"
         private const val KEY_MODEL = "model"
+        private const val KEY_MANUAL_BASE_URL = "manual_base_url"
+        private const val KEY_MANUAL_API_KEY = "manual_api_key"
+        private const val KEY_MANUAL_MODELS = "manual_models"
         private const val KEY_AGENT = "agent"
         private const val KEY_MODE = "permission_mode"
         private const val KEY_HIDDEN_MODELS = "hidden_models"

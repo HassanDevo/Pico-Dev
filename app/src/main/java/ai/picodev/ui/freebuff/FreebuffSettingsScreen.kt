@@ -124,6 +124,20 @@ private fun FreebuffServerPage(backend: FreebuffChatBackend) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AgentTarget(L.common.freebuff)
+        ClaudeCard(Modifier.searchableSetting(SettingsSection.FREEBUFF_PAGE, "Manual", keywords = "manual add custom endpoint")) {
+            val baseUrlState = remember { mutableStateOf(backend.prefs.manualBaseUrl.value) }
+            val apiKeyState = remember { mutableStateOf(backend.prefs.manualApiKey.value) }
+            val modelsState = remember { mutableStateOf(backend.prefs.manualModels.value) }
+            Text("Add manually (OpenAI-compatible)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.material3.OutlinedTextField(value = baseUrlState.value, onValueChange = { baseUrlState.value = it }, label = { Text("Base URL") }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            androidx.compose.material3.OutlinedTextField(value = apiKeyState.value, onValueChange = { apiKeyState.value = it }, label = { Text("API key") }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            androidx.compose.material3.OutlinedTextField(value = modelsState.value, onValueChange = { modelsState.value = it }, label = { Text("Model IDs (comma separated)") }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.material3.Button(onClick = { backend.prefs.setManualEndpoint(baseUrlState.value, apiKeyState.value, modelsState.value) }) { Text("Save") }
+        }
         CliAgentServerCard(
             kind = AgentKind.FREEBUFF,
             title = L.common.freebuff,
