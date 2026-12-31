@@ -105,6 +105,7 @@ func (m *Manager) ResolveBinary() (string, error) {
 		candidates = append(candidates, p)
 	}
 	candidates = append(candidates,
+		"/data/user/0/ai.picodev/files/usr/bin/kilo",
 		filepath.Join(m.HomeDir, ".kilo", "bin", "kilo"),
 		filepath.Join(m.HomeDir, ".local", "bin", "kilo"),
 		filepath.Join(m.HomeDir, ".bun", "bin", "kilo"),

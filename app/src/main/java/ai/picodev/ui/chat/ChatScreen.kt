@@ -388,8 +388,10 @@ fun ChatScreen(
     val isLocalChat = currentConv?.agent == ai.picodev.domain.model.AgentKind.LOCAL
     /** A DeepSeek Harness chat (inside the content lambdas use ai.picodev.ui.dsh.isDshChatOnScreen(): capture limit). */
     val isDshChat = currentConv?.agent == ai.picodev.domain.model.AgentKind.DSH
+    val isKiloChat = currentConv?.agent == ai.picodev.domain.model.AgentKind.KILO_CLI
+    val isFreebuffChat = currentConv?.agent == ai.picodev.domain.model.AgentKind.FREEBUFF
     /** The chat on screen is Antigravity's (its hub, bridge banners and sign-in apply). */
-    val isAgyChat = !isClaudeChat && !isOpenCodeChat && !isCodexChat && !isLocalChat && !isDshChat
+    val isAgyChat = !isClaudeChat && !isOpenCodeChat && !isCodexChat && !isLocalChat && !isDshChat && !isKiloChat && !isFreebuffChat
     val openCodeBackend = viewModel.openCodeBackend
     val openCodePending by openCodeBackend.pendingPermissions.collectAsState()
     val openCodeState by openCodeBackend.state.collectAsState()
@@ -1699,9 +1701,9 @@ fun ChatScreen(
                         cleanId.startsWith("agent-") -> ai.picodev.domain.model.AgentKind.CLAUDE
                         cleanId.startsWith("ses_") -> ai.picodev.domain.model.AgentKind.OPENCODE
                         // a dsh subagent's chat (its id is a bare uuid): opened from a card in a dsh chat
-                        currentConv?.agent == ai.picodev.domain.model.AgentKind.DSH ||
-                        currentConv?.agent == ai.picodev.domain.model.AgentKind.KILO_CLI ||
-                        currentConv?.agent == ai.picodev.domain.model.AgentKind.FREEBUFF -> ai.picodev.domain.model.AgentKind.DSH
+                        currentConv?.agent == ai.picodev.domain.model.AgentKind.DSH -> ai.picodev.domain.model.AgentKind.DSH
+                        currentConv?.agent == ai.picodev.domain.model.AgentKind.KILO_CLI -> ai.picodev.domain.model.AgentKind.KILO_CLI
+                        currentConv?.agent == ai.picodev.domain.model.AgentKind.FREEBUFF -> ai.picodev.domain.model.AgentKind.FREEBUFF
                         currentConv?.agent == ai.picodev.domain.model.AgentKind.AGY && cleanId.matches(Regex("[0-9a-fA-F-]{16,}")) ->
                             ai.picodev.domain.model.AgentKind.AGY
                         else -> null
@@ -3060,6 +3062,32 @@ fun ChatScreen(
                                 entry = agentEntries.firstOrNull { it.agent == ai.picodev.domain.model.AgentKind.DSH },
                                 onServerLogs = { showLocalServerOutputDialog = true }
                             )
+                        } else if (isKiloChat && viewModel.kiloBackend.state.value != ai.picodev.data.agent.kilo.KiloState.READY) {
+                            val ks = viewModel.kiloBackend.state.value
+                            ai.picodev.ui.agents.AgentSetupPrompt(
+                                agent = ai.picodev.domain.model.AgentKind.KILO_CLI,
+                                title = when (ks) {
+                                    ai.picodev.data.agent.kilo.KiloState.CHECKING -> L.chat.screen.startingOpencode
+                                    ai.picodev.data.agent.kilo.KiloState.NOT_INSTALLED -> L.chat.screen.opencodeIsNotInstalled
+                                    else -> L.chat.screen.opencodeIsUnavailable
+                                },
+                                message = if (ks == ai.picodev.data.agent.kilo.KiloState.CHECKING) L.chat.screen.waitingForTheServerToCome else ks.label,
+                                actionLabel = if (ks == ai.picodev.data.agent.kilo.KiloState.CHECKING) null else L.common.serverLogs,
+                                onAction = { showLocalServerOutputDialog = true }
+                            )
+                        } else if (isFreebuffChat && viewModel.freebuffBackend.state.value != ai.picodev.data.agent.freebuff.FreebuffState.READY) {
+                            val fs = viewModel.freebuffBackend.state.value
+                            ai.picodev.ui.agents.AgentSetupPrompt(
+                                agent = ai.picodev.domain.model.AgentKind.FREEBUFF,
+                                title = when (fs) {
+                                    ai.picodev.data.agent.freebuff.FreebuffState.CHECKING -> L.chat.screen.startingOpencode
+                                    ai.picodev.data.agent.freebuff.FreebuffState.NOT_INSTALLED -> L.chat.screen.opencodeIsNotInstalled
+                                    else -> L.chat.screen.opencodeIsUnavailable
+                                },
+                                message = if (fs == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING) L.chat.screen.waitingForTheServerToCome else fs.label,
+                                actionLabel = if (fs == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING) null else L.common.serverLogs,
+                                onAction = { showLocalServerOutputDialog = true }
+                            )
                         } else if (ai.picodev.ui.local.isLocalChatOnScreen() && ai.picodev.ui.local.localStateOnScreen() != ai.picodev.data.agent.local.LocalState.READY) {
                             val localState = ai.picodev.ui.local.localStateOnScreen()
                             ai.picodev.ui.agents.AgentSetupPrompt(
@@ -3568,6 +3596,10 @@ fun ChatScreen(
             )
         } else if (ai.picodev.ui.dsh.isDshChatOnScreen()) {
             ai.picodev.ui.dsh.DshModelPickerOnScreen(dismiss)
+        } else if (isKiloChat) {
+            ai.picodev.ui.kilo.KiloModelPicker(viewModel.kiloBackend, onDismiss = dismiss)
+        } else if (isFreebuffChat) {
+            ai.picodev.ui.freebuff.FreebuffModelPicker(viewModel.freebuffBackend, onDismiss = dismiss)
         } else if (ai.picodev.ui.local.isLocalChatOnScreen()) {
             ai.picodev.ui.local.LocalModelPicker(
                 viewModel.localBackend,
@@ -4343,9 +4375,9 @@ private fun AgentControlNotice(vm: ChatViewModel, agent: AgentKind) {
                 L.local.chatUi.loadingValueIntoValue2MemoryThe(it, (status?.backend ?: "gpu").uppercase())
             }
         }
-        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> if (vm.dshBackend.settings.restartPending.collectAsState().value) {
-            L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness
-        } else null
+        AgentKind.DSH -> if (vm.dshBackend.settings.restartPending.collectAsState().value) { L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness } else null
+        AgentKind.KILO_CLI -> if (vm.kiloBackend.settings.restartPending.collectAsState().value) { L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness } else null
+        AgentKind.FREEBUFF -> if (vm.freebuffBackend.settings.restartPending.collectAsState().value) { L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness } else null
         else -> null
     } ?: return
     Row(

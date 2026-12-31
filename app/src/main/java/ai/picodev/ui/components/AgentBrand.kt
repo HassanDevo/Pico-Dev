@@ -33,6 +33,9 @@ val LocalAccent = Color(0xFF0EA5E9)
 /** DeepSeek Harness's color across the app (DeepSeek's blue). */
 val DshAccent = Color(0xFF4D6BFE)
 
+/** Kilo CLI's color across the app. */
+val KiloAccent = Color(0xFF10B981)
+
 /** Freebuff's color across the app. */
 val FreebuffAccent = Color(0xFF8B5CF6)
 
@@ -42,7 +45,8 @@ fun AgentKind.label(): String = when (this) {
     AgentKind.OPENCODE -> "OpenCode"
     AgentKind.CODEX -> L.common.codex
     AgentKind.LOCAL -> L.common.onDevice
-    AgentKind.DSH, AgentKind.KILO_CLI -> L.common.deepseekHarness
+    AgentKind.DSH -> L.common.deepseekHarness
+    AgentKind.KILO_CLI -> L.opencode.settings.kiloCli
     AgentKind.FREEBUFF -> L.common.freebuff
 }
 
@@ -52,7 +56,8 @@ fun AgentKind.accent(): Color = when (this) {
     AgentKind.OPENCODE -> OpenCodeAccent
     AgentKind.CODEX -> CodexAccent
     AgentKind.LOCAL -> LocalAccent
-    AgentKind.DSH, AgentKind.KILO_CLI -> DshAccent
+    AgentKind.DSH -> DshAccent
+    AgentKind.KILO_CLI -> KiloAccent
     AgentKind.FREEBUFF -> FreebuffAccent
 }
 

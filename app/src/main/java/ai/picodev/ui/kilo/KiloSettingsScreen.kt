@@ -154,7 +154,7 @@ private fun KiloServerPage(backend: KiloChatBackend) {
         )
         if (state == KiloState.NOT_INSTALLED) {
             Text(
-                L.settings.agents.manualInstall + "\n" + "npm install -g @kilocode/cli",
+                L.settings.agents.manualInstall + "\n" + "npm install -g @kilocode/cli --force --os=linux",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
             )

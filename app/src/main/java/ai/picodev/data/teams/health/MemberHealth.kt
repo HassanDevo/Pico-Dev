@@ -107,7 +107,9 @@ object MemberHealth {
         AgentKind.CODEX -> "Codex"
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.AGY -> "Antigravity"
-        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "DeepSeek Harness"
+        AgentKind.DSH -> "DeepSeek Harness"
+        AgentKind.KILO_CLI -> "Kilo CLI"
+        AgentKind.FREEBUFF -> "Freebuff"
         AgentKind.LOCAL -> "On-device"
     }
 

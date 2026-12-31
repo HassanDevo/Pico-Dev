@@ -32,6 +32,16 @@ const maxBinaryBytes = 2 << 30
 const latestURL = "https://kilo.ai/update/api/latest/cli/npm"
 
 // installJob is the one install / update that can run at a time; the app polls it.
+// logWriter forwards installer output into an install job's log.
+type logWriter struct{ j *installJob }
+
+func (w *logWriter) Write(p []byte) (int, error) {
+	if w.j != nil {
+		w.j.logf("%s", strings.TrimRight(string(p), "\n"))
+	}
+	return len(p), nil
+}
+
 type installJob struct {
 	mu       sync.Mutex
 	Kind     string
@@ -125,11 +135,19 @@ func (m *Manager) install(ctx context.Context, j *installJob, update bool) error
 	// Verify nodejs and npm first.
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
-		return errors.New("Node.js is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		if _, err2 := os.Stat("/data/user/0/ai.picodev/files/usr/bin/node"); err2 == nil {
+			nodeBin = "/data/user/0/ai.picodev/files/usr/bin/node"
+		} else {
+			return errors.New("Node.js is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		}
 	}
 	npmBin, err := exec.LookPath("npm")
 	if err != nil {
-		return errors.New("npm is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		if _, err2 := os.Stat("/data/user/0/ai.picodev/files/usr/bin/npm"); err2 == nil {
+			npmBin = "/data/user/0/ai.picodev/files/usr/bin/npm"
+		} else {
+			return errors.New("npm is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		}
 	}
 	out, _ := exec.Command(nodeBin, "--version").CombinedOutput()
 	j.logf("Node.js: %s", strings.TrimSpace(string(out)))
@@ -145,7 +163,7 @@ func (m *Manager) install(ctx context.Context, j *installJob, update bool) error
 	}
 
 	j.logf("Installing @kilocode/cli globally with npm…")
-	cmd := exec.CommandContext(ctx, npmBin, "install", "-g", "@kilocode/cli")
+	cmd := exec.CommandContext(ctx, npmBin, "install", "-g", "@kilocode/cli", "--force", "--os=linux")
 	procgroup.HideConsole(cmd)
 	cmd.Env = os.Environ()
 	stdout, err := cmd.StdoutPipe()
@@ -162,7 +180,32 @@ func (m *Manager) install(ctx context.Context, j *installJob, update bool) error
 		j.logf("%s", scanner.Text())
 	}
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("npm install failed: %w", err)
+		j.logf("npm install failed: %v; falling back to official installer…", err)
+		// fallback: curl -fsSL https://kilo.ai/v2/install | bash
+		curlBin, err2 := exec.LookPath("curl")
+		if err2 != nil {
+			return fmt.Errorf("npm install failed: %w", err)
+		}
+		bashBin, err2 := exec.LookPath("bash")
+		if err2 != nil {
+			bashBin = "sh"
+		}
+		curlCmd := exec.CommandContext(ctx, curlBin, "-fsSL", "https://kilo.ai/v2/install")
+		bashCmd := exec.CommandContext(ctx, bashBin)
+		bashCmd.Stdin, _ = curlCmd.StdoutPipe()
+		bashCmd.Stdout = &logWriter{j: j}
+		bashCmd.Stderr = bashCmd.Stdout
+		if err := curlCmd.Start(); err != nil {
+			return fmt.Errorf("curl failed: %w", err)
+		}
+		if err := bashCmd.Start(); err != nil {
+			return fmt.Errorf("bash failed: %w", err)
+		}
+		if err := bashCmd.Wait(); err != nil {
+			_ = curlCmd.Wait()
+			return fmt.Errorf("official installer failed: %w", err)
+		}
+		_ = curlCmd.Wait()
 	}
 	m.verMu.Lock()
 	m.version = ""
