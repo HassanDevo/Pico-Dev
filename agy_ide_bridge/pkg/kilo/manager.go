@@ -192,6 +192,23 @@ func findNode(prefix string) string {
 	return ""
 }
 
+// findNpm locates an npm executable, checking Termux's PREFIX/bin first.
+func findNpm(prefix string) string {
+	if prefix != "" {
+		p := filepath.Join(prefix, "bin", "npm")
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("npm"); err == nil {
+		return p
+	}
+	if fi, err := os.Stat("/data/user/0/ai.picodev/files/usr/bin/npm"); err == nil && !fi.IsDir() {
+		return "/data/user/0/ai.picodev/files/usr/bin/npm"
+	}
+	return ""
+}
+
 // nativeKiloBinary resolves the platform binary behind the npm package's JS shim (bin/kilo).
 //
 // The shim picks the package from os.platform(), which is "android" on Termux, while npm was told --os=linux, so it
@@ -542,7 +559,8 @@ func (m *Manager) start() error {
 			return fmt.Errorf("kilo exited while starting: %s", strings.Join(m.recentLogs(6), " | "))
 		default:
 		}
-		req, rerr := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/info", nil)
+		// Kilo's readiness endpoint is /api/health (unlike OpenCode it has no /api/info; that route 404s).
+		req, rerr := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/health", nil)
 		if rerr != nil {
 			time.Sleep(300 * time.Millisecond)
 			continue
@@ -697,7 +715,11 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 	bin, err := m.ResolveBinary()
 	if err != nil {
 		resp["installed"] = false
-		resp["error"] = err.Error()
+		if !errors.Is(err, errNotInstalled) {
+			resp["error"] = err.Error()
+		}
+		resp["running"] = false
+		resp["starting"] = false
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}

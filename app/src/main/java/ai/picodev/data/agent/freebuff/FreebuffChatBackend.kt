@@ -554,11 +554,25 @@ class FreebuffChatBackend(
     /** Starts a browser/device sign-in and keeps the pending login link in [auth]. */
     fun startAuth(): kotlinx.coroutines.Job {
         return backendScope.launch {
-            client.authStart()
+            var result = client.authStart()
+            if (result.isFailure && result.exceptionOrNull()?.let { e ->
+                    val m = e.message.orEmpty()
+                    m.contains("fetch failed", true) || m.contains("ECONN", true) || m.contains("ENOTFOUND", true)
+                } == true
+            ) {
+                // A short network blip should not stop the user: try once more before reporting it.
+                delay(1_200)
+                result = client.authStart()
+            }
+            result
                 .onSuccess { _auth.value = it }
                 .onFailure {
-                    _auth.value = FreebuffAuthStatus(error = it.message ?: "Could not start Freebuff sign-in")
-                    _toasts.tryEmit(it.message ?: "Could not start Freebuff sign-in")
+                    val raw = it.message.orEmpty()
+                    val msg = if (raw.contains("fetch failed", true) || raw.contains("ECONN", true) || raw.contains("ENOTFOUND", true))
+                        "Could not reach Freebuff. Check your internet connection and try again."
+                    else raw.ifBlank { "Could not start Freebuff sign-in" }
+                    _auth.value = FreebuffAuthStatus(error = msg)
+                    _toasts.tryEmit(msg)
                 }
         }
     }

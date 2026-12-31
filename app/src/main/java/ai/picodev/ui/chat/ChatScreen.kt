@@ -2575,10 +2575,14 @@ fun ChatScreen(
                 else if (ai.picodev.ui.local.isLocalChatOnScreen()) ai.picodev.ui.local.localStateOnScreen() == ai.picodev.data.agent.local.LocalState.READY
                 else if (ai.picodev.ui.dsh.isDshChatOnScreen()) !ai.picodev.ui.dsh.dshStateOnScreen().isBlocking
                 else if (isCodexChat) codexState != ai.picodev.data.agent.codex.CodexState.OFFLINE && codexState != ai.picodev.data.agent.codex.CodexState.NOT_INSTALLED && codexState != ai.picodev.data.agent.codex.CodexState.DISABLED && codexState != ai.picodev.data.agent.codex.CodexState.OUTDATED
-                else if (isOpenCodeChat) !openCodeState.isBlocking else if (isClaudeChat) !claudeState.isBlocking else systemConnectionState.canSend,
+                else if (isOpenCodeChat) !openCodeState.isBlocking
+                else if (isKiloChat) !kiloState.isBlocking
+                else if (isFreebuffChat) !freebuffState.isBlocking
+                else if (isClaudeChat) !claudeState.isBlocking else systemConnectionState.canSend,
             isAuth = when {
-                needsApiModel || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen() || isOpenCodeChat -> true
+                needsApiModel || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen() || isOpenCodeChat || isKiloChat -> true
                 isCodexChat -> codexState != CodexState.SIGNED_OUT
+                isFreebuffChat -> !(freebuffState == ai.picodev.data.agent.freebuff.FreebuffState.READY && freebuffAuth?.signedIn == false && freebuffAuth?.envKey != true)
                 isClaudeChat -> !claudeChatState.needsSignIn
                 else -> customAgy || systemConnectionState.isAuth
             },
@@ -2598,6 +2602,14 @@ fun ChatScreen(
             } else if (isOpenCodeChat) when (openCodeState) {
                 ai.picodev.data.agent.opencode.OpenCodeState.NOT_INSTALLED -> L.chat.screen.opencodeIsNotInstalledOnThe
                 ai.picodev.data.agent.opencode.OpenCodeState.DISABLED, ai.picodev.data.agent.opencode.OpenCodeState.OUTDATED -> L.chat.screen.restartTheServerToUseOpencode
+                else -> L.chat.screen.theServerIsOfflineStartIt
+            } else if (isKiloChat) when (kiloState) {
+                ai.picodev.data.agent.kilo.KiloState.NOT_INSTALLED -> L.chat.screen.kiloCliIsNotInstalledOnTheDevice
+                ai.picodev.data.agent.kilo.KiloState.DISABLED, ai.picodev.data.agent.kilo.KiloState.OUTDATED -> L.chat.screen.restartTheServerToUseKiloCli
+                else -> L.chat.screen.theServerIsOfflineStartIt
+            } else if (isFreebuffChat) when (freebuffState) {
+                ai.picodev.data.agent.freebuff.FreebuffState.NOT_INSTALLED -> L.chat.screen.freebuffIsNotInstalledOnTheDevice
+                ai.picodev.data.agent.freebuff.FreebuffState.DISABLED, ai.picodev.data.agent.freebuff.FreebuffState.OUTDATED -> L.chat.screen.restartTheServerToUseFreebuff
                 else -> L.chat.screen.theServerIsOfflineStartIt
             } else if (isClaudeChat) when (claudeState) {
                 ai.picodev.data.agent.claude.ClaudeStatus.NOT_INSTALLED -> L.chat.screen.claudeCodeIsNotInstalledSet

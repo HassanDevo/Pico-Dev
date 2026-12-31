@@ -490,7 +490,7 @@ class KiloChatBackend(
 
     suspend fun uninstallInfo(): Result<ai.picodev.ui.agents.AgentUninstallInfo> = client.uninstallInfo()
 
-    /** Installs ("install"), updates ("update"), or uninstalls ("uninstall") OpenCode on the server and follows the job's log. */
+    /** Installs ("install"), updates ("update"), or uninstalls ("uninstall") Kilo CLI on the server and follows the job's log. */
     fun startCliJob(action: String, deleteData: Boolean = false): kotlinx.coroutines.Job {
         return backendScope.launch {
             client.startCliJob(action, deleteData)
@@ -503,17 +503,15 @@ class KiloChatBackend(
                         if (!j.running) {
                             val ok = j.exit_code == 0
                             _toasts.tryEmit(
-                                if (!ok) "OpenCode $action failed"
+                                if (!ok) "Kilo CLI $action failed"
                                 else when (action) {
-                                    "install" -> "OpenCode installed"
-                                    "uninstall" -> "OpenCode uninstalled"
-                                    else -> "OpenCode is up to date"
+                                    "install" -> "Kilo CLI installed"
+                                    "uninstall" -> "Kilo CLI uninstalled"
+                                    else -> "Kilo CLI is up to date"
                                 }
                             )
                             refreshStatus()
                             if (ok) {
-                                // syncs or removes `$PREFIX/bin/opencode` right away, not only after the next restart
-                                ai.picodev.data.local.LocalEnvironmentManager.ensureOpenCodeWrapper(application)
                                 if (action == "uninstall") {
                                     _allModels.value = emptyList()
                                     _availableModels.value = emptyList()
