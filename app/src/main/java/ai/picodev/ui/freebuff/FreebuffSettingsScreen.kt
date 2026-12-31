@@ -242,9 +242,9 @@ private fun FreebuffPermissionsPage(backend: FreebuffChatBackend) {
                 ) {
                     RadioButton(selected = mode == m, onClick = { backend.setPermissionMode(m) })
                     Column {
-                        Text(openCodeModeLabel(m), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                        Text(if (m == FreebuffPreferences.MODE_DEFAULT) "Freebuff rules" else openCodeModeLabel(m), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                         Text(
-                            openCodeModeDescription(m),
+                            if (m == FreebuffPreferences.MODE_DEFAULT) "Freebuff's own rules from its config (by default most tools run without asking)." else openCodeModeDescription(m),
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )

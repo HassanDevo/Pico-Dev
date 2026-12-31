@@ -167,12 +167,22 @@ private fun KiloProvidersPage(backend: KiloChatBackend) {
     val model by backend.prefs.model.collectAsState()
     val providers by backend.providers.collectAsState()
     val connected by backend.connectedProviders.collectAsState()
+    val responseTimeoutSec by backend.prefs.responseTimeoutSec.collectAsState()
 
     Column(
         Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AgentTarget(L.opencode.settings.kiloCli)
+        ai.picodev.ui.agents.AgentTimeoutCard(
+            seconds = responseTimeoutSec,
+            presets = listOf(90, 180, 300, 600, 900, 1800, 0),
+            zeroLabel = L.common.off,
+            accent = AgentKind.KILO_CLI.accent(),
+            subtitle = L.opencode.settings.responseTimeoutHint,
+            onSelect = { sec -> backend.prefs.setResponseTimeoutSec(sec) },
+            modifier = Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.agents.timeout.responseTimeout, keywords = "timeout")
+        )
         ClaudeCard(Modifier.searchableSetting(
             SettingsSection.KILO_CLI_PAGE, L.settings.agents.provider,
             keywords = "providers auto free models api key", page = "PROVIDERS"
@@ -220,6 +230,8 @@ private fun KiloProvidersPage(backend: KiloChatBackend) {
 @Composable
 private fun KiloPermissionsPage(backend: KiloChatBackend) {
     val mode by backend.prefs.permissionMode.collectAsState()
+    val defaultAgent by backend.prefs.agent.collectAsState()
+    val agents by backend.agents.collectAsState()
     Column(
         Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -244,13 +256,23 @@ private fun KiloPermissionsPage(backend: KiloChatBackend) {
                 ) {
                     RadioButton(selected = mode == m, onClick = { backend.setPermissionMode(m) })
                     Column {
-                        Text(openCodeModeLabel(m), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                        Text(if (m == KiloPreferences.MODE_DEFAULT) "Kilo rules" else openCodeModeLabel(m), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                         Text(
-                            openCodeModeDescription(m),
+                            if (m == KiloPreferences.MODE_DEFAULT) "Kilo's own rules from its config (by default most tools run without asking)." else openCodeModeDescription(m),
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
                     }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        ClaudeCard(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.opencode.settings.agentForNewChats, keywords = "build plan")) {
+            Text(L.opencode.settings.agentForNewChats, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (agents.ifEmpty { listOf(ai.picodev.data.agent.opencode.OpenCodeAgent("build", "build", ""), ai.picodev.data.agent.opencode.OpenCodeAgent("plan", "plan", "")) }).forEach { a ->
+                    FilterChip(selected = defaultAgent == a.id, onClick = { backend.prefs.setAgent(a.id) }, label = { Text(a.name.replaceFirstChar { it.uppercase() }) })
                 }
             }
         }
