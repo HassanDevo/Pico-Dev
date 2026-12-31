@@ -6,6 +6,7 @@ import ai.picodev.data.agent.queue.QueueDelivery
 import ai.picodev.data.agent.queue.PendingMessage
 import ai.picodev.data.agent.queue.QueueTurn
 import ai.picodev.data.agent.AgentChatBackend
+import ai.picodev.data.agent.claude.isBridgeUnreachable
 import ai.picodev.data.agent.RunningCommand
 import ai.picodev.data.agent.RunningCommandKillScope
 import ai.picodev.data.agent.bridgeCommands
