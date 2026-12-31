@@ -322,7 +322,7 @@ fun KiloSettingsScreen(
         )) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 agents.ifEmpty {
-                    listOf(ai.picodev.data.agent.kilo.KiloAgent("build", "build", ""), ai.picodev.data.agent.kilo.KiloAgent("plan", "plan", ""))
+                    listOf(ai.picodev.data.agent.kilo.OpenCodeAgent("build", "build", ""), ai.picodev.data.agent.kilo.OpenCodeAgent("plan", "plan", ""))
                 }.forEach { a ->
                     FilterChip(selected = defaultAgent == a.id, onClick = { backend.prefs.setAgent(a.id) }, label = { Text(a.name.replaceFirstChar { it.uppercase() }) })
                 }

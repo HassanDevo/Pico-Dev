@@ -20,7 +20,7 @@ import ai.picodev.domain.model.ChatAttachment
 import ai.picodev.domain.model.ChatMessage
 import ai.picodev.domain.model.Conversation
 import ai.picodev.domain.model.ToolCall
-import ai.picodev.data.agent.claude.isBridgeUnreachable
+import ai.picodev.data.agent.opencode.OpenCodeTranscript
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
