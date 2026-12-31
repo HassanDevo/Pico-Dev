@@ -359,11 +359,13 @@ func (m *Manager) start() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			err := m.install(ctx, j, true)
 			cancel()
+			if err != nil {
+				j.logf("Error: %v", err)
+			}
 			j.mu.Lock()
 			j.Running = false
 			code := 0
 			if err != nil {
-				j.logf("Error: %v", err)
 				code = 1
 			}
 			j.ExitCode = &code
