@@ -186,7 +186,7 @@ object JarvisTasks {
         val prompt = (if (hiddenNote.isNotBlank()) PromptExpansion.hidden(hiddenNote) else "") + PromptExpansion.expand(text)
         val id = when (agent) {
             AgentKind.LOCAL -> error("Jarvis can't run tasks in the on-device chat.")
-            AgentKind.DSH -> {
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
                 val b = newDshBackend()
                 if (b.state.value.isBlocking || b.state.value == ai.picodev.data.agent.dsh.DshState.CHECKING) b.refreshStatus()
                 if (b.state.value.isBlocking) { b.stop(); error("DeepSeek Harness is not available: ${b.state.value.label}.") }
@@ -324,7 +324,7 @@ object JarvisTasks {
         val outgoing = ai.picodev.data.context.GlobalContext.taskFollowUp(PromptExpansion.expand(text))
         when (t.agent) {
             AgentKind.LOCAL -> return "Jarvis can't run tasks in the on-device chat."
-            AgentKind.DSH -> {
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
                 if (vm.currentConversation.value?.id == t.id) {
                     vm.dshBackend.sendMessage(outgoing)
                 } else {
@@ -377,7 +377,7 @@ object JarvisTasks {
         val t = find(id) ?: return "No task with that id."
         when (t.agent) {
             AgentKind.LOCAL -> {}
-            AgentKind.DSH -> (dshBackends[t.id] ?: vm.dshBackend).interrupt(t.id).onFailure { return "Could not stop: ${it.message}" }
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> (dshBackends[t.id] ?: vm.dshBackend).interrupt(t.id).onFailure { return "Could not stop: ${it.message}" }
             AgentKind.CLAUDE -> {
                 if (vm.currentConversation.value?.id == t.id) vm.claudeBackend.stopStreaming()
                 else ensureBackend(t.id).stopStreaming()
@@ -418,7 +418,7 @@ object JarvisTasks {
     suspend fun fullReply(t: Task): String {
         val msgs = when (t.agent) {
             AgentKind.LOCAL -> emptyList()
-            AgentKind.DSH -> dshBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
             AgentKind.CLAUDE -> claudeBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
             AgentKind.OPENCODE -> openCodeBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
             AgentKind.CODEX -> codexBackends[t.id]?.messages?.value?.takeIf { it.isNotEmpty() } ?: runCatching { JarvisController.readChat(t.id) }.getOrDefault(emptyList())
@@ -519,7 +519,7 @@ object JarvisTasks {
 
     private fun isRunningNow(t: Task): Boolean = when (t.agent) {
         AgentKind.LOCAL -> false
-        AgentKind.DSH -> dshBackends[t.id]?.isCurrentChatActivelyRunning?.value == true ||
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackends[t.id]?.isCurrentChatActivelyRunning?.value == true ||
             (vm.currentConversation.value?.id == t.id && vm.dshBackend.isCurrentChatActivelyRunning.value) ||
             vm.dshBackend.conversations.value.any { it.id == t.id && it.isRunning }
         AgentKind.CLAUDE -> claudeBackends[t.id]?.isCurrentChatActivelyRunning?.value == true ||
@@ -564,7 +564,7 @@ object JarvisTasks {
         val sig: String
         when (t.agent) {
             AgentKind.LOCAL -> { running = false; sig = "" }
-            AgentKind.DSH -> {
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
                 val b = ensureDshBackend(t.id)
                 running = b.isCurrentChatActivelyRunning.value
                 needsApproval = b.pendingApprovals.value.isNotEmpty()

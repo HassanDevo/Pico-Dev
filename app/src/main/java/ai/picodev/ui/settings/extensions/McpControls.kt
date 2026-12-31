@@ -48,7 +48,7 @@ internal fun ToolTarget(agent: AgentKind, project: String? = toolProject()) {
         AgentKind.AGY -> SettingsSection.ANTIGRAVITY
         AgentKind.CLAUDE -> SettingsSection.CLAUDE
         AgentKind.CODEX -> SettingsSection.CODEX
-        AgentKind.DSH -> SettingsSection.DSH
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> SettingsSection.DSH
         AgentKind.OPENCODE -> SettingsSection.OPENCODE
         else -> return
     }

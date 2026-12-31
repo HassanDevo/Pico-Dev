@@ -290,7 +290,7 @@ object Troubleshoot {
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.CODEX -> L.common.codex
         AgentKind.LOCAL -> "On-device"
-        AgentKind.DSH -> L.common.deepseekHarness
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> L.common.deepseekHarness
     }
 
     // ---- network --------------------------------------------------------------------------------------------------
@@ -691,7 +691,7 @@ object Troubleshoot {
                 AgentKind.CLAUDE -> Kind.CLAUDE
                 AgentKind.OPENCODE -> Kind.OPENCODE
                 AgentKind.CODEX -> Kind.CODEX
-                AgentKind.DSH -> Kind.DSH
+                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> Kind.DSH
                 // (not a server agent: never in the list above)
                 AgentKind.LOCAL -> Kind.AGY
             }

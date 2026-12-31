@@ -193,7 +193,7 @@ private fun ToolConnection(
         when (agent) {
             AgentKind.CLAUDE -> vm.claudeConfig.loadMcp(null)
             AgentKind.AGY -> vm.loadMcpServers()
-            AgentKind.DSH -> vm.dshBackend.settings.load()
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.settings.load()
             AgentKind.OPENCODE -> vm.openCodeBackend.client.mcpList().onSuccess { servers ->
                 val server = servers.find { it.name == name }
                 found = server != null
@@ -228,7 +228,7 @@ private fun ToolConnection(
             failure = vm.mcpErrorMessage.collectAsState().value
             loading = loading || vm.isMcpLoading.collectAsState().value
         }
-        AgentKind.DSH -> {
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
             val settings = vm.dshBackend.settings
             val config by settings.config.collectAsState()
             added = config?.mcp?.any { it.name == name && !it.disabled } == true
@@ -263,7 +263,7 @@ private fun ToolConnection(
                     when (agent) {
                         AgentKind.CLAUDE -> vm.claudeConfig.addMcp(ClaudeMcpAddRequest(name = name, transport = "http", url = url, headers = headers), null)
                         AgentKind.AGY -> vm.saveMcpServer(McpServerSpec(serverName = name, serverUrl = url, headers = headers))
-                        AgentKind.DSH -> vm.dshBackend.settings.config.value?.let { config ->
+                        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.settings.config.value?.let { config ->
                             val server = DshMcpServer(name = name, transport = "streamable-http", url = url, headers = headers)
                             busy = true
                             vm.dshBackend.settings.saveMcp(config.mcp.filter { it.name != name } + server) { message ->

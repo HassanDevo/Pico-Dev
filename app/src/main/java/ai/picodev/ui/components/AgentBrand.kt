@@ -39,7 +39,7 @@ fun AgentKind.label(): String = when (this) {
     AgentKind.OPENCODE -> "OpenCode"
     AgentKind.CODEX -> L.common.codex
     AgentKind.LOCAL -> L.common.onDevice
-    AgentKind.DSH -> L.common.deepseekHarness
+    AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> L.common.deepseekHarness
 }
 
 fun AgentKind.accent(): Color = when (this) {
@@ -48,7 +48,7 @@ fun AgentKind.accent(): Color = when (this) {
     AgentKind.OPENCODE -> OpenCodeAccent
     AgentKind.CODEX -> CodexAccent
     AgentKind.LOCAL -> LocalAccent
-    AgentKind.DSH -> DshAccent
+    AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> DshAccent
 }
 
 /** Platform slot supplying the raster/vector [Painter] for each [AgentKind] logo. */

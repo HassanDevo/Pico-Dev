@@ -40,7 +40,7 @@ internal data class ActiveWork(
                 AgentKind.CLAUDE -> t.claudeIsWorkingInNames(names)
                 AgentKind.OPENCODE -> t.opencodeIsWorkingInNames(names)
                 AgentKind.CODEX -> t.codexIsWorkingInNames(names)
-                AgentKind.DSH -> t.deepseekHarnessIsWorkingInNames(names)
+                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> t.deepseekHarnessIsWorkingInNames(names)
                 AgentKind.LOCAL -> L.settings.power.local
             })
         }

@@ -11,7 +11,7 @@ internal val AgentKind.settingsSection: SettingsSection
         AgentKind.CLAUDE -> SettingsSection.CLAUDE
         AgentKind.OPENCODE -> SettingsSection.OPENCODE
         AgentKind.CODEX -> SettingsSection.CODEX
-        AgentKind.DSH -> SettingsSection.DSH
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> SettingsSection.DSH
         AgentKind.LOCAL -> SettingsSection.LOCAL
     }
 

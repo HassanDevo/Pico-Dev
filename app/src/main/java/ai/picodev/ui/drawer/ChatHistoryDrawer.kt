@@ -981,7 +981,7 @@ private fun ChatHistoryItemRow(
                     else -> SessionMarker(marker, when (conv.agent) {
                         AgentKind.AGY -> "AGY"
                         AgentKind.CLAUDE -> L.common.claude
-                        AgentKind.DSH -> "DSH"
+                        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "DSH"
                         else -> agentLabel
                     }) { size, mono -> AgentLogo(conv.agent, Modifier.size(size), monochrome = mono) }
                 }

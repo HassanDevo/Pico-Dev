@@ -73,7 +73,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
             AgentKind.CLAUDE -> vm.claudeBackend.previewPage(id, cursor, detail)
             AgentKind.CODEX -> vm.codexBackend.previewPage(id, cursor, detail)
             AgentKind.OPENCODE -> vm.openCodeBackend.previewPage(id, cursor, detail)
-            AgentKind.DSH -> vm.dshBackend.previewPage(id, cursor, detail)
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.previewPage(id, cursor, detail)
             AgentKind.AGY -> return hubPage(id, cursor)
             AgentKind.LOCAL -> error("Unsupported Teams agent")
         }
@@ -159,7 +159,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
             if (targetModel.isNotBlank()) b.selectModel(targetModel)
             OpenCodeSession(b, id).apply { appliedModel = targetModel; appliedEffort = s.effort; appliedPersonaKey = s.personaKey }
         }
-        AgentKind.DSH -> {
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
             if (allowGlobal) ensureDshTools()
             val b = newDsh()
             if (b.state.value.isBlocking) b.refreshStatus()
@@ -207,7 +207,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
             if (targetModel.isNotBlank()) b.selectModel(targetModel)
             OpenCodeSession(b, nativeId).apply { appliedModel = targetModel; appliedEffort = s.effort; appliedPersonaKey = s.personaKey }
         }
-        AgentKind.DSH -> newDsh().let { b ->
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> newDsh().let { b ->
             b.selectConversation(nativeId)
             val targetModel = s.model.ifBlank { defaultModelFor(AgentKind.DSH, b.resolvedDefaultModel()) }
             if (targetModel.isNotBlank()) b.selectModel(targetModel)
@@ -290,7 +290,7 @@ class EngineRunner(private val app: Application, private val scope: CoroutineSco
     private fun defaultModelFor(agent: AgentKind, localFallback: String): String = when (agent) {
         AgentKind.OPENCODE -> vm.openCodeBackend.resolvedDefaultModel().ifBlank { localFallback }
         AgentKind.CODEX -> vm.codexBackend.resolvedDefaultModel().ifBlank { localFallback }
-        AgentKind.DSH -> vm.dshBackend.resolvedDefaultModel().ifBlank { localFallback }
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.resolvedDefaultModel().ifBlank { localFallback }
         AgentKind.AGY -> vm.agyBackend.selectedModelId.value.ifBlank { localFallback }
         AgentKind.CLAUDE -> "default"
         AgentKind.LOCAL -> localFallback

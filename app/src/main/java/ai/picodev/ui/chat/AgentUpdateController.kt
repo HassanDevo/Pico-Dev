@@ -206,7 +206,7 @@ internal class AgentUpdateController(
         AgentKind.CLAUDE -> vm.claudeConfig.cliJob.value.let { it to (it?.exit_code == 0) }
         AgentKind.OPENCODE -> vm.openCodeBackend.cliJob.value.let { it to (it?.exit_code == 0) }
         AgentKind.CODEX -> vm.codexBackend.cliJob.value.let { it to (it?.exit_code == 0) }
-        AgentKind.DSH -> vm.dshBackend.cliJob.value.let { it to (it?.exit_code == 0) }
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.cliJob.value.let { it to (it?.exit_code == 0) }
         AgentKind.AGY -> BridgeInfo.job.value.let { it to (it?.exitCode == 0) }
         AgentKind.LOCAL -> null to false
     }
@@ -241,7 +241,7 @@ internal class AgentUpdateController(
                         AgentKind.CLAUDE -> vm.claudeConfig.startCliJob("update")
                         AgentKind.OPENCODE -> vm.openCodeBackend.startCliJob("update")
                         AgentKind.CODEX -> vm.codexBackend.startCliJob("update")
-                        AgentKind.DSH -> vm.dshBackend.startCliJob("update")
+                        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.startCliJob("update")
                         AgentKind.AGY -> BridgeInfo.updateAgy(app)
                         AgentKind.LOCAL -> error("No CLI")
                     }

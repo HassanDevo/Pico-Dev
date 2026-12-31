@@ -63,7 +63,7 @@ private fun agentName(agent: AgentKind) = when (agent) {
     AgentKind.AGY -> L.settings.setupWithAi.antigravityAgy
     AgentKind.OPENCODE -> SettingsSection.OPENCODE.title
     AgentKind.LOCAL -> L.common.onDevice
-    AgentKind.DSH -> L.common.deepseekHarness
+    AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> L.common.deepseekHarness
 }
 
 /** owner/repo, owner/repo@branch or a GitHub link → a link any agent can open. */
@@ -96,7 +96,7 @@ fun repoSetupPrompt(source: String, agent: AgentKind, kind: RepoSetupKind): Stri
         AgentKind.AGY -> "copy each skill folder (the folder holding SKILL.md, with all its files) to ~/.gemini/antigravity/skills/<skill-name>/"
         AgentKind.OPENCODE -> "copy each skill folder (the folder holding SKILL.md, with all its files) to ~/.config/opencode/skills/<skill-name>/"
         AgentKind.LOCAL -> "skip skills: the on-device chat has none"
-        AgentKind.DSH -> "copy each skill folder (the folder holding SKILL.md, with all its files) to ~/.dsh/skills/<skill-name>/"
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "copy each skill folder (the folder holding SKILL.md, with all its files) to ~/.dsh/skills/<skill-name>/"
     }
     val plugins = when (agent) {
         AgentKind.CLAUDE -> listOf(
@@ -118,7 +118,7 @@ fun repoSetupPrompt(source: String, agent: AgentKind, kind: RepoSetupKind): Stri
             "OpenCode can't load Claude Code, Codex or Antigravity plugin bundles: install their skills (their skills/ folders) and MCP servers separately instead."
         )
         AgentKind.LOCAL -> listOf("Skip plugins: the on-device chat has none.")
-        AgentKind.DSH -> listOf(
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> listOf(
             "DeepSeek Harness plugins are npm packages installed in Pico Dev (Settings → DeepSeek Harness → Plugins); it can't load Claude Code, Codex or Antigravity plugin bundles: install their skills and MCP servers separately instead."
         )
     }
@@ -128,7 +128,7 @@ fun repoSetupPrompt(source: String, agent: AgentKind, kind: RepoSetupKind): Stri
         AgentKind.AGY -> "`agy mcp add <name> <command> [args]` (flags go before the name), or `agy mcp add <name> <url>`; check with `agy mcp list`"
         AgentKind.OPENCODE -> "`opencode mcp add --global <name> -- <command> [args]`, or `opencode mcp add --global <name> --url <url>`; check with `opencode mcp list`"
         AgentKind.LOCAL -> "skip MCP servers: the on-device chat has no tools"
-        AgentKind.DSH -> "don't add MCP servers yourself: tell the user to add them in Pico Dev (Settings → DeepSeek Harness → MCP servers), with the command or URL to use"
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "don't add MCP servers yourself: tell the user to add them in Pico Dev (Settings → DeepSeek Harness → MCP servers), with the command or URL to use"
     }
     return buildString {
         appendLine("Set up this GitHub repository for ${name}: ${url}")

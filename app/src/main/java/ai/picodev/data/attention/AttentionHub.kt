@@ -145,7 +145,7 @@ object AttentionHub {
         AgentKind.CLAUDE -> "claude"
         AgentKind.OPENCODE -> "opencode"
         AgentKind.CODEX -> "codex"
-        AgentKind.DSH -> "dsh"
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "dsh"
         else -> ""
     }
 

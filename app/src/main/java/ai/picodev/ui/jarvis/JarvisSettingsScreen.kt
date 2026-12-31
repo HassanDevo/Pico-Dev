@@ -170,7 +170,7 @@ private fun AgentModel(statuses: List<AgentStatusEntry>, open: (SettingsSection)
             AgentKind.CLAUDE -> vm.claudeBackend.availableModels
             AgentKind.OPENCODE -> vm.openCodeBackend.availableModels
             AgentKind.CODEX -> vm.codexBackend.availableModels
-            AgentKind.DSH -> vm.dshBackend.availableModels
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.availableModels
             else -> vm.agyBackend.enabledModels
         }).collectAsState()
         val model by P.modelId.state.collectAsState()

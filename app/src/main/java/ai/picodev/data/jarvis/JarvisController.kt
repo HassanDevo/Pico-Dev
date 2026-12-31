@@ -590,7 +590,7 @@ object JarvisController {
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.CODEX -> "Codex"
         AgentKind.LOCAL -> "On-device"
-        AgentKind.DSH -> "DeepSeek Harness"
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "DeepSeek Harness"
         null -> L.jarvis.controller.theAgent
     }
 
@@ -1600,7 +1600,7 @@ object JarvisController {
                 AgentKind.AGY -> sendAgy(prompt)
                 AgentKind.OPENCODE -> sendOpenCode(prompt)
                 AgentKind.CODEX -> sendCodex(prompt)
-                AgentKind.DSH -> sendDsh(prompt)
+                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> sendDsh(prompt)
                 // (not offered as Jarvis' agent)
                 AgentKind.LOCAL -> sendAgy(prompt)
             }
@@ -1833,7 +1833,7 @@ object JarvisController {
         AgentKind.OPENCODE -> Result.failure(IllegalArgumentException(
             "OpenCode chats have no effort setting in the app. Pick the model with model / jarvis_set_model."))
         AgentKind.LOCAL -> Result.failure(IllegalArgumentException("On-device chats have no effort setting."))
-        AgentKind.DSH -> {
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
             val b = vm.dshBackend
             val levels = b.effortsOf(modelId ?: b.selectedModelId.value)
             if (levels.isEmpty()) Result.failure(IllegalArgumentException("This DeepSeek Harness model has no reasoning effort (or its models are not loaded yet)."))
@@ -1875,7 +1875,7 @@ object JarvisController {
                 if (chosen !in levels) return "This chat's model supports these efforts: ${levels.joinToString()} (or default)."
                 b.selectEffort(chosen)
             }
-            AgentKind.DSH -> {
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
                 val task = JarvisTasks.dshBackendOf(id)
                 val b = when {
                     id == JarvisPreferences.currentChatId.value && JarvisPreferences.currentChatAgent.value == AgentKind.DSH.name -> jarvisDsh
@@ -1923,7 +1923,7 @@ object JarvisController {
                 else -> vm.codexBackend.switchModelOf(id, modelId).getOrThrow()
             }
             AgentKind.LOCAL -> if (vm.currentConversation.value?.id == id) vm.localBackend.selectModel(modelId) else Unit
-            AgentKind.DSH -> when {
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> when {
                 id == JarvisPreferences.currentChatId.value && JarvisPreferences.currentChatAgent.value == AgentKind.DSH.name -> jarvisDsh.selectModel(modelId)
                 vm.currentConversation.value?.id == id -> vm.dshBackend.selectModel(modelId)
                 JarvisTasks.dshBackendOf(id) != null -> JarvisTasks.dshBackendOf(id)!!.selectModel(modelId)
@@ -1952,7 +1952,7 @@ object JarvisController {
             AgentKind.OPENCODE -> vm.openCodeBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
             AgentKind.CODEX -> vm.codexBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
             AgentKind.LOCAL -> { if (vm.currentConversation.value?.id == id) vm.localBackend.stopStreaming(); "Stopped." }
-            AgentKind.DSH -> vm.dshBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
         }
     }
 
@@ -1971,7 +1971,7 @@ object JarvisController {
                 AgentKind.OPENCODE -> vm.openCodeBackend.loadMessages(id)
                 AgentKind.CODEX -> vm.codexBackend.loadMessages(id)
                 AgentKind.LOCAL -> vm.localBackend.loadMessages(id)
-                AgentKind.DSH -> vm.dshBackend.loadMessages(id)
+                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.loadMessages(id)
                 AgentKind.AGY -> {
                     val steps = hub.getCascadeTrajectorySteps(id).getOrNull().orEmpty()
                     ai.picodev.domain.chat.TrajectoryEngine().ingestStepsDirect(steps, id)
@@ -2403,7 +2403,7 @@ object JarvisController {
             AgentKind.CLAUDE -> claudePerms(vm.claudeBackend, "screen")
             AgentKind.OPENCODE -> openCodePerms(vm.openCodeBackend, "screen")
             AgentKind.CODEX -> codexPerms(vm.codexBackend, "screen")
-            AgentKind.DSH -> dshPerms(vm.dshBackend, "screen")
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshPerms(vm.dshBackend, "screen")
             else -> agyPerms()
         }
         // the chat on screen counts as a task's (or a Jarvis text chat's) when it is one

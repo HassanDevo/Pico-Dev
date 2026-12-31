@@ -402,7 +402,7 @@ object TeamCore {
     internal fun screenMember(profile: Member, agent: AgentKind): Member = profile.forDm(agent, when (agent) {
         AgentKind.CLAUDE -> ModelChoice(vm.claudeBackend.selectedModelId.value, vm.claudeBackend.effort.value.orEmpty())
         AgentKind.CODEX -> ModelChoice(vm.codexBackend.selectedModelId.value, vm.codexBackend.effort.value)
-        AgentKind.DSH -> ModelChoice(vm.dshBackend.selectedModelId.value, vm.dshBackend.effort.value)
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> ModelChoice(vm.dshBackend.selectedModelId.value, vm.dshBackend.effort.value)
         AgentKind.OPENCODE -> ModelChoice(vm.openCodeBackend.selectedModelId.value)
         AgentKind.AGY -> ModelChoice(vm.agyBackend.selectedModelId.value)
         AgentKind.LOCAL -> ModelChoice()

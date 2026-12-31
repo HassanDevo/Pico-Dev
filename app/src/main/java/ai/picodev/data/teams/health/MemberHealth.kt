@@ -43,7 +43,7 @@ object MemberHealth {
             // signed out of ChatGPT is checked below, once the model is known (a custom provider's model still works)
             AgentKind.CODEX -> vm.codexBackend.state.value.let { if (it.isBlocking && it != CodexState.SIGNED_OUT) return Status(false, "Codex: ${it.label}", fixOf(it.label)) }
             AgentKind.OPENCODE -> vm.openCodeBackend.state.value.let { if (it.isBlocking) return Status(false, "OpenCode: ${it.label}", fixOf(it.label)) }
-            AgentKind.DSH -> vm.dshBackend.state.value.let { if (it.isBlocking) return Status(false, "DeepSeek Harness: ${it.label}", fixOf(it.label)) }
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.state.value.let { if (it.isBlocking) return Status(false, "DeepSeek Harness: ${it.label}", fixOf(it.label)) }
             AgentKind.AGY -> if (!vm.systemConnectionState.value.isHubOnline) return Status(false, "Antigravity is not reachable", Fix.OPEN_TROUBLESHOOT)
             AgentKind.LOCAL -> {}
         }
@@ -73,7 +73,7 @@ object MemberHealth {
         AgentKind.CLAUDE -> vm.claudeBackend.availableModels.value
         AgentKind.OPENCODE -> vm.openCodeBackend.availableModels.value
         AgentKind.CODEX -> vm.codexBackend.availableModels.value
-        AgentKind.DSH -> vm.dshBackend.availableModels.value
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.availableModels.value
         AgentKind.AGY -> vm.agyBackend.enabledModels.value
         AgentKind.LOCAL -> emptyList()
     }
@@ -83,7 +83,7 @@ object MemberHealth {
         AgentKind.CLAUDE -> vm.claudeBackend.modelInfos.value.find { it.value == model }?.supportedEffortLevels.orEmpty()
             .ifEmpty { listOf("low", "medium", "high", "xhigh", "max") }
         AgentKind.CODEX -> vm.codexBackend.effortsOf(model).ifEmpty { listOf("minimal", "low", "medium", "high", "xhigh") }
-        AgentKind.DSH -> vm.dshBackend.effortsOf(model)
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.effortsOf(model)
         else -> emptyList()
     }
 
@@ -93,7 +93,7 @@ object MemberHealth {
         val levels = when (agent) {
             AgentKind.CLAUDE -> vm.claudeBackend.modelInfos.value.find { it.value == model }?.supportedEffortLevels.orEmpty()
             AgentKind.CODEX -> vm.codexBackend.effortsOf(model)
-            AgentKind.DSH -> vm.dshBackend.effortsOf(model)
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> vm.dshBackend.effortsOf(model)
             else -> return ""
         }
         if (levels.isEmpty() || wanted in levels) return wanted
@@ -107,7 +107,7 @@ object MemberHealth {
         AgentKind.CODEX -> "Codex"
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.AGY -> "Antigravity"
-        AgentKind.DSH -> "DeepSeek Harness"
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "DeepSeek Harness"
         AgentKind.LOCAL -> "On-device"
     }
 

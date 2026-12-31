@@ -1699,7 +1699,9 @@ fun ChatScreen(
                         cleanId.startsWith("agent-") -> ai.picodev.domain.model.AgentKind.CLAUDE
                         cleanId.startsWith("ses_") -> ai.picodev.domain.model.AgentKind.OPENCODE
                         // a dsh subagent's chat (its id is a bare uuid): opened from a card in a dsh chat
-                        currentConv?.agent == ai.picodev.domain.model.AgentKind.DSH -> ai.picodev.domain.model.AgentKind.DSH
+                        currentConv?.agent == ai.picodev.domain.model.AgentKind.DSH ||
+                        currentConv?.agent == ai.picodev.domain.model.AgentKind.KILO_CLI ||
+                        currentConv?.agent == ai.picodev.domain.model.AgentKind.FREEBUFF -> ai.picodev.domain.model.AgentKind.DSH
                         currentConv?.agent == ai.picodev.domain.model.AgentKind.AGY && cleanId.matches(Regex("[0-9a-fA-F-]{16,}")) ->
                             ai.picodev.domain.model.AgentKind.AGY
                         else -> null
@@ -4341,7 +4343,7 @@ private fun AgentControlNotice(vm: ChatViewModel, agent: AgentKind) {
                 L.local.chatUi.loadingValueIntoValue2MemoryThe(it, (status?.backend ?: "gpu").uppercase())
             }
         }
-        AgentKind.DSH -> if (vm.dshBackend.settings.restartPending.collectAsState().value) {
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> if (vm.dshBackend.settings.restartPending.collectAsState().value) {
             L.dsh.chatUi.newSettingsApplyWhenDeepseekHarness
         } else null
         else -> null

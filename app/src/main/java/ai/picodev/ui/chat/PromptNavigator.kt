@@ -167,7 +167,7 @@ private fun olderPromptsNotLoaded(): Boolean {
     val conv = vm.currentConversation.value ?: return false
     return when (conv.agent) {
         ai.picodev.domain.model.AgentKind.CODEX -> vm.codexBackend.hasOlderHistory(conv.id)
-        ai.picodev.domain.model.AgentKind.DSH -> vm.dshBackend.hasOlderHistory(conv.id)
+        ai.picodev.domain.model.AgentKind.DSH, ai.picodev.domain.model.AgentKind.KILO_CLI, ai.picodev.domain.model.AgentKind.FREEBUFF -> vm.dshBackend.hasOlderHistory(conv.id)
         ai.picodev.domain.model.AgentKind.OPENCODE -> vm.openCodeBackend.hasOlderHistory(conv.id)
         else -> false
     }

@@ -217,7 +217,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 AgentKind.OPENCODE -> v[2]
                 AgentKind.CODEX -> v[3]
                 AgentKind.LOCAL -> v[4]
-                AgentKind.DSH -> v[5]
+                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> v[5]
                 else -> v[0]
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, agy.value)
@@ -454,7 +454,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 dshBackend.detach()
                 localBackend.startNewChat(draft)
             }
-            AgentKind.DSH -> {
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
                 agyBackend.detach()
                 claudeBackend.detach()
                 openCodeBackend.detach()
@@ -512,7 +512,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 dshBackend.detach()
                 localBackend.selectConversation(id)
             }
-            AgentKind.DSH -> {
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> {
                 agyBackend.detach()
                 claudeBackend.detach()
                 openCodeBackend.detach()
@@ -650,7 +650,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 AgentKind.OPENCODE -> openCodeBackend.conversations
                 AgentKind.CODEX -> codexBackend.conversations
                 AgentKind.LOCAL -> localBackend.conversations
-                AgentKind.DSH -> dshBackend.conversations
+                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.conversations
             }
             withTimeoutOrNull(if (agent == AgentKind.AGY) 20_000L else 8_000L) { list.first { it.isNotEmpty() } }
             if (currentConversation.value?.let { it.id == id && it.agent == agent } != true) selectConversation(id, agent)
@@ -746,7 +746,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.OPENCODE -> openCodeBackend.deleteConversation(id)
             AgentKind.CODEX -> codexBackend.deleteConversation(id)
             AgentKind.LOCAL -> localBackend.deleteConversation(id)
-            AgentKind.DSH -> dshBackend.deleteConversation(id)
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.deleteConversation(id)
             AgentKind.AGY -> agyBackend.deleteConversation(id)
         }
         // files the app copied for this chat go with it (never the user's own files picked in Files)
@@ -1269,7 +1269,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.CLAUDE -> claudeBackend.memoryPages(c.id, tailOnly, consume)
             AgentKind.OPENCODE -> openCodeBackend.memoryPages(c.id, tailOnly, consume)
             AgentKind.CODEX -> codexBackend.memoryPages(c.id, tailOnly, consume)
-            AgentKind.DSH -> dshBackend.memoryPages(c.id, tailOnly, consume)
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.memoryPages(c.id, tailOnly, consume)
             AgentKind.AGY, AgentKind.LOCAL -> Unit
         }
     }
@@ -1301,7 +1301,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.OPENCODE -> openCodeBackend.renameConversation(id, title)
             AgentKind.CODEX -> codexBackend.renameConversation(id, title)
             AgentKind.LOCAL -> localBackend.renameConversation(id, title)
-            AgentKind.DSH -> dshBackend.renameConversation(id, title)
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.renameConversation(id, title)
             AgentKind.AGY -> agyBackend.renameConversation(id, title)
         }
     }
@@ -1313,7 +1313,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.OPENCODE -> openCodeBackend.setArchived(id, archived)
             AgentKind.CODEX -> codexBackend.setArchived(id, archived)
             AgentKind.LOCAL -> localBackend.setArchived(id, archived)
-            AgentKind.DSH -> dshBackend.setArchived(id, archived)
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.setArchived(id, archived)
             AgentKind.AGY -> agyBackend.setArchived(id, archived)
         }
     }
@@ -1587,7 +1587,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         AgentKind.OPENCODE -> openCodeBackend
         AgentKind.CODEX -> codexBackend
         AgentKind.LOCAL -> localBackend
-        AgentKind.DSH -> dshBackend
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend
         else -> agyBackend
     }
 
@@ -2405,7 +2405,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 ai.picodev.data.agent.codex.codexProviderOf(codexBackend.selectedModelId.value).isNotBlank()
             ) == ai.picodev.data.agent.codex.CodexState.READY
             AgentKind.OPENCODE -> openCodeBackend.state.value == ai.picodev.data.agent.opencode.OpenCodeState.READY
-            AgentKind.DSH -> dshBackend.state.value == ai.picodev.data.agent.dsh.DshState.READY
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.state.value == ai.picodev.data.agent.dsh.DshState.READY
             AgentKind.LOCAL -> localBackend.state.value == ai.picodev.data.agent.local.LocalState.READY &&
                 (!localBackend.engineBusy.value || turn != null)
         }
@@ -2416,7 +2416,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 claudeBackend.queuedMessages.value.isNotEmpty() || claudeBackend.isCompacting.value
             AgentKind.CODEX -> codexBackend.pendingApprovals.value.isNotEmpty() || codexBackend.queuedMessages.value.isNotEmpty()
             AgentKind.OPENCODE -> openCodeBackend.pendingPermissions.value.isNotEmpty()
-            AgentKind.DSH -> dshBackend.pendingApprovals.value.isNotEmpty() || dshBackend.queuedMessages.value.isNotEmpty()
+            AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.pendingApprovals.value.isNotEmpty() || dshBackend.queuedMessages.value.isNotEmpty()
             AgentKind.LOCAL -> false
         }
         val preparing = _contextSend.value?.key == queueKey(c.agent, c.id)
@@ -2516,7 +2516,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     AgentKind.AGY -> ai.picodev.data.remote.SlashCommandsCache.refresh()
                     AgentKind.OPENCODE -> openCodeBackend.refreshSlashCommands()
                     AgentKind.LOCAL -> {}
-                    AgentKind.DSH -> dshBackend.refreshSkills()
+                    AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> dshBackend.refreshSkills()
                 }
             }
         }
@@ -2606,7 +2606,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         AgentKind.CLAUDE -> loadClaudeMessages(chat.id)
         AgentKind.OPENCODE -> loadOpenCodeMessages(chat.id)
         AgentKind.CODEX -> loadCodexMessages(chat.id)
-        AgentKind.DSH -> loadDshMessages(chat.id)
+        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> loadDshMessages(chat.id)
         AgentKind.LOCAL -> loadLocalMessages(chat.id)
         AgentKind.AGY -> {
             val steps = agyHubClient.getCascadeTrajectorySteps(chat.id).getOrThrow()

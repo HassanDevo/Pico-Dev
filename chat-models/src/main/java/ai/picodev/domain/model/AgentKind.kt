@@ -9,5 +9,9 @@ enum class AgentKind {
     /** DeepSeek Harness (npm @deepseek-ai/dsh), run by the bridge: any provider, custom ones included (data/agent/dsh). */
     DSH,
     /** On-device models run by the app itself (LiteRT-LM): plain chat, no tools (data/agent/local). Last in every list. */
-    LOCAL
+    LOCAL,
+    /** Kilo CLI (npm @kilocode/cli): OpenCode-fork agent, reuses the OpenCode bridge. */
+    KILO_CLI,
+    /** Freebuff (npm freebuff): zero-config CLI agent. */
+    FREEBUFF
 }
