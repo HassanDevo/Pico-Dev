@@ -124,7 +124,7 @@ private fun FreebuffServerPage(backend: FreebuffChatBackend) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AgentTarget(L.common.freebuff)
-        ClaudeCard(Modifier.searchableSetting(SettingsSection.FREEBUFF_PAGE, "Manual", keywords = "manual add custom endpoint")) {
+        ClaudeCard(Modifier.searchableSetting(SettingsSection.FREEBUFF_PAGE, L.settings.agents.provider, keywords = "manual add custom endpoint")) {
             val baseUrlState = remember { mutableStateOf(backend.prefs.manualBaseUrl.value) }
             val apiKeyState = remember { mutableStateOf(backend.prefs.manualApiKey.value) }
             val modelsState = remember { mutableStateOf(backend.prefs.manualModels.value) }

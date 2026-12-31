@@ -183,7 +183,7 @@ private fun KiloProvidersPage(backend: KiloChatBackend) {
             onSelect = { sec -> backend.prefs.setResponseTimeoutSec(sec) },
             modifier = Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.agents.timeout.responseTimeout, keywords = "timeout")
         )
-        ClaudeCard(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, "Manual", keywords = "manual add custom endpoint")) {
+        ClaudeCard(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.agents.provider, keywords = "manual add custom endpoint")) {
             val baseUrlState = remember { mutableStateOf(backend.prefs.manualBaseUrl.value) }
             val apiKeyState = remember { mutableStateOf(backend.prefs.manualApiKey.value) }
             val modelsState = remember { mutableStateOf(backend.prefs.manualModels.value) }
