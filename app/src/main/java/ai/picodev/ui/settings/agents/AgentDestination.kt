@@ -8,6 +8,8 @@ import ai.picodev.ui.claude.ClaudeSettingsDeps
 import ai.picodev.ui.claude.ClaudeSettingsScreen
 import ai.picodev.ui.codex.CodexSettingsScreen
 import ai.picodev.ui.dsh.DshSettingsScreen
+import ai.picodev.ui.freebuff.FreebuffSettingsScreen
+import ai.picodev.ui.kilo.KiloSettingsScreen
 import ai.picodev.ui.opencode.OpenCodeSettingsScreen
 import ai.picodev.ui.settings.*
 import ai.picodev.ui.settings.SettingsSection.*
@@ -35,7 +37,7 @@ internal fun AgentDestination(
             MEMORY_LIST -> ManageMemories()
             AGENT_HISTORY -> AgentHistoryScreen()
             EGM, EGM_SETUP, EGM_REPORTS, EGM_REVIEW, EGM_INSTRUCTIONS -> EgmScreen(section, nav::open)
-            ANTIGRAVITY, CLAUDE, OPENCODE, CODEX, DSH, LOCAL -> AgentDirectory(section, statuses, if (section == LOCAL) vm.localBackend.state.homeValue() else null, nav::open)
+            ANTIGRAVITY, CLAUDE, OPENCODE, CODEX, DSH, KILO_CLI, FREEBUFF, LOCAL -> AgentDirectory(section, statuses, if (section == LOCAL) vm.localBackend.state.homeValue() else null, nav::open)
             LOCAL_RUNTIME, LOCAL_MODELS, LOCAL_DEFAULTS ->
                 ai.picodev.ui.local.LocalAgentSettingsScreen(section, nav::open) { vm.localBackend.refreshModels() }
             AGY_CLI -> AgentColumn {
@@ -87,6 +89,8 @@ internal fun AgentDestination(
             OPENCODE_PAGE -> OpenCodeSettingsScreen(vm.openCodeBackend, (route as SettingsRoute.OpenCode).page, rea, groups, sculta)
             CODEX_PAGE -> CodexSettingsScreen(vm.codexBackend, (route as SettingsRoute.Codex).page, rea, groups, sculta)
             DSH_PAGE -> DshSettingsScreen(vm.dshBackend, (route as SettingsRoute.Dsh).page, rea, groups, sculta)
+            KILO_CLI_PAGE -> KiloSettingsScreen(vm.kiloBackend, (route as SettingsRoute.Kilo).page, rea, groups, sculta)
+            FREEBUFF_PAGE -> FreebuffSettingsScreen(vm.freebuffBackend, (route as SettingsRoute.Freebuff).page, rea, groups, sculta)
             else -> error("Unexpected agent section $section")
         }
     }

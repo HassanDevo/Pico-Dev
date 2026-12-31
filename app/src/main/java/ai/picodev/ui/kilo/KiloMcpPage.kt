@@ -155,32 +155,32 @@ fun KiloMcpPage(backend: KiloChatBackend, onOpenRea: () -> Unit = {}, onOpenReaG
     ai.picodev.ui.settings.search.searchDependency(!netcapOn, "common.quickPresets", L.common.quickPresets) { it == "netcap.preset.title" }
     // Recommended third-party servers: the tags are plain L texts (the settings search index reads them)
     val recommendedTags = listOf(
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.context7, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.repomix, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.github, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.sentry, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.tavily, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.firecrawl, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.exa, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.braveSearch, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.serena, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.fetch, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.time, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.git, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.filesystem, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.postgres, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.supabase, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.firebase, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.notion, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.linear, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.slack, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.playwright, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.chromeDevTools, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.godot, page = "MCP"),
-        Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.mcp.unity, page = "MCP")
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.context7, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.deepwiki, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.memory, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.sequentialThinking, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.repomix, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.github, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.sentry, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.tavily, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.firecrawl, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.exa, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.braveSearch, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.serena, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.fetch, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.time, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.git, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.filesystem, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.postgres, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.supabase, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.firebase, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.notion, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.linear, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.slack, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.playwright, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.chromeDevTools, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.godot, page = "MCP"),
+        Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.mcp.unity, page = "MCP")
     )
     val darkTheme = ai.picodev.theme.isAppInDarkTheme()
     val recommendedPresets = MCP_SERVERS.zip(recommendedTags) { m, tag ->
@@ -193,40 +193,40 @@ fun KiloMcpPage(backend: KiloChatBackend, onOpenRea: () -> Unit = {}, onOpenReaG
         )
     }
     val presets = listOfNotNull(
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.customPluginMcp, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.customPluginMcp, page = "MCP"),
             L.common.customPluginMcp, L.common.pickAnInstalledPlugin, Icons.Outlined.Extension, null),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.pluginDeveloper, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.pluginDeveloper, page = "MCP"),
             L.common.pluginDeveloper, L.opencode.mcp.buildTestPicoDevPlugins, Icons.Outlined.DeveloperMode, local(bridge.DEVELOPER_MCP_NAME, "/extension_developer")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.miniAppDeveloper, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.miniAppDeveloper, page = "MCP"),
             L.common.miniAppDeveloper, L.opencode.mcp.buildTestSignMiniApps, Icons.Outlined.Apps, local(bridge.MINI_APP_DEVELOPER_MCP_NAME, "/mini_app_developer")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.browser, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.browser, page = "MCP"),
             L.common.browser, L.common.controlTheInAppBrowser, Icons.Outlined.Language, local("browser_mcp", "/browser")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.terminal, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.terminal, page = "MCP"),
             L.common.terminal, L.opencode.mcp.runCommandsInTheTerminal, Icons.Outlined.Terminal, local("terminal_mcp", "/terminal")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.opencode.mcp.android, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.opencode.mcp.android, page = "MCP"),
             L.opencode.mcp.android, L.opencode.mcp.tapTypeReadThisPhone, Icons.Outlined.PhoneAndroid, local(bridge.ANDROID_AUTOMATION_MCP_NAME, "/android")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.netcap.preset.title, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.netcap.preset.title, page = "MCP"),
             L.netcap.preset.title, L.netcap.preset.subtitle, Icons.Outlined.NetworkCheck, local(bridge.NETWORK_MCP_NAME, "/network")).takeIf { netcapOn },
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.notesToDos, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.notesToDos, page = "MCP"),
             L.common.notesToDos, L.opencode.mcp.readEditYourNotes, Icons.Outlined.EditNote, local(bridge.NOTES_MCP_NAME, "/notes")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.jarvis, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.jarvis, page = "MCP"),
             L.common.jarvis, L.opencode.mcp.voiceControlOfThisApp, Icons.Outlined.RecordVoiceOver, local(bridge.JARVIS_MCP_NAME, "/jarvis")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.theme, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.theme, page = "MCP"),
             L.common.theme, L.opencode.mcp.createSwitchAppThemes, Icons.Outlined.Palette, local(bridge.THEME_MCP_NAME, "/theme")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.language, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.language, page = "MCP"),
             L.common.language, L.opencode.mcp.translateTheAppAddLanguages, Icons.Outlined.Translate, local(bridge.LANGUAGE_MCP_NAME, "/language")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.pets.packs.mcpTitle, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.pets.packs.mcpTitle, page = "MCP"),
             L.pets.packs.mcpTitle, L.pets.packs.mcpSub, Icons.Outlined.Pets, local(bridge.PET_MCP_NAME, "/pet")),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.stitch, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.stitch, page = "MCP"),
             L.common.stitch, L.opencode.mcp.googleStitchUiDesignApiKey, Icons.Outlined.Palette,
             McpDraft(name = "stitch", url = "https://stitch.googleapis.com/mcp", headers = "X-Goog-Api-Key: ")),
         // REA runs in the terminal's proot-distro Ubuntu; its tile picks the tool groups
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.extensions.rea, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.extensions.rea, page = "MCP"),
             L.settings.extensions.rea, L.opencode.mcp.reverseEngineeringApkNative, Icons.Outlined.BugReport, null),
         // Sculta runs as a native MCP server over stdio; its tile adds the MCP preset
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.extensions.sculta, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.extensions.sculta, page = "MCP"),
             L.settings.extensions.sculta, L.settings.recommended.mcp.scultaHint, Icons.Outlined.ViewInAr, null),
-        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.opencode.mcp.customServer, page = "MCP"),
+        KiloMcpPreset(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.opencode.mcp.customServer, page = "MCP"),
             L.opencode.mcp.customServer, L.opencode.mcp.anyRemoteHttpOrLocalCommand, Icons.Outlined.Add, McpDraft())
     ).filterNotNull() + recommendedPresets
     // REA servers: local servers running the rea-mcp launcher (name → env)
@@ -244,7 +244,7 @@ fun KiloMcpPage(backend: KiloChatBackend, onOpenRea: () -> Unit = {}, onOpenReaG
         srv.name
     }.toSet()
     if (showReaDialog && loadedServers && !loading) ai.picodev.ui.settings.ReaServerDialog(
-        agent = SettingsSection.OPENCODE.title,
+        agent = L.opencode.settings.kiloCli,
         existing = reaServers,
         takenNames = servers.map { it.name }.toSet(),
         canReplace = true,
@@ -261,7 +261,7 @@ fun KiloMcpPage(backend: KiloChatBackend, onOpenRea: () -> Unit = {}, onOpenReaG
         onOpenGroups = onOpenReaGroups
     )
     if (showScultaDialog && loadedServers && !loading) ai.picodev.ui.settings.ScultaServerDialog(
-        agent = SettingsSection.OPENCODE.title,
+        agent = L.opencode.settings.kiloCli,
         existing = scultaServers,
         takenNames = servers.map { it.name }.toSet(),
         canReplace = true,
@@ -285,7 +285,7 @@ fun KiloMcpPage(backend: KiloChatBackend, onOpenRea: () -> Unit = {}, onOpenReaG
     ClaudeCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                ai.picodev.ui.settings.ToolTarget(ai.picodev.domain.model.AgentKind.OPENCODE)
+                ai.picodev.ui.settings.ToolTarget(ai.picodev.domain.model.AgentKind.KILO_CLI)
                 Text(
                     L.opencode.mcp.serversAddedHereWorkInEvery,
                     fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -296,7 +296,7 @@ fun KiloMcpPage(backend: KiloChatBackend, onOpenRea: () -> Unit = {}, onOpenReaG
         }
         Spacer(Modifier.height(10.dp))
         ai.picodev.ui.settings.McpPresets(presets, servers.size, serverList, L.common.quickPresets,
-            Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.common.quickPresets,
+            Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.common.quickPresets,
                 keywords = "add mcp server browser terminal custom local remote headers", page = "MCP")) { p ->
             val d = p.draft
             val name = d?.name.orEmpty()

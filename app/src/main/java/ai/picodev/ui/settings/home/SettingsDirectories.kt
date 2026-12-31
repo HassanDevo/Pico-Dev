@@ -35,7 +35,7 @@ internal fun SettingsDirectory(
     fun agentLinks() = AgentKind.entries.mapNotNull { kind ->
         val id = kind.settingsSection
         if (!access.allows(id)) return@mapNotNull null
-        SettingsRowItem({ AgentLogo(kind, it) }, id.title, id = "${id.name}:${kind.name}") { open(SettingsRoute.of(id)) }
+        SettingsRowItem({ AgentLogo(kind, it) }, id.title, id = id.name) { open(SettingsRoute.of(id)) }
     }
     val groups: List<Pair<String?, List<SettingsRowItem>>> = when (section) {
         FLOATING_PILLS -> listOf(
@@ -124,7 +124,7 @@ internal fun SettingsDirectory(
                 link(SKILLS_PLUGINS, Icons.Outlined.Psychology),
                 link(AGY_PLUGINS, Icons.Outlined.Extension)
             ))
-            for (id in listOf(CLAUDE_PAGE, OPENCODE_PAGE, CODEX_PAGE, DSH_PAGE)) {
+            for (id in listOf(CLAUDE_PAGE, OPENCODE_PAGE, CODEX_PAGE, DSH_PAGE, KILO_CLI_PAGE, FREEBUFF_PAGE)) {
                 if (!access.allows(id)) continue
                 val rows = listOf("MCP" to Icons.Outlined.Hub, "SKILLS" to Icons.Outlined.Psychology,
                     "PLUGINS" to Icons.Outlined.Extension).mapNotNull { (page, icon) ->

@@ -9,6 +9,8 @@ import ai.picodev.ui.claude.ClaudeSettingsPage as Claude
 import ai.picodev.ui.codex.CodexSettingsPage as Codex
 import ai.picodev.ui.components.AgentLogo
 import ai.picodev.ui.dsh.DshSettingsPage as Dsh
+import ai.picodev.ui.freebuff.FreebuffSettingsPage as Freebuff
+import ai.picodev.ui.kilo.KiloSettingsPage as Kilo
 import ai.picodev.ui.opencode.OpenCodeSettingsPage as OpenCode
 import ai.picodev.ui.settings.*
 import ai.picodev.ui.settings.SettingsSection.*
@@ -44,6 +46,8 @@ internal fun AgentDirectory(
             is SettingsRoute.Codex -> route.page.name
             is SettingsRoute.Dsh -> route.page.name
             is SettingsRoute.OpenCode -> route.page.name
+            is SettingsRoute.Kilo -> route.page.name
+            is SettingsRoute.Freebuff -> route.page.name
             else -> route.section.name
         }
         rows += SettingsRowItem(icon, accents[rows.size % accents.size], title, id) { open(route) }
@@ -94,6 +98,24 @@ internal fun AgentDirectory(
             page(Icons.Outlined.Psychology, Dsh.SKILLS)
             page(Icons.Outlined.Language, Dsh.BROWSER)
             AgentKind.DSH
+        }
+        KILO_CLI -> {
+            fun page(icon: ImageVector, p: Kilo) = link(icon, SettingsRoute.Kilo(p), p.title)
+            page(Icons.Outlined.Dns, Kilo.SERVER)
+            page(Icons.Outlined.Cloud, Kilo.PROVIDERS)
+            page(Icons.Outlined.Tune, Kilo.PERMISSIONS)
+            page(Icons.Outlined.Hub, Kilo.MCP)
+            page(Icons.Outlined.Psychology, Kilo.SKILLS)
+            AgentKind.KILO_CLI
+        }
+        FREEBUFF -> {
+            fun page(icon: ImageVector, p: Freebuff) = link(icon, SettingsRoute.Freebuff(p), p.title)
+            page(Icons.Outlined.Dns, Freebuff.SERVER)
+            page(Icons.Outlined.AccountCircle, Freebuff.AUTH)
+            page(Icons.Outlined.Tune, Freebuff.PERMISSIONS)
+            page(Icons.Outlined.Hub, Freebuff.MCP)
+            page(Icons.Outlined.Psychology, Freebuff.SKILLS)
+            AgentKind.FREEBUFF
         }
         LOCAL -> {
             child(Icons.Outlined.Memory, LOCAL_RUNTIME)

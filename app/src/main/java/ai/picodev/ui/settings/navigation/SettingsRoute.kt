@@ -6,6 +6,8 @@ import ai.picodev.ui.claude.ClaudeSettingsPage
 import ai.picodev.ui.codex.CodexSettingsPage
 import ai.picodev.ui.components.pet.PetKind
 import ai.picodev.ui.dsh.DshSettingsPage
+import ai.picodev.ui.freebuff.FreebuffSettingsPage
+import ai.picodev.ui.kilo.KiloSettingsPage
 import ai.picodev.ui.opencode.OpenCodeSettingsPage
 import ai.picodev.ui.settings.SettingsSection
 
@@ -16,6 +18,8 @@ internal sealed class SettingsRoute(val section: SettingsSection) {
     data class OpenCode(val page: OpenCodeSettingsPage) : SettingsRoute(SettingsSection.OPENCODE_PAGE)
     data class Codex(val page: CodexSettingsPage) : SettingsRoute(SettingsSection.CODEX_PAGE)
     data class Dsh(val page: DshSettingsPage) : SettingsRoute(SettingsSection.DSH_PAGE)
+    data class Kilo(val page: KiloSettingsPage) : SettingsRoute(SettingsSection.KILO_CLI_PAGE)
+    data class Freebuff(val page: FreebuffSettingsPage) : SettingsRoute(SettingsSection.FREEBUFF_PAGE)
     data class LanguageTexts(val id: String) : SettingsRoute(SettingsSection.LANGUAGE_TEXTS)
     data class Pet(val id: String) : SettingsRoute(SettingsSection.PET_EDIT)
     data class ReaGroup(val id: String) : SettingsRoute(SettingsSection.REA_GROUPS)
@@ -26,6 +30,8 @@ internal sealed class SettingsRoute(val section: SettingsSection) {
         is OpenCode -> L.settings.shell.agentPage(section.title, page.title)
         is Codex -> L.settings.shell.agentPage(section.title, page.title)
         is Dsh -> L.settings.shell.agentPage(section.title, page.title)
+        is Kilo -> L.settings.shell.agentPage(section.title, page.title)
+        is Freebuff -> L.settings.shell.agentPage(section.title, page.title)
         is ReaGroup -> L.settings.reaGroups.editTools
         is Pet -> if (id.startsWith("pack:")) {
             ai.picodev.ui.components.pet.pack.PetPacks.info(id.removePrefix("pack:"))?.name ?: section.title
@@ -46,6 +52,8 @@ internal sealed class SettingsRoute(val section: SettingsSection) {
         is OpenCode -> page.subtitle
         is Codex -> page.subtitle
         is Dsh -> page.subtitle
+        is Kilo -> page.subtitle
+        is Freebuff -> page.subtitle
         else -> section.subtitle
     }
 
@@ -59,6 +67,8 @@ internal sealed class SettingsRoute(val section: SettingsSection) {
             SettingsSection.OPENCODE_PAGE -> OpenCode(OpenCodeSettingsPage.SERVER)
             SettingsSection.CODEX_PAGE -> Codex(CodexSettingsPage.ACCOUNT)
             SettingsSection.DSH_PAGE -> Dsh(DshSettingsPage.SERVER)
+            SettingsSection.KILO_CLI_PAGE -> Kilo(KiloSettingsPage.SERVER)
+            SettingsSection.FREEBUFF_PAGE -> Freebuff(FreebuffSettingsPage.SERVER)
             SettingsSection.PET_EDIT -> Pet(PetKind.GEMMY.id)
             SettingsSection.LANGUAGE_TEXTS -> LanguageTexts(LanguageManager.currentId)
             SettingsSection.UBUNTU_CHROOT, SettingsSection.UBUNTU_SESSION, SettingsSection.UBUNTU_STORAGE, SettingsSection.UBUNTU_NETWORK, SettingsSection.UBUNTU_PACKAGES, SettingsSection.UBUNTU_BACKUP, SettingsSection.UBUNTU_MAINTENANCE -> Ubuntu(ai.picodev.data.local.chroot.ChrootManager.activePath.value, section)
@@ -71,6 +81,8 @@ internal sealed class SettingsRoute(val section: SettingsSection) {
             SettingsSection.OPENCODE_PAGE -> OpenCodeSettingsPage.entries.find { it.name == page }?.let { OpenCode(it) }
             SettingsSection.CODEX_PAGE -> CodexSettingsPage.entries.find { it.name == page }?.let { Codex(it) }
             SettingsSection.DSH_PAGE -> DshSettingsPage.entries.find { it.name == page }?.let { Dsh(it) }
+            SettingsSection.KILO_CLI_PAGE -> KiloSettingsPage.entries.find { it.name == page }?.let { Kilo(it) }
+            SettingsSection.FREEBUFF_PAGE -> FreebuffSettingsPage.entries.find { it.name == page }?.let { Freebuff(it) }
             SettingsSection.PET_EDIT -> if (page != null && page.startsWith("pack:")) {
                 ai.picodev.ui.components.pet.pack.PetPacks.info(page.removePrefix("pack:"))?.let { Pet(page) }
             } else PetKind.entries.find { it != PetKind.PACK && it.id == page }?.let { Pet(it.id) }

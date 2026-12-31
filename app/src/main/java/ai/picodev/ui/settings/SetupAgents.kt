@@ -32,10 +32,10 @@ internal fun SetupAgents(access: SettingsAvailability, open: (SettingsRoute) -> 
         Triple(ANTIGRAVITY, AgentKind.AGY, MCP),
         Triple(CLAUDE, AgentKind.CLAUDE, CLAUDE_PAGE),
         Triple(OPENCODE, AgentKind.OPENCODE, OPENCODE_PAGE),
-        Triple(OPENCODE, AgentKind.KILO_CLI, OPENCODE_PAGE),
+        Triple(KILO_CLI, AgentKind.KILO_CLI, KILO_CLI_PAGE),
         Triple(CODEX, AgentKind.CODEX, CODEX_PAGE),
         Triple(DSH, AgentKind.DSH, DSH_PAGE),
-        Triple(DSH, AgentKind.FREEBUFF, DSH_PAGE)
+        Triple(FREEBUFF, AgentKind.FREEBUFF, FREEBUFF_PAGE)
     ).mapNotNull { (section, agent, target) ->
         if (!access.allows(target)) return@mapNotNull null
         val route = SettingsRoute.fromSearch(target, "MCP") ?: return@mapNotNull null

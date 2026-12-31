@@ -14,6 +14,7 @@ internal object SettingsSearchData {
     private val NOT_PAGES = setOf(
         SettingsSection.MAIN, SettingsSection.TERMUX_ONLY, SettingsSection.LANGUAGE_TEXTS, SettingsSection.PET_EDIT,
         SettingsSection.CLAUDE_PAGE, SettingsSection.OPENCODE_PAGE, SettingsSection.CODEX_PAGE, SettingsSection.DSH_PAGE,
+        SettingsSection.KILO_CLI_PAGE, SettingsSection.FREEBUFF_PAGE,
     )
 
     /** The sub-page enums' titles and subtitles: (name, title, subtitle). */
@@ -22,6 +23,8 @@ internal object SettingsSearchData {
         SettingsSection.OPENCODE_PAGE -> ai.picodev.ui.opencode.OpenCodeSettingsPage.entries.map { Triple(it.name, it.title, it.subtitle) }
         SettingsSection.CODEX_PAGE -> ai.picodev.ui.codex.CodexSettingsPage.entries.map { Triple(it.name, it.title, it.subtitle) }
         SettingsSection.DSH_PAGE -> ai.picodev.ui.dsh.DshSettingsPage.entries.map { Triple(it.name, it.title, it.subtitle) }
+        SettingsSection.KILO_CLI_PAGE -> ai.picodev.ui.kilo.KiloSettingsPage.entries.map { Triple(it.name, it.title, it.subtitle) }
+        SettingsSection.FREEBUFF_PAGE -> ai.picodev.ui.freebuff.FreebuffSettingsPage.entries.map { Triple(it.name, it.title, it.subtitle) }
         else -> emptyList()
     }
 
@@ -88,7 +91,7 @@ internal object SettingsSearchData {
             val jarvis = if (s == SettingsSection.LANGUAGE) "app_language" else null
             out += SettingsIndexEntry("page:${s.name}", s, null, s.title, s.subtitle, aliases, jarvis, Kind.PAGE, path(s, null, includeSelf = false, chroot = chroot))
         }
-        for (s in listOf(SettingsSection.CLAUDE_PAGE, SettingsSection.OPENCODE_PAGE, SettingsSection.CODEX_PAGE, SettingsSection.DSH_PAGE)) {
+        for (s in listOf(SettingsSection.CLAUDE_PAGE, SettingsSection.OPENCODE_PAGE, SettingsSection.CODEX_PAGE, SettingsSection.DSH_PAGE, SettingsSection.KILO_CLI_PAGE, SettingsSection.FREEBUFF_PAGE)) {
             if (!available(s)) continue
             for ((name, title, subtitle) in subPages(s)) {
                 out += SettingsIndexEntry("page:${s.name}:$name", s, name, title, subtitle, "", null, Kind.PAGE, path(s, null, includeSelf = false, chroot = chroot))

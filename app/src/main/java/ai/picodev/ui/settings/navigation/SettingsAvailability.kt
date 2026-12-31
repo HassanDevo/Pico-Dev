@@ -18,9 +18,11 @@ internal data class SettingsAvailability(
 ) {
     fun allows(section: SettingsSection): Boolean = when (section) {
         SettingsSection.CLAUDE, SettingsSection.CLAUDE_PAGE -> AgentKind.CLAUDE in agents
-        SettingsSection.OPENCODE, SettingsSection.OPENCODE_PAGE -> AgentKind.OPENCODE in agents || AgentKind.KILO_CLI in agents
+        SettingsSection.OPENCODE, SettingsSection.OPENCODE_PAGE -> AgentKind.OPENCODE in agents
         SettingsSection.CODEX, SettingsSection.CODEX_PAGE -> AgentKind.CODEX in agents
-        SettingsSection.DSH, SettingsSection.DSH_PAGE -> BuildConfig.TARGET_ABI != "x86_64" && (AgentKind.DSH in agents || AgentKind.FREEBUFF in agents)
+        SettingsSection.DSH, SettingsSection.DSH_PAGE -> BuildConfig.TARGET_ABI != "x86_64" && AgentKind.DSH in agents
+        SettingsSection.KILO_CLI, SettingsSection.KILO_CLI_PAGE -> AgentKind.KILO_CLI in agents
+        SettingsSection.FREEBUFF, SettingsSection.FREEBUFF_PAGE -> BuildConfig.TARGET_ABI != "x86_64" && AgentKind.FREEBUFF in agents
         SettingsSection.LOCAL, SettingsSection.LOCAL_RUNTIME, SettingsSection.LOCAL_MODELS, SettingsSection.LOCAL_DEFAULTS -> AgentKind.LOCAL in agents
         SettingsSection.ANTIGRAVITY, SettingsSection.AGY_CLI, SettingsSection.AGY_CLOUD,
         SettingsSection.AGY_ACCOUNT, SettingsSection.AGY_ACCOUNTS, SettingsSection.AGY_PROVIDER, SettingsSection.AGY_PRIVACY,
@@ -59,6 +61,6 @@ internal fun jarvisSettingsPages(includeDefaults: Boolean = false): List<Setting
     )
     val parameterized = setOf(
         SettingsSection.CLAUDE_PAGE, SettingsSection.OPENCODE_PAGE, SettingsSection.CODEX_PAGE,
-        SettingsSection.DSH_PAGE, SettingsSection.PET_EDIT, SettingsSection.LANGUAGE_TEXTS)
+        SettingsSection.DSH_PAGE, SettingsSection.KILO_CLI_PAGE, SettingsSection.FREEBUFF_PAGE, SettingsSection.PET_EDIT, SettingsSection.LANGUAGE_TEXTS)
     return SettingsSection.entries.filter { access.allows(it) && (includeDefaults || it !in parameterized) }
 }

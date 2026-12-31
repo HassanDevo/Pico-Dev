@@ -188,21 +188,27 @@ fun AgentSkillsPanel(agent: AgentKind, onEditing: (Boolean, Boolean) -> Unit = {
         AgentKind.CLAUDE -> Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.agentSkills.addSkillsFromGithub, keywords = "repository import", page = "SKILLS")
         AgentKind.CODEX -> Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.agentSkills.addSkillsFromGithub, keywords = "repository import", page = "SKILLS")
         AgentKind.OPENCODE -> Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.agentSkills.addSkillsFromGithub, keywords = "repository import", page = "SKILLS")
-        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.agentSkills.addSkillsFromGithub, keywords = "repository import", page = "SKILLS")
+        AgentKind.DSH -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.agentSkills.addSkillsFromGithub, keywords = "repository import", page = "SKILLS")
+        AgentKind.KILO_CLI -> Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.agentSkills.addSkillsFromGithub, keywords = "repository import", page = "SKILLS")
+        AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.FREEBUFF_PAGE, L.settings.agentSkills.addSkillsFromGithub, keywords = "repository import", page = "SKILLS")
         else -> Modifier
     }
     val filterTag = when (agent) {
         AgentKind.CLAUDE -> Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
         AgentKind.CODEX -> Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
         AgentKind.OPENCODE -> Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
-        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
+        AgentKind.DSH -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
+        AgentKind.KILO_CLI -> Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
+        AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.FREEBUFF_PAGE, L.settings.extensions.filter, keywords = "enabled disabled skills", page = "SKILLS")
         else -> Modifier
     }
     val recommendedTag = when (agent) {
         AgentKind.CLAUDE -> Modifier.searchableSetting(SettingsSection.CLAUDE_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
         AgentKind.CODEX -> Modifier.searchableSetting(SettingsSection.CODEX_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
         AgentKind.OPENCODE -> Modifier.searchableSetting(SettingsSection.OPENCODE_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
-        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
+        AgentKind.DSH -> Modifier.searchableSetting(SettingsSection.DSH_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
+        AgentKind.KILO_CLI -> Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
+        AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.FREEBUFF_PAGE, L.settings.recommended.title, keywords = "skills repository suggested", page = "SKILLS")
         else -> Modifier
     }
     ClaudeCard(importTag) {

@@ -1,0 +1,256 @@
+package ai.picodev.ui.freebuff
+
+import ai.picodev.data.agent.freebuff.FreebuffChatBackend
+import ai.picodev.data.agent.freebuff.FreebuffPreferences
+import ai.picodev.data.agent.freebuff.FreebuffState
+import ai.picodev.domain.model.AgentKind
+import ai.picodev.i18n.L
+import ai.picodev.ui.claude.ClaudeCard
+import ai.picodev.ui.components.accent
+import ai.picodev.ui.opencode.openCodeModeDescription
+import ai.picodev.ui.opencode.openCodeModeLabel
+import ai.picodev.ui.settings.AgentSkillsPanel
+import ai.picodev.ui.settings.SettingsSection
+import ai.picodev.ui.settings.agents.AgentTarget
+import ai.picodev.ui.settings.agents.CliAgentJob
+import ai.picodev.ui.settings.agents.CliAgentServerCard
+import ai.picodev.ui.settings.agents.cliToast
+import ai.picodev.ui.settings.components.settingsScroll
+import ai.picodev.ui.settings.search.searchableSetting
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+
+/** The pages of Settings → Freebuff (each opens from the Freebuff row list). */
+enum class FreebuffSettingsPage(private val titleText: () -> String, private val subtitleText: () -> String) {
+    SERVER({ L.common.freebuff }, { "Install, update and restart Freebuff" }),
+    AUTH({ "Authorization" }, { "Freebuff works without an API key" }),
+    PERMISSIONS({ L.common.permissions }, { "What Freebuff asks before acting" }),
+    MCP({ L.common.mcpServers }, { "Tools Freebuff can call: presets and your own servers" }),
+    SKILLS({ L.common.skills }, { "Add skills from GitHub, update or remove them" });
+
+    val title: String get() = titleText()
+    val subtitle: String get() = subtitleText()
+}
+
+/** One page of Settings → Freebuff. */
+@Composable
+fun FreebuffSettingsScreen(
+    backend: FreebuffChatBackend,
+    page: FreebuffSettingsPage = FreebuffSettingsPage.SERVER,
+    onOpenRea: () -> Unit = {},
+    onOpenReaGroups: () -> Unit = {},
+    onOpenSculta: () -> Unit = {}
+) {
+    when (page) {
+        FreebuffSettingsPage.SKILLS -> Column(
+            Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AgentSkillsPanel(AgentKind.FREEBUFF)
+        }
+        FreebuffSettingsPage.MCP -> Column(
+            Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AgentTarget(L.common.freebuff)
+            FreebuffMcpPage(backend, onOpenRea, onOpenReaGroups, onOpenSculta)
+        }
+        FreebuffSettingsPage.SERVER -> FreebuffServerPage(backend)
+        FreebuffSettingsPage.AUTH -> FreebuffAuthPage(backend)
+        FreebuffSettingsPage.PERMISSIONS -> FreebuffPermissionsPage(backend)
+    }
+}
+
+@Composable
+private fun FreebuffServerPage(backend: FreebuffChatBackend) {
+    val scope = rememberCoroutineScope()
+    val state by backend.state.collectAsState()
+    val status by backend.status.collectAsState()
+    val job by backend.cliJob.collectAsState()
+    val jobRunning = job?.running == true
+    var loading by remember { mutableStateOf(false) }
+    var restarting by remember { mutableStateOf(false) }
+
+    suspend fun reload() {
+        loading = true
+        backend.refreshStatus(showProgress = false)
+        loading = false
+    }
+    if (ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(Unit) {
+        backend.refreshCliJob()
+        reload()
+    }
+    if (ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(jobRunning) {
+        if (!jobRunning && job != null) reload()
+    }
+
+    Column(
+        Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        AgentTarget(L.common.freebuff)
+        CliAgentServerCard(
+            kind = AgentKind.FREEBUFF,
+            title = L.common.freebuff,
+            stateLabel = state.label,
+            accent = AgentKind.FREEBUFF.accent(),
+            installed = status?.installed == true,
+            ready = state == FreebuffState.READY,
+            running = status?.running == true,
+            binary = status?.binary,
+            version = status?.version,
+            error = status?.error,
+            job = job?.let { CliAgentJob(it.kind, it.running, it.exit_code, it.log) },
+            loading = loading,
+            restarting = restarting,
+            onRefresh = { scope.launch { reload() } },
+            onInstall = { backend.startCliJob("install") },
+            onUpdate = { backend.startCliJob("update") },
+            onRestart = {
+                restarting = true
+                backend.restartServer { err ->
+                    restarting = false
+                    if (err == null) cliToast("Freebuff restarted")
+                    else cliToast(L.opencode.settings.restartFailedErr(err), ok = false)
+                    scope.launch { reload() }
+                }
+            },
+            onUninstall = { deleteData -> backend.startCliJob("uninstall", deleteData) },
+            loadUninstallInfo = { backend.uninstallInfo() },
+            notInstalledText = "Freebuff is not installed on this device.",
+            installLabel = "Install Freebuff",
+            restartLabel = "Restart Freebuff",
+            startLabel = "Start Freebuff",
+            uninstallAgentName = "Freebuff",
+            restartNote = "Running replies stop when Freebuff restarts."
+        )
+    }
+}
+
+@Composable
+private fun FreebuffAuthPage(backend: FreebuffChatBackend) {
+    val scope = rememberCoroutineScope()
+    val status by backend.status.collectAsState()
+    var checking by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        AgentTarget(L.common.freebuff)
+        ClaudeCard(Modifier.searchableSetting(
+            SettingsSection.FREEBUFF_PAGE, L.settings.agents.signInOrApi,
+            keywords = "authorize sign in login api key free", page = "AUTH"
+        )) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Outlined.CheckCircle,
+                    null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(L.settings.agents.signInOrApi, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        if (status?.installed == true) "No API key needed: Freebuff is installed and ready."
+                        else "No API key needed: Freebuff runs without one once installed.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    checking = true
+                    scope.launch {
+                        backend.refreshStatus()
+                        checking = false
+                        cliToast("Freebuff requires no sign-in")
+                    }
+                },
+                enabled = !checking,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Outlined.Key, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (checking) L.common.checking else "Authorize / Sign in (optional)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FreebuffPermissionsPage(backend: FreebuffChatBackend) {
+    val mode by backend.prefs.permissionMode.collectAsState()
+    Column(
+        Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        AgentTarget(L.common.freebuff)
+        ClaudeCard(Modifier.searchableSetting(
+            SettingsSection.FREEBUFF_PAGE, L.common.permissions,
+            keywords = "permission mode ask auto rules", page = "PERMISSIONS"
+        )) {
+            Text(L.common.permissions, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Spacer(Modifier.height(8.dp))
+            listOf(
+                FreebuffPreferences.MODE_ASK,
+                FreebuffPreferences.MODE_AUTO,
+                FreebuffPreferences.MODE_DEFAULT
+            ).forEach { m ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .selectable(selected = mode == m, role = Role.RadioButton) { backend.setPermissionMode(m) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = mode == m, onClick = { backend.setPermissionMode(m) })
+                    Column {
+                        Text(openCodeModeLabel(m), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                        Text(
+                            openCodeModeDescription(m),
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

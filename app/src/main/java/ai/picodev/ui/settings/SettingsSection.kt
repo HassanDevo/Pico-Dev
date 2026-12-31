@@ -10,9 +10,10 @@ internal val AgentKind.settingsSection: SettingsSection
         AgentKind.AGY -> SettingsSection.ANTIGRAVITY
         AgentKind.CLAUDE -> SettingsSection.CLAUDE
         AgentKind.OPENCODE -> SettingsSection.OPENCODE
-        AgentKind.KILO_CLI -> SettingsSection.OPENCODE
+        AgentKind.KILO_CLI -> SettingsSection.KILO_CLI
         AgentKind.CODEX -> SettingsSection.CODEX
-        AgentKind.DSH, AgentKind.FREEBUFF -> SettingsSection.DSH
+        AgentKind.DSH -> SettingsSection.DSH
+        AgentKind.FREEBUFF -> SettingsSection.FREEBUFF
         AgentKind.LOCAL -> SettingsSection.LOCAL
     }
 
@@ -151,6 +152,12 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     DSH({ L.common.deepseekHarness }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
     /** One DeepSeek Harness page (which one: the agent page enum). */
     DSH_PAGE({ L.common.deepseekHarness }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
+    KILO_CLI({ L.drawer.chatHistoryDrawer.kilo }, { L.settings.dialog.cliProvidersCustomOpenaiCompatible }),
+    /** One Kilo CLI page (which one: the agent page enum). */
+    KILO_CLI_PAGE({ L.drawer.chatHistoryDrawer.kilo }, { L.settings.dialog.cliProvidersEndpointsMcpApprovals }),
+    FREEBUFF({ L.common.freebuff }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
+    /** One Freebuff page (which one: the agent page enum). */
+    FREEBUFF_PAGE({ L.common.freebuff }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
     AGENTS({ L.settings.dialog.agents }, { L.settings.dialog.runAntigravityClaudeCodeOpencodeCodex }),
     GLOBAL_CONTEXT({ L.settings.dialog.globalContext }, { L.settings.dialog.whatEveryChatIsToldAbout }),
     MESSAGE_QUEUE({ L.queue.title }, { L.queue.subtitle }),
@@ -276,7 +283,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         HOME_WIDGETS, HOME_LOOK, HOME_CHATS, HOME_MENU, HOME_SCRIPTS, HOME_TERMINAL, HOME_SECURITY -> HOME_SCREEN
         STEM_BUNDLE, STEM_INSTRUCTIONS -> STEM_RENDERING
         MESSAGE_QUEUE, STEM_RENDERING, FLOATING_PILLS, BOTTOM_NAVIGATION -> CHAT_NAVIGATION
-        ANTIGRAVITY, CLAUDE, OPENCODE, CODEX, DSH, LOCAL, AGENT_SELECTION -> AGENTS
+        ANTIGRAVITY, CLAUDE, OPENCODE, CODEX, DSH, KILO_CLI, FREEBUFF, LOCAL, AGENT_SELECTION -> AGENTS
         SERVERS, CONNECT_PC, GITHUB, GITLAB -> CONNECTIONS
         ADB_CONNECT, ANDROID_AUTOMATION, NETWORK_INTERCEPTOR, SCULTA, AGENT_TOOLKIT, REA, ANDROID_DEV -> DEVICE_TOOLS
         WEBVIEW_EXTENSIONS, SLASH_COMMANDS, AGENT_TOOLS -> EXTENSIONS
@@ -295,6 +302,8 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         OPENCODE_PAGE -> OPENCODE
         CODEX_PAGE -> CODEX
         DSH_PAGE -> DSH
+        KILO_CLI_PAGE -> KILO_CLI
+        FREEBUFF_PAGE -> FREEBUFF
         TERMUX_API -> TERMUX_SUPPORT
         X11_DESKTOP -> if (chroot) TERMINAL_LINUX else TERMUX_SUPPORT
         REA_GROUPS -> REA
