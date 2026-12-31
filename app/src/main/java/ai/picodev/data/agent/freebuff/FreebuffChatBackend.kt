@@ -123,6 +123,10 @@ class FreebuffChatBackend(
     /** The bridge's last status answer (version, binary, error). */
     val status: StateFlow<FreebuffStatus?> = _status.asStateFlow()
 
+    private val _auth = MutableStateFlow<FreebuffAuthStatus?>(null)
+    /** Real Freebuff free-account sign-in state (browser/device flow). */
+    val auth: StateFlow<FreebuffAuthStatus?> = _auth.asStateFlow()
+
     private val _allModels = MutableStateFlow<List<AiModel>>(emptyList())
     /** Every model OpenCode offers, including the ones turned off in Settings → OpenCode → Providers. */
     val allModels: StateFlow<List<AiModel>> = _allModels.asStateFlow()
@@ -477,6 +481,9 @@ class FreebuffChatBackend(
             .onSuccess { st ->
                 _status.value = st
                 _state.value = if (st.installed) FreebuffState.READY else FreebuffState.NOT_INSTALLED
+                if (st.installed && _auth.value?.signedIn != true) {
+                    client.authStatus().onSuccess { _auth.value = it }
+                }
             }
             .onFailure { e ->
                 _state.value = when {
@@ -491,7 +498,7 @@ class FreebuffChatBackend(
 
     suspend fun uninstallInfo(): Result<ai.picodev.ui.agents.AgentUninstallInfo> = client.uninstallInfo()
 
-    /** Installs ("install"), updates ("update"), or uninstalls ("uninstall") OpenCode on the server and follows the job's log. */
+    /** Installs ("install"), updates ("update"), or uninstalls ("uninstall") Freebuff on the server and follows the job's log. */
     fun startCliJob(action: String, deleteData: Boolean = false): kotlinx.coroutines.Job {
         return backendScope.launch {
             client.startCliJob(action, deleteData)
@@ -504,18 +511,17 @@ class FreebuffChatBackend(
                         if (!j.running) {
                             val ok = j.exit_code == 0
                             _toasts.tryEmit(
-                                if (!ok) "OpenCode $action failed"
+                                if (!ok) "Freebuff $action failed"
                                 else when (action) {
-                                    "install" -> "OpenCode installed"
-                                    "uninstall" -> "OpenCode uninstalled"
-                                    else -> "OpenCode is up to date"
+                                    "install" -> "Freebuff installed"
+                                    "uninstall" -> "Freebuff uninstalled"
+                                    else -> "Freebuff is up to date"
                                 }
                             )
                             refreshStatus()
                             if (ok) {
-                                // syncs or removes `$PREFIX/bin/opencode` right away, not only after the next restart
-                                ai.picodev.data.local.LocalEnvironmentManager.ensureOpenCodeWrapper(application)
                                 if (action == "uninstall") {
+                                    _auth.value = null
                                     _allModels.value = emptyList()
                                     _availableModels.value = emptyList()
                                     _providers.value = emptyList()
@@ -536,6 +542,39 @@ class FreebuffChatBackend(
         }
     }
 
+    // ---- Freebuff account sign-in
+
+    /** Reads the real sign-in state from the helper (signed in, pending browser link, or signed out). */
+    suspend fun refreshAuth(): Result<FreebuffAuthStatus> {
+        val r = client.authStatus()
+        r.onSuccess { _auth.value = it }
+        return r
+    }
+
+    /** Starts a browser/device sign-in and keeps the pending login link in [auth]. */
+    fun startAuth(): kotlinx.coroutines.Job {
+        return backendScope.launch {
+            client.authStart()
+                .onSuccess { _auth.value = it }
+                .onFailure {
+                    _auth.value = FreebuffAuthStatus(error = it.message ?: "Could not start Freebuff sign-in")
+                    _toasts.tryEmit(it.message ?: "Could not start Freebuff sign-in")
+                }
+        }
+    }
+
+    /** Signs out of Freebuff on this device (clears the saved free-account token). */
+    fun logout() {
+        backendScope.launch {
+            client.authLogout()
+                .onSuccess {
+                    _auth.value = FreebuffAuthStatus(signedIn = false)
+                    _toasts.tryEmit("Signed out of Freebuff")
+                }
+                .onFailure { _toasts.tryEmit(it.message ?: "Could not sign out of Freebuff") }
+        }
+    }
+
     /** Picks up a job that is still running (the settings page was reopened). */
     fun refreshCliJob() {
         backendScope.launch { client.cliJob().getOrNull()?.let { _cliJob.value = it } }
@@ -546,6 +585,7 @@ class FreebuffChatBackend(
             val r = client.restart()
             refreshStatus()
             refreshModels()
+            refreshAuth()
             onDone(r.exceptionOrNull()?.message)
         }
     }

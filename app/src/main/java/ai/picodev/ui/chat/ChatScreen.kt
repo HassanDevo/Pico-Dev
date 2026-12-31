@@ -397,6 +397,11 @@ fun ChatScreen(
     val openCodeState by openCodeBackend.state.collectAsState()
     val openCodeStatus by openCodeBackend.status.collectAsState()
     val openCodeModelsError by openCodeBackend.modelsError.collectAsState()
+    val kiloState by viewModel.kiloBackend.state.collectAsState()
+    val kiloStatus by viewModel.kiloBackend.status.collectAsState()
+    val freebuffState by viewModel.freebuffBackend.state.collectAsState()
+    val freebuffStatus by viewModel.freebuffBackend.status.collectAsState()
+    val freebuffAuth by viewModel.freebuffBackend.auth.collectAsState()
     LaunchedEffect(Unit) {
         openCodeBackend.toasts.collect {
             ai.picodev.ui.components.AppToastHelper.showToast(it, ai.picodev.ui.components.ChatToastType.INFO)
@@ -418,6 +423,11 @@ fun ChatScreen(
     }
     LaunchedEffect(Unit) {
         viewModel.dshBackend.toasts.collect {
+            ai.picodev.ui.components.AppToastHelper.showToast(it, ai.picodev.ui.components.ChatToastType.INFO)
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.freebuffBackend.toasts.collect {
             ai.picodev.ui.components.AppToastHelper.showToast(it, ai.picodev.ui.components.ChatToastType.INFO)
         }
     }
@@ -871,7 +881,41 @@ fun ChatScreen(
             onRetry = { viewModel.dshBackend.retryConnections() }
         )
     } else null
-    val agentEntries = listOfNotNull(agyEntry, claudeEntry, openCodeEntry, codexEntry, dshEntry)
+    val kiloEntry = if (ai.picodev.domain.model.AgentKind.KILO_CLI in enabledAgents) {
+        ai.picodev.ui.agents.kiloStatusEntry(
+            state = kiloState,
+            status = kiloStatus,
+            serverRestarting = serverRestarting,
+            // installs right away; Settings → Kilo CLI shows the progress
+            onSetup = {
+                viewModel.kiloBackend.startCliJob("install")
+                navigation.settings(SettingsLaunch(SettingsRoute.Kilo(ai.picodev.ui.kilo.KiloSettingsPage.SERVER)))
+            },
+            onRestartServer = restartLocalServer,
+            onRetry = { viewModel.kiloBackend.retryConnections() }
+        )
+    } else null
+    val freebuffEntry = if (ai.picodev.domain.model.AgentKind.FREEBUFF in enabledAgents) {
+        ai.picodev.ui.agents.freebuffStatusEntry(
+            state = freebuffState,
+            status = freebuffStatus,
+            auth = freebuffAuth,
+            serverRestarting = serverRestarting,
+            // installs right away; Settings → Freebuff shows the progress
+            onSetup = {
+                viewModel.freebuffBackend.startCliJob("install")
+                navigation.settings(SettingsLaunch(SettingsRoute.Freebuff(ai.picodev.ui.freebuff.FreebuffSettingsPage.SERVER)))
+            },
+            // starts the browser sign-in; Settings → Freebuff → Authorization shows the link
+            onSignIn = {
+                viewModel.freebuffBackend.startAuth()
+                navigation.settings(SettingsLaunch(SettingsRoute.Freebuff(ai.picodev.ui.freebuff.FreebuffSettingsPage.AUTH)))
+            },
+            onRestartServer = restartLocalServer,
+            onRetry = { viewModel.freebuffBackend.retryConnections() }
+        )
+    } else null
+    val agentEntries = listOfNotNull(agyEntry, claudeEntry, openCodeEntry, codexEntry, dshEntry, kiloEntry, freebuffEntry)
 
     // Codex's "/" commands that open a screen of the app instead of going to Codex
     val handleCodexCommand: (ai.picodev.data.agent.codex.CodexChatBackend.AppCommand) -> Unit = { cmd ->
@@ -3062,31 +3106,38 @@ fun ChatScreen(
                                 entry = agentEntries.firstOrNull { it.agent == ai.picodev.domain.model.AgentKind.DSH },
                                 onServerLogs = { showLocalServerOutputDialog = true }
                             )
-                        } else if (isKiloChat && viewModel.kiloBackend.state.value != ai.picodev.data.agent.kilo.KiloState.READY) {
-                            val ks = viewModel.kiloBackend.state.value
+                        } else if (isKiloChat && kiloState != ai.picodev.data.agent.kilo.KiloState.READY) {
                             ai.picodev.ui.agents.AgentSetupPrompt(
                                 agent = ai.picodev.domain.model.AgentKind.KILO_CLI,
-                                title = when (ks) {
-                                    ai.picodev.data.agent.kilo.KiloState.CHECKING -> L.chat.screen.startingOpencode
-                                    ai.picodev.data.agent.kilo.KiloState.NOT_INSTALLED -> L.chat.screen.opencodeIsNotInstalled
-                                    else -> L.chat.screen.opencodeIsUnavailable
+                                title = when (kiloState) {
+                                    ai.picodev.data.agent.kilo.KiloState.CHECKING -> L.chat.screen.startingKiloCli
+                                    ai.picodev.data.agent.kilo.KiloState.NOT_INSTALLED -> L.chat.screen.kiloCliIsNotInstalled
+                                    else -> L.chat.screen.kiloCliIsUnavailable
                                 },
-                                message = if (ks == ai.picodev.data.agent.kilo.KiloState.CHECKING) L.chat.screen.waitingForTheServerToCome else ks.label,
-                                actionLabel = if (ks == ai.picodev.data.agent.kilo.KiloState.CHECKING) null else L.common.serverLogs,
-                                onAction = { showLocalServerOutputDialog = true }
+                                message = if (kiloState == ai.picodev.data.agent.kilo.KiloState.CHECKING) L.chat.screen.waitingForTheServerToCome
+                                else kiloEntry?.detail ?: kiloState.label,
+                                statusColor = kiloEntry?.color,
+                                actionLabel = kiloEntry?.action?.label,
+                                onAction = { kiloEntry?.action?.onClick?.invoke() },
+                                secondaryLabel = if (kiloState == ai.picodev.data.agent.kilo.KiloState.CHECKING) null else L.common.serverLogs,
+                                onSecondary = { showLocalServerOutputDialog = true }
                             )
-                        } else if (isFreebuffChat && viewModel.freebuffBackend.state.value != ai.picodev.data.agent.freebuff.FreebuffState.READY) {
-                            val fs = viewModel.freebuffBackend.state.value
+                        } else if (isFreebuffChat && (freebuffState != ai.picodev.data.agent.freebuff.FreebuffState.READY || freebuffEntry?.isSignedOut == true)) {
                             ai.picodev.ui.agents.AgentSetupPrompt(
                                 agent = ai.picodev.domain.model.AgentKind.FREEBUFF,
-                                title = when (fs) {
-                                    ai.picodev.data.agent.freebuff.FreebuffState.CHECKING -> L.chat.screen.startingOpencode
-                                    ai.picodev.data.agent.freebuff.FreebuffState.NOT_INSTALLED -> L.chat.screen.opencodeIsNotInstalled
-                                    else -> L.chat.screen.opencodeIsUnavailable
+                                title = when {
+                                    freebuffEntry?.isSignedOut == true -> L.chat.screen.signInToFreebuff
+                                    freebuffState == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING -> L.chat.screen.startingFreebuff
+                                    freebuffState == ai.picodev.data.agent.freebuff.FreebuffState.NOT_INSTALLED -> L.chat.screen.freebuffIsNotInstalled
+                                    else -> L.chat.screen.freebuffIsUnavailable
                                 },
-                                message = if (fs == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING) L.chat.screen.waitingForTheServerToCome else fs.label,
-                                actionLabel = if (fs == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING) null else L.common.serverLogs,
-                                onAction = { showLocalServerOutputDialog = true }
+                                message = if (freebuffState == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING) L.chat.screen.waitingForTheServerToCome
+                                else freebuffEntry?.detail ?: freebuffState.label,
+                                statusColor = freebuffEntry?.color,
+                                actionLabel = freebuffEntry?.action?.label,
+                                onAction = { freebuffEntry?.action?.onClick?.invoke() },
+                                secondaryLabel = if (freebuffState == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING) null else L.common.serverLogs,
+                                onSecondary = { showLocalServerOutputDialog = true }
                             )
                         } else if (ai.picodev.ui.local.isLocalChatOnScreen() && ai.picodev.ui.local.localStateOnScreen() != ai.picodev.data.agent.local.LocalState.READY) {
                             val localState = ai.picodev.ui.local.localStateOnScreen()
@@ -3126,7 +3177,7 @@ fun ChatScreen(
                                     onAction = agyEntry?.action?.onClick ?: openAgyProvider
                                 )
                             }
-                        } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen()) null else systemConnectionState.status) {
+                        } else when (if (isClaudeChat || isOpenCodeChat || isCodexChat || isKiloChat || isFreebuffChat || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen()) null else systemConnectionState.status) {
                             ai.picodev.data.remote.SystemStatus.CHECKING_AUTH -> {
                                 ai.picodev.ui.components.NewChatCheckingAuthPromptCard()
                             }

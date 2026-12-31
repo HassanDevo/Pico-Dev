@@ -192,14 +192,93 @@ func findNode(prefix string) string {
 	return ""
 }
 
+// nativeKiloBinary resolves the platform binary behind the npm package's JS shim (bin/kilo).
+//
+// The shim picks the package from os.platform(), which is "android" on Termux, while npm was told --os=linux, so it
+// looks for @kilocode/cli-android-arm64 and fails; even if it found the native ELF, spawn() cannot run it because
+// Android has no glibc loader. Resolve the real package ourselves and let command() start it through the app's
+// glibc loader. The co-located tree-sitter WASMs are passed through KILO_TREE_SITTER_WASM_DIR (as the shim does).
+func nativeKiloBinary(bin string) string {
+	real, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		real = bin
+	}
+	dir := filepath.Dir(real)
+	if fi, err := os.Stat(filepath.Join(dir, ".kilo")); err == nil && !fi.IsDir() {
+		return filepath.Join(dir, ".kilo")
+	}
+	if p := strings.TrimSpace(os.Getenv("KILO_BIN_PATH")); p != "" {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	goos := runtime.GOOS
+	if goos == "android" {
+		goos = "linux"
+	}
+	arch := ""
+	switch runtime.GOARCH {
+	case "arm64":
+		arch = "arm64"
+	case "amd64":
+		arch = "x64"
+	}
+	if arch == "" {
+		return ""
+	}
+	base := "@kilocode/cli-" + goos + "-" + arch
+	names := []string{base}
+	if arch == "x64" {
+		names = append(names, base+"-baseline", base+"-musl", base+"-baseline-musl")
+	} else {
+		names = append(names, base+"-musl")
+	}
+	try := func(root string) string {
+		for _, name := range names {
+			p := filepath.Join(root, "node_modules", filepath.FromSlash(name), "bin", "kilo")
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				return p
+			}
+		}
+		return ""
+	}
+	// npm keeps the optional platform package in the CLI package's own node_modules/@kilocode.
+	if p := try(filepath.Dir(dir)); p != "" {
+		return p
+	}
+	current := dir
+	for i := 0; i < 8; i++ {
+		if p := try(current); p != "" {
+			return p
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return ""
+}
+
 // command builds the exec.Cmd for bin. On Android (Termux) the official OpenCode build needs glibc, which Android
 // does not have: like the app's Claude Code launcher, it is started through the glibc loader the app bundles
 // ($PREFIX/glibc/lib), without termux-exec preloaded (a bionic library cannot load into a glibc process).
 func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exec.Cmd, error) {
 	prefix := m.termuxPrefix()
+	target := bin
+	var extraEnv []string
+	if isScriptFile(bin) {
+		if native := nativeKiloBinary(bin); native != "" {
+			target = native
+			wasmDir := filepath.Join(filepath.Dir(native), "tree-sitter")
+			if fi, err := os.Stat(filepath.Join(wasmDir, "tree-sitter.wasm")); err == nil && !fi.IsDir() {
+				extraEnv = append(extraEnv, "KILO_TREE_SITTER_WASM_DIR="+wasmDir)
+			}
+		}
+	}
 	var cmd *exec.Cmd
 	shim := ""
-	if prefix != "" && glibcInterp(bin) {
+	if prefix != "" && glibcInterp(target) {
 		lib := filepath.Join(prefix, "glibc", "lib")
 		loader := filepath.Join(lib, "ld-linux-aarch64.so.1")
 		if runtime.GOARCH == "amd64" {
@@ -214,25 +293,28 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 		if _, err := os.Stat(loader); err != nil {
 			return nil, fmt.Errorf("kilo needs glibc, but the app's glibc runtime is missing (%s): reopen the app to restore it", loader)
 		}
-		cmd = exec.CommandContext(ctx, loader, append([]string{"--library-path", lib, bin}, args...)...)
-	} else if isScriptFile(bin) {
+		cmd = exec.CommandContext(ctx, loader, append([]string{"--library-path", lib, target}, args...)...)
+	} else if isScriptFile(target) {
 		// npm-installed CLIs are often `#!/usr/bin/env node` scripts; /usr/bin/env does not exist on Android.
 		nodeBin := findNode(prefix)
 		if nodeBin == "" {
 			return nil, errors.New("Kilo CLI is a Node.js script, but node was not found on this device")
 		}
-		cmd = exec.CommandContext(ctx, nodeBin, append([]string{bin}, args...)...)
+		cmd = exec.CommandContext(ctx, nodeBin, append([]string{target}, args...)...)
 	} else {
-		cmd = exec.CommandContext(ctx, bin, args...)
+		cmd = exec.CommandContext(ctx, target, args...)
 	}
 	procgroup.HideConsole(cmd)
-	env := make([]string, 0, len(os.Environ())+5)
+	env := make([]string, 0, len(os.Environ())+6)
 	if shim != "" {
 		env = append(env, "LD_AUDIT="+shim)
 	}
 	hasTmp := false
 	for _, e := range os.Environ() {
 		if prefix != "" && strings.HasPrefix(e, "LD_PRELOAD=") || shim != "" && strings.HasPrefix(e, "LD_AUDIT=") {
+			continue
+		}
+		if strings.HasPrefix(e, "KILO_TREE_SITTER_WASM_DIR=") {
 			continue
 		}
 		if strings.HasPrefix(e, "TMPDIR=") && len(e) > len("TMPDIR=") {
@@ -244,6 +326,7 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 	if !hasTmp && prefix != "" {
 		env = append(env, "TMPDIR="+filepath.Join(prefix, "tmp"))
 	}
+	env = append(env, extraEnv...)
 	cmd.Env = env
 	return cmd, nil
 }

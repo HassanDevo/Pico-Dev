@@ -1,5 +1,7 @@
 package ai.picodev.ui.freebuff
 
+import android.content.Intent
+import android.net.Uri
 import ai.picodev.data.agent.freebuff.FreebuffChatBackend
 import ai.picodev.data.agent.freebuff.FreebuffPreferences
 import ai.picodev.data.agent.freebuff.FreebuffState
@@ -31,8 +33,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,10 +54,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** The pages of Settings → Freebuff (each opens from the Freebuff row list). */
@@ -179,8 +186,32 @@ private fun FreebuffServerPage(backend: FreebuffChatBackend) {
 @Composable
 private fun FreebuffAuthPage(backend: FreebuffChatBackend) {
     val scope = rememberCoroutineScope()
+    val auth by backend.auth.collectAsState()
     val status by backend.status.collectAsState()
+    val context = LocalContext.current
     var checking by remember { mutableStateOf(false) }
+    val installed = status?.installed == true
+
+    fun openBrowser(url: String) = runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    if (ai.picodev.ui.settings.LocalSettingsReady.current) LaunchedEffect(Unit) {
+        backend.refreshStatus()
+    }
+    // While a browser sign-in is pending, poll the helper until the user approves it in the browser.
+    val pendingUrl = auth?.loginUrl?.takeIf { auth?.pending == true && auth?.signedIn != true }
+    LaunchedEffect(pendingUrl) {
+        if (!pendingUrl.isNullOrBlank()) {
+            while (true) {
+                delay(2_000)
+                val r = backend.refreshAuth()
+                val st = r.getOrNull()
+                if (st?.signedIn == true || st?.pending != true) break
+            }
+        }
+    }
+
     Column(
         Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -188,42 +219,107 @@ private fun FreebuffAuthPage(backend: FreebuffChatBackend) {
         AgentTarget(L.common.freebuff)
         ClaudeCard(Modifier.searchableSetting(
             SettingsSection.FREEBUFF_PAGE, L.settings.agents.signInOrApi,
-            keywords = "authorize sign in login api key free", page = "AUTH"
+            keywords = "authorize sign in login account freebuff device code token", page = "AUTH"
         )) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Outlined.CheckCircle,
-                    null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(L.settings.agents.signInOrApi, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(
-                        if (status?.installed == true) "No API key needed: Freebuff is installed and ready."
-                        else "No API key needed: Freebuff runs without one once installed.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = {
-                    checking = true
-                    scope.launch {
-                        backend.refreshStatus()
-                        checking = false
-                        cliToast("Freebuff requires no sign-in")
+            val a = auth
+            when {
+                !installed -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.AccountCircle, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(L.settings.agents.signInOrApi, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                if (status == null) "Checking the Freebuff runtime…" else "Install the Freebuff runtime first from Settings → Freebuff → Server. Sign-in starts once it is installed.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                            )
+                        }
                     }
-                },
-                enabled = !checking,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(Icons.Outlined.Key, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (checking) L.common.checking else "Authorize / Sign in (optional)")
+                }
+                a?.signedIn == true -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Signed in to Freebuff", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            val who = if (a.envKey) "Using CODEBUFF_API_KEY on the server"
+                            else listOfNotNull(a.user?.name?.takeIf { it.isNotBlank() }, a.user?.email?.takeIf { it.isNotBlank() })
+                                .joinToString(" · ").ifBlank { "Freebuff free account" }
+                            Text(who, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { backend.logout() },
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Sign out") }
+                }
+                !a?.loginUrl.isNullOrBlank() && a?.pending == true -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Waiting for Freebuff sign-in", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Open the sign-in page in your browser and finish signing in to your Freebuff account. This screen updates by itself.",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(a.loginUrl, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { openBrowser(a.loginUrl) }, shape = RoundedCornerShape(12.dp)) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open sign-in page")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                checking = true
+                                scope.launch {
+                                    backend.refreshAuth()
+                                    checking = false
+                                }
+                            },
+                            enabled = !checking,
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text(if (checking) L.common.checking else L.common.check) }
+                    }
+                    a.error?.takeIf { it.isNotBlank() }?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                else -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.AccountCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Sign in to Freebuff", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Use your free Freebuff account (no paid plan or API key needed). The app opens the Freebuff sign-in page in your browser.",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        }
+                    }
+                    a?.error?.takeIf { it.isNotBlank() }?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (a?.expired == true) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("The previous sign-in link expired. Start sign-in again.", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = { backend.startAuth() },
+                        enabled = installed,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.AccountCircle, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sign in with Freebuff")
+                    }
+                }
             }
         }
     }
