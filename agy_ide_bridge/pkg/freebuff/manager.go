@@ -228,7 +228,11 @@ func (m *Manager) runNpm(ctx context.Context, job *installJob, args ...string) e
 	return cmd.Wait()
 }
 
-// handleStatus etc.
+func writeJSON(w http.ResponseWriter, code int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
 func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]interface{}{"success": true}
 	bin, err := m.ResolveBinary()
