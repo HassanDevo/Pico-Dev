@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.picodev.data.agent.kilo.KiloChatBackend
 import ai.picodev.data.agent.kilo.KiloPreferences
-import ai.picodev.data.agent.kilo.KiloTranscript
+import ai.picodev.data.agent.opencode.OpenCodeTranscript as KiloTranscript
 import ai.picodev.domain.model.AgentKind
 import ai.picodev.ui.agents.ApprovalChoice
 import ai.picodev.ui.agents.ApprovalItem

@@ -29,7 +29,7 @@ data class RunningCommand(
 
 internal val noCommands: StateFlow<List<RunningCommand>> = MutableStateFlow(emptyList())
 
-internal fun AgentChatBackend.canStop(command: RunningCommand, scope: RunningCommandKillScope): Boolean {
+fun AgentChatBackend.canStop(command: RunningCommand, scope: RunningCommandKillScope): Boolean {
     val chat = currentConversation.value ?: return false
     return !chat.readOnly && chat.agent == kind && command.agent == kind && chat.id == command.conversationId &&
         command.state == CommandState.RUNNING && command.killScope == scope && command in runningCommands.value

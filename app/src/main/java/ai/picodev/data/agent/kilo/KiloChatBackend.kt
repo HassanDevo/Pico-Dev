@@ -5,7 +5,7 @@ import android.util.Log
 import ai.picodev.data.agent.queue.QueueDelivery
 import ai.picodev.data.agent.queue.PendingMessage
 import ai.picodev.data.agent.queue.QueueTurn
-import ai.picodev.data.agent.claude.isBridgeUnreachable
+import ai.picodev.data.agent.AgentChatBackend
 import ai.picodev.data.agent.RunningCommand
 import ai.picodev.data.agent.RunningCommandKillScope
 import ai.picodev.data.agent.bridgeCommands
@@ -1225,7 +1225,7 @@ class KiloChatBackend(
                 }
                 publishConversations()
             }
-            if (store.currentConversation.value?.id == id) startNewChat()
+            if (store.currentConversation.value?.id == id) startNewChat(null)
         }
     }
 
@@ -1673,7 +1673,7 @@ class KiloChatBackend(
             if (prompt == null || prompt.local) { _toasts.tryEmit("Nothing to retry here"); return@launch }
             if (!revertTo(sid, prompt.id, restoreFiles = false)) return@launch
             reload(sid)
-            withContextMain { sendMessage(prompt.text) }
+            withContextMain { sendMessage(prompt.text, null) }
         }
     }
 

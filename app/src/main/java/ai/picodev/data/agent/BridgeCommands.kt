@@ -32,7 +32,7 @@ import java.io.IOException
 
 /** Subscribe only while a consumer is interested in this chat. A page reload never resubscribes. */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-internal fun AgentChatBackend.bridgeCommands(
+fun AgentChatBackend.bridgeCommands(
     scope: CoroutineScope,
     watch: (String) -> Flow<List<RunningCommand>>,
 ) = currentConversation.map { it?.takeIf { c -> c.agent == kind && !c.readOnly }?.id }
