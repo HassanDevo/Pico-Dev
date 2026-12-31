@@ -18,7 +18,7 @@ internal data class SettingsAvailability(
 ) {
     fun allows(section: SettingsSection): Boolean = when (section) {
         SettingsSection.CLAUDE, SettingsSection.CLAUDE_PAGE -> AgentKind.CLAUDE in agents
-        SettingsSection.OPENCODE, SettingsSection.OPENCODE_PAGE -> AgentKind.OPENCODE in agents
+        SettingsSection.OPENCODE, SettingsSection.OPENCODE_PAGE -> AgentKind.OPENCODE in agents || AgentKind.KILO_CLI in agents
         SettingsSection.CODEX, SettingsSection.CODEX_PAGE -> AgentKind.CODEX in agents
         SettingsSection.DSH, SettingsSection.DSH_PAGE -> BuildConfig.TARGET_ABI != "x86_64" && AgentKind.DSH in agents
         SettingsSection.LOCAL, SettingsSection.LOCAL_RUNTIME, SettingsSection.LOCAL_MODELS, SettingsSection.LOCAL_DEFAULTS -> AgentKind.LOCAL in agents

@@ -97,7 +97,7 @@ internal fun AgentUpdateSettings() {
             val checked = agent in updates.included
             val modifier = when (agent) {
                 AgentKind.CLAUDE -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.claudeCode)
-                AgentKind.OPENCODE -> Modifier.searchableSetting(SettingsSection.UPDATES, L.settings.agentUpdates.openCode)
+                AgentKind.OPENCODE, AgentKind.KILO_CLI -> Modifier.searchableSetting(SettingsSection.UPDATES, L.settings.agentUpdates.openCode)
                 AgentKind.CODEX -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.codex)
                 AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.deepseekHarness)
                 AgentKind.AGY -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.antigravity)
@@ -130,7 +130,7 @@ private fun CheckRow(agent: AgentKind, checked: Boolean, detail: String?, modifi
         .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = change)
         .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(if (agent == AgentKind.OPENCODE) L.settings.agentUpdates.openCode else agent.label(), style = MaterialTheme.typography.titleMedium)
+            Text(if (agent == AgentKind.OPENCODE || agent == AgentKind.KILO_CLI) L.settings.agentUpdates.openCode else agent.label(), style = MaterialTheme.typography.titleMedium)
             if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Checkbox(checked, null, enabled = enabled)

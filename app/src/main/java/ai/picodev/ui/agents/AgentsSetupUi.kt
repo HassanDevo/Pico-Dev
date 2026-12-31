@@ -94,6 +94,11 @@ private val AGENT_OPTIONS get() = listOf(
         L.agents.setupUi.openSourceCodingAgent200Providers
     ),
     AgentOption(
+        AgentKind.KILO_CLI,
+        L.drawer.chatHistoryDrawer.opencode,
+        L.agents.setupUi.openSourceCodingAgent200Providers
+    ),
+    AgentOption(
         AgentKind.CODEX,
         L.common.codex,
         L.agents.setupUi.openaisCodexCliOnThisDevice
@@ -156,6 +161,7 @@ fun AgentSelector(
                 AgentKind.AGY -> Modifier.searchableSetting(SettingsSection.AGENT_SELECTION, L.common.antigravity, keywords = "enable disable")
                 AgentKind.CLAUDE -> Modifier.searchableSetting(SettingsSection.AGENT_SELECTION, L.common.claudeCode, keywords = "enable disable")
                 AgentKind.OPENCODE -> Modifier.searchableSetting(SettingsSection.AGENT_SELECTION, L.drawer.chatHistoryDrawer.opencode, keywords = "enable disable")
+                AgentKind.KILO_CLI -> Modifier.searchableSetting(SettingsSection.AGENT_SELECTION, L.drawer.chatHistoryDrawer.opencode, keywords = "enable disable")
                 AgentKind.CODEX -> Modifier.searchableSetting(SettingsSection.AGENT_SELECTION, L.common.codex, keywords = "enable disable")
                 AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.AGENT_SELECTION, L.common.deepseekHarness, keywords = "enable disable")
                 AgentKind.LOCAL -> Modifier.searchableSetting(SettingsSection.AGENT_SELECTION, L.common.onDevice, keywords = "enable disable")

@@ -32,6 +32,7 @@ internal fun SetupAgents(access: SettingsAvailability, open: (SettingsRoute) -> 
         Triple(ANTIGRAVITY, AgentKind.AGY, MCP),
         Triple(CLAUDE, AgentKind.CLAUDE, CLAUDE_PAGE),
         Triple(OPENCODE, AgentKind.OPENCODE, OPENCODE_PAGE),
+        Triple(OPENCODE, AgentKind.KILO_CLI, OPENCODE_PAGE),
         Triple(CODEX, AgentKind.CODEX, CODEX_PAGE),
         Triple(DSH, AgentKind.DSH, DSH_PAGE)
     ).mapNotNull { (section, agent, target) ->
