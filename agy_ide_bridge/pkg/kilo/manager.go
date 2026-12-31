@@ -163,6 +163,35 @@ func glibcInterp(bin string) bool {
 	return false
 }
 
+// isScriptFile reports whether bin starts with a #! shebang (an npm JS shim rather than a native binary).
+func isScriptFile(bin string) bool {
+	f, err := os.Open(bin)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 2)
+	n, _ := f.Read(buf)
+	return n == 2 && buf[0] == '#' && buf[1] == '!'
+}
+
+// findNode locates a node executable, checking Termux's PREFIX/bin first.
+func findNode(prefix string) string {
+	if prefix != "" {
+		p := filepath.Join(prefix, "bin", "node")
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("node"); err == nil {
+		return p
+	}
+	if fi, err := os.Stat("/data/user/0/ai.picodev/files/usr/bin/node"); err == nil && !fi.IsDir() {
+		return "/data/user/0/ai.picodev/files/usr/bin/node"
+	}
+	return ""
+}
+
 // command builds the exec.Cmd for bin. On Android (Termux) the official OpenCode build needs glibc, which Android
 // does not have: like the app's Claude Code launcher, it is started through the glibc loader the app bundles
 // ($PREFIX/glibc/lib), without termux-exec preloaded (a bionic library cannot load into a glibc process).
@@ -186,6 +215,13 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 			return nil, fmt.Errorf("kilo needs glibc, but the app's glibc runtime is missing (%s): reopen the app to restore it", loader)
 		}
 		cmd = exec.CommandContext(ctx, loader, append([]string{"--library-path", lib, bin}, args...)...)
+	} else if isScriptFile(bin) {
+		// npm-installed CLIs are often `#!/usr/bin/env node` scripts; /usr/bin/env does not exist on Android.
+		nodeBin := findNode(prefix)
+		if nodeBin == "" {
+			return nil, errors.New("Kilo CLI is a Node.js script, but node was not found on this device")
+		}
+		cmd = exec.CommandContext(ctx, nodeBin, append([]string{bin}, args...)...)
 	} else {
 		cmd = exec.CommandContext(ctx, bin, args...)
 	}
