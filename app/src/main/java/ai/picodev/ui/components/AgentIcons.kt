@@ -67,4 +67,7 @@ object AgentIcons {
             close()
         }
     }.build()
+
+    /** Alias matching the task's expected name. */
+    val FREEBUFF: ImageVector get() = FreebuffIcon
 }

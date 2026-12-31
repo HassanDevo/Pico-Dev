@@ -29,6 +29,7 @@ import (
 	"gemini-server/pkg/devicelink"
 	"gemini-server/pkg/cliutil"
 	"gemini-server/pkg/dsh"
+	"gemini-server/pkg/freebuff"
 	"gemini-server/pkg/handlers"
 	"gemini-server/pkg/headless"
 	"gemini-server/pkg/hub"
@@ -86,7 +87,7 @@ Flags:
   --link-ipc                Authenticated inherited pipes (requires --link-only)
   --link-only               Private lifecycle control only, allow in-process promotion
   --headless                Noninteractive bridge with a dedicated Link UDP bind
-  --headless-agents <list>  Required with --headless: none or comma-separated agy,claude,codex,opencode,kilo,dsh
+  --headless-agents <list>  Required with --headless: none or comma-separated agy,claude,codex,opencode,kilo,dsh,freebuff
   --headless-root ro:/path|rw:/path  Explicit workspace root, repeatable (agents need a writable default)
   --headless-version <version>       Refuse a different bridge version at startup
   --link-state <directory>  Absolute private installation directory (required for managed roles)
@@ -252,6 +253,8 @@ func run(options devicelink.Options, args []string) int {
 	var noKilo bool
 	var customDshBin string
 	var noDsh bool
+	var customFreebuffBin string
+	var noFreebuff bool
 	var noAgyPatch bool
 	var noTelemetry bool
 	var providerSocket string
@@ -345,6 +348,15 @@ func run(options devicelink.Options, args []string) int {
 			}
 		case arg == "--no-dsh":
 			noDsh = true
+		case strings.HasPrefix(arg, "--freebuff-bin="):
+			customFreebuffBin = strings.TrimPrefix(arg, "--freebuff-bin=")
+		case arg == "--freebuff-bin":
+			if i+1 < len(args) {
+				customFreebuffBin = args[i+1]
+				i++
+			}
+		case arg == "--no-freebuff":
+			noFreebuff = true
 		case arg == "--no-agy-patch":
 			noAgyPatch = true
 		case arg == "--agy-data-dir":
@@ -535,7 +547,7 @@ func run(options devicelink.Options, args []string) int {
 	if runLogFile != nil {
 		h.RunLogPath = runLogFile.Path
 	}
-	for name, off := range map[string]bool{"antigravity": skipHub, "claude": noClaude, "opencode": noOpenCode, "codex": noCodex, "dsh": noDsh} {
+	for name, off := range map[string]bool{"antigravity": skipHub, "claude": noClaude, "opencode": noOpenCode, "codex": noCodex, "dsh": noDsh, "freebuff": noFreebuff} {
 		if off {
 			h.AgentsOff = append(h.AgentsOff, name)
 		}
@@ -606,6 +618,19 @@ func run(options devicelink.Options, args []string) int {
 	} else {
 		dshMgr = dsh.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customDshBin)
 		mux.Handle("/api/dsh/", dshMgr)
+	}
+
+	// Freebuff CLI: npm freebuff, no API key; off with --no-freebuff
+	var freebuffMgr *freebuff.Manager
+	if noFreebuff {
+		mux.HandleFunc("/api/freebuff/", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"success":false,"disabled":true,"error":"Freebuff is turned off in the app"}`))
+		})
+	} else {
+		freebuffMgr = freebuff.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customFreebuffBin)
+		mux.Handle("/api/freebuff/", freebuffMgr)
 	}
 
 	// What every Claude / OpenCode / Codex / DeepSeek Harness chat waits for and how its turns end, sent to the app over /ws as it
@@ -720,6 +745,9 @@ func run(options devicelink.Options, args []string) int {
 	}
 	if dshMgr != nil {
 		checks["dsh"] = dshMgr.CheckRelease
+	}
+	if freebuffMgr != nil {
+		checks["freebuff"] = freebuffMgr.CheckRelease
 	}
 	mux.HandleFunc("GET /api/agent-updates/", cliutil.ReleaseHandler(checks))
 	mux.HandleFunc("/api/agy/cli", h.AgyCliHandler)
@@ -1070,6 +1098,9 @@ func run(options devicelink.Options, args []string) int {
 	}
 	if dshMgr != nil {
 		dshMgr.StopAll()
+	}
+	if freebuffMgr != nil {
+		freebuffMgr.StopAll()
 	}
 	agyWeb.Close()
 	if hubMgr != nil {

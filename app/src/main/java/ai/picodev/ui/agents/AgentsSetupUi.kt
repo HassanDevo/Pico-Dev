@@ -109,6 +109,11 @@ private val AGENT_OPTIONS get() = listOf(
         L.agents.setupUi.deepseeksCodingAgentAnyProviderOr
     ),
     AgentOption(
+        AgentKind.FREEBUFF,
+        L.common.freebuff,
+        L.agents.setupUi.deepseeksCodingAgentAnyProviderOr
+    ),
+    AgentOption(
         AgentKind.LOCAL,
         L.common.onDevice,
         L.agents.setupUi.chatWithAModelThatRuns

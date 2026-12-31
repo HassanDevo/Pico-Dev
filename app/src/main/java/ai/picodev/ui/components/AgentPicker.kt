@@ -149,7 +149,8 @@ private fun AgentBadge(
     val name = agent.label()
     val badgeLabel = when (agent) {
         AgentKind.CLAUDE -> L.common.claude
-        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "DeepSeek"
+        AgentKind.DSH, AgentKind.KILO_CLI -> "DeepSeek"
+        AgentKind.FREEBUFF -> "Freebuff"
         else -> name
     }
     val description = if (statusLabel.isNullOrBlank()) name else "$name, $statusLabel"
