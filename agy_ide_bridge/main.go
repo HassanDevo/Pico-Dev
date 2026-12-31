@@ -1092,9 +1092,9 @@ func run(options devicelink.Options, args []string) int {
 	}
 	if codexMgr != nil {
 		codexMgr.StopAll()
-		if kiloMgr != nil {
-			kiloMgr.StopAll()
-		}
+	}
+	if kiloMgr != nil {
+		kiloMgr.StopAll()
 	}
 	if dshMgr != nil {
 		dshMgr.StopAll()

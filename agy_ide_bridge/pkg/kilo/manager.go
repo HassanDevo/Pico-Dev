@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -290,7 +291,10 @@ func (m *Manager) addLog(line string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// the password is printed at start; it never leaves the bridge
-	if strings.Contains(strings.ToLower(line), "password") || strings.Contains(line, "/auth/connect/") {
+	lower := strings.ToLower(line)
+	if strings.Contains(lower, "password") || strings.Contains(lower, "token") ||
+		strings.Contains(lower, "secret") || strings.Contains(lower, "api_key") ||
+		strings.Contains(lower, "authorization") || strings.Contains(lower, "/auth/connect/") {
 		return
 	}
 	m.logs = append(m.logs, line)
@@ -600,6 +604,16 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 // proxy relays one request to the OpenCode server, adding its password. Streams (the event stream) are flushed as
 // they come.
 func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
+	// Prevent path traversal / escape from /api: clean and reject any ".." segment.
+	cleaned := path.Clean("/" + strings.TrimPrefix(rest, "/"))
+	if cleaned == "/" {
+		cleaned = ""
+	}
+	if strings.Contains(cleaned, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "invalid path"})
+		return
+	}
+	rest = cleaned
 	if err := m.Ensure(r.Context()); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"success": false, "error": err.Error(), "kilo_unavailable": true})
 		return

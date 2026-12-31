@@ -1157,7 +1157,7 @@ class FreebuffChatBackend(
 
     private fun fail(id: String, msgId: String, pendingTurn: ActiveTurn?, title: String, e: Throwable?) {
         store.onTurnEnded(kind, id, true, false)
-        Log.w(TAG, "$title: ${e?.message}")
+        Log.w(TAG, "$title: ${redactSecrets(e?.message)}")
         val abandonedTurn = pendingTurn != null && activeTurns[id] === pendingTurn
         if (abandonedTurn) {
             activeTurns.remove(id)
@@ -1280,7 +1280,7 @@ class FreebuffChatBackend(
                 ?.trim()?.trim('"', '\'', '`')?.removeSuffix(".")?.take(60)?.takeIf { it.isNotBlank() } ?: return@launch
             client.api("PATCH", "/session/$sessionId", buildJsonObject { put("title", title) })
                 .onSuccess { backendScope.launch(worker) { applyTitle(sessionId, title) } }
-                .onFailure { Log.w(TAG, "could not save the title of $sessionId: ${it.message}") }
+                .onFailure { Log.w(TAG, "could not save the title of $sessionId: ${redactSecrets(it.message)}") }
         }
     }
 
@@ -1897,6 +1897,11 @@ class FreebuffChatBackend(
         /** Messages of the open chat (as shown) above which [trimToNewest] goes back to its newest ones. */
         private const val TRIM_MESSAGES = 80
         private const val TAG = "OpenCodeBackend"
+
+/** Redacts tokens, API keys and URLs that may appear in exception messages before logging. */
+private fun redactSecrets(text: String?): String? = text
+    ?.replace(Regex("(?i)(token|api[_-]?key|password|secret|authorization|bearer)\\s*[:=]\\s*\\S+"), "$1=[REDACTED]")
+    ?.replace(Regex("https?://[^\\s]+"), "[URL_REDACTED]")
         /** Silence while waiting for the model before the notice shows (the stall timeout itself is user-configurable). */
         private const val STALL_NOTICE_MS = 20_000L
         private val NON_ACTIVITY_EVENTS = setOf(

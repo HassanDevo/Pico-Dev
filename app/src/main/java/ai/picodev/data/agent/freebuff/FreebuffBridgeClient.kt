@@ -129,9 +129,15 @@ class FreebuffBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         if (timeoutMs != null) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         call.execute().use { resp ->
             val text = resp.body?.string().orEmpty()
+            if (text.length > MAX_RESPONSE_BYTES) throw java.io.IOException("Response too large")
             if (!resp.isSuccessful) failRequest(resp.code, text)
             text
         }
+    }
+
+    companion object {
+        private const val MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+        private const val MAX_LINE_BYTES = 1 * 1024 * 1024
     }
 
     private fun failRequest(code: Int, text: String): Nothing {
@@ -187,7 +193,7 @@ class FreebuffBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
     suspend fun webLink(): OpenCodeWebLink {
         val endpoint = url("/web")
         val request = Request.Builder().url(endpoint).post("{}".toRequestBody(jsonType)).build()
-        val pair = OpenCodeJson.parseToJsonElement(execute(request)).obj()
+        val pair = runCatching { OpenCodeJson.parseToJsonElement(execute(request)).obj() }.getOrElse { throw java.io.IOException("Invalid pairing response") }
         check(url("/web") == endpoint)
         return OpenCodeWebLink.fromPair(pair) ?: error("Invalid OpenCode pairing response")
     }
@@ -213,6 +219,7 @@ class FreebuffBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
                     val data = StringBuilder()
                     while (currentCoroutineContext().isActive) {
                         val line = source.readUtf8Line() ?: break
+                        if (line.length > MAX_LINE_BYTES) continue
                         when {
                             line.isEmpty() -> {
                                 if (data.isNotEmpty()) {

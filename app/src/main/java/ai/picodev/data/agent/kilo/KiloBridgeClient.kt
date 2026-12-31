@@ -1,5 +1,7 @@
 package ai.picodev.data.agent.kilo
 
+import ai.picodev.data.agent.opencode.*
+import ai.picodev.data.agent.opencode.OpenCodeJson
 import ai.picodev.data.memory.memoryPage
 import ai.picodev.data.memory.readChatPage
 import ai.picodev.ui.chat.ChatPerf
@@ -126,10 +128,17 @@ class KiloBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
         val call = client.newCall(request)
         if (timeoutMs != null) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         call.execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
+            val body = resp.body
+            val text = body?.string().orEmpty()
+            if (text.length > MAX_RESPONSE_BYTES) throw java.io.IOException("Response too large")
             if (!resp.isSuccessful) failRequest(resp.code, text)
             text
         }
+    }
+
+    companion object {
+        private const val MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+        private const val MAX_LINE_BYTES = 1 * 1024 * 1024
     }
 
     private fun failRequest(code: Int, text: String): Nothing {
@@ -185,7 +194,7 @@ class KiloBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
     suspend fun webLink(): OpenCodeWebLink {
         val endpoint = url("/web")
         val request = Request.Builder().url(endpoint).post("{}".toRequestBody(jsonType)).build()
-        val pair = OpenCodeJson.parseToJsonElement(execute(request)).obj()
+        val pair = runCatching { OpenCodeJson.parseToJsonElement(execute(request)).obj() }.getOrElse { throw java.io.IOException("Invalid pairing response") }
         check(url("/web") == endpoint)
         return OpenCodeWebLink.fromPair(pair) ?: error("Invalid OpenCode pairing response")
     }
@@ -211,6 +220,7 @@ class KiloBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
                     val data = StringBuilder()
                     while (currentCoroutineContext().isActive) {
                         val line = source.readUtf8Line() ?: break
+                        if (line.length > MAX_LINE_BYTES) continue
                         when {
                             line.isEmpty() -> {
                                 if (data.isNotEmpty()) {
