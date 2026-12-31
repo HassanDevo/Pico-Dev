@@ -57,11 +57,11 @@ import kotlinx.coroutines.launch
 
 /** The pages of Settings → Freebuff (each opens from the Freebuff row list). */
 enum class FreebuffSettingsPage(private val titleText: () -> String, private val subtitleText: () -> String) {
-    SERVER({ L.common.freebuff }, { "Install, update and restart Freebuff" }),
-    AUTH({ "Authorization" }, { "Freebuff works without an API key" }),
-    PERMISSIONS({ L.common.permissions }, { "What Freebuff asks before acting" }),
-    MCP({ L.common.mcpServers }, { "Tools Freebuff can call: presets and your own servers" }),
-    SKILLS({ L.common.skills }, { "Add skills from GitHub, update or remove them" });
+    SERVER({ L.common.freebuff }, { L.freebuff.settings.serverSubtitle }),
+    AUTH({ L.freebuff.settings.authTitle }, { L.freebuff.settings.authSubtitle }),
+    PERMISSIONS({ L.common.permissions }, { L.freebuff.settings.permissionsSubtitle }),
+    MCP({ L.common.mcpServers }, { L.freebuff.settings.mcpSubtitle }),
+    SKILLS({ L.common.skills }, { L.freebuff.settings.skillsSubtitle });
 
     val title: String get() = titleText()
     val subtitle: String get() = subtitleText()

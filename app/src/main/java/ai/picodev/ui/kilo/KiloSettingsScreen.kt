@@ -50,11 +50,11 @@ import kotlinx.coroutines.launch
 
 /** The pages of Settings → Kilo CLI (each opens from the Kilo CLI row list). */
 enum class KiloSettingsPage(private val titleText: () -> String, private val subtitleText: () -> String) {
-    SERVER({ L.opencode.settings.kiloCli }, { "Install, update and restart Kilo CLI" }),
-    PROVIDERS({ L.settings.agents.provider }, { "Auto Free is the default; add your own provider if you want" }),
-    PERMISSIONS({ L.common.permissions }, { "What Kilo CLI asks before acting" }),
-    MCP({ L.common.mcpServers }, { "Tools Kilo CLI can call: presets and your own servers" }),
-    SKILLS({ L.common.skills }, { "Add skills from GitHub, update or remove them" });
+    SERVER({ L.opencode.settings.kiloCli }, { L.kilo.settings.serverSubtitle }),
+    PROVIDERS({ L.settings.agents.provider }, { L.kilo.settings.providersSubtitle }),
+    PERMISSIONS({ L.common.permissions }, { L.kilo.settings.permissionsSubtitle }),
+    MCP({ L.common.mcpServers }, { L.kilo.settings.mcpSubtitle }),
+    SKILLS({ L.common.skills }, { L.kilo.settings.skillsSubtitle });
 
     val title: String get() = titleText()
     val subtitle: String get() = subtitleText()
