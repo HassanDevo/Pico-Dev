@@ -103,6 +103,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** OpenCode: one `opencode serve` on the bridge for all its chats (any provider, OpenAI-compatible ones included). */
     val openCodePrefs = ai.picodev.data.agent.opencode.OpenCodePreferences(application)
     val openCodeBackend = ai.picodev.data.agent.opencode.OpenCodeChatBackend(application, viewModelScope, store, openCodePrefs, toolPreviews = true)
+    val kiloBackend = ai.picodev.data.agent.kilo.KiloChatBackend(application, viewModelScope, store, ai.picodev.data.agent.kilo.KiloPreferences(application), toolPreviews = true)
 
     /** Codex: one `codex app-server` on the bridge for all its chats (OpenAI's Codex CLI, ChatGPT sign-in). */
     val codexPrefs = ai.picodev.data.agent.codex.CodexPreferences(application)
@@ -175,6 +176,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             claudeBackend.stop()
         }
         if (AgentKind.OPENCODE in agents) openCodeBackend.start() else openCodeBackend.stop()
+        if (AgentKind.KILO_CLI in agents) kiloBackend.start() else kiloBackend.stop()
         if (AgentKind.CODEX in agents) codexBackend.start() else codexBackend.stop()
         if (AgentKind.LOCAL in agents) localBackend.start() else localBackend.stop()
         if (AgentKind.DSH in agents) dshBackend.start() else dshBackend.stop()
@@ -210,14 +212,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val noQuotas = MutableStateFlow<List<ModelQuota>>(emptyList())
     private val alwaysFalse = MutableStateFlow(false)
 
-    private fun <T> byAgent(agy: StateFlow<T>, claude: StateFlow<T>, openCode: StateFlow<T>, codex: StateFlow<T>, local: StateFlow<T>, dsh: StateFlow<T>): StateFlow<T> =
-        combine(store.currentConversation, combine(combine(agy, claude, openCode, codex, local) { a, c, o, x, l -> listOf(a, c, o, x, l) }, dsh) { list, d -> list + d }) { conv, v ->
+    private fun <T> byAgent(agy: StateFlow<T>, claude: StateFlow<T>, openCode: StateFlow<T>, codex: StateFlow<T>, local: StateFlow<T>, dsh: StateFlow<T>, kilo: StateFlow<T>): StateFlow<T> =
+        combine(store.currentConversation, combine(combine(combine(agy, claude, openCode, codex, local) { a, c, o, x, l -> listOf(a, c, o, x, l) }, dsh) { list, d -> list + d }, kilo) { list, k -> list + k }) { conv, v ->
             when (conv?.agent) {
                 AgentKind.CLAUDE -> v[1]
                 AgentKind.OPENCODE -> v[2]
                 AgentKind.CODEX -> v[3]
                 AgentKind.LOCAL -> v[4]
-                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> v[5]
+                AgentKind.DSH, AgentKind.FREEBUFF -> v[5]
+                AgentKind.KILO_CLI -> v[6]
                 else -> v[0]
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, agy.value)
@@ -330,7 +333,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val quotas = byAgent(agyBackend.quotas, claudeQuotas, noQuotas, codexQuotas, noQuotas, noQuotas)
     val quotaSummary = agyBackend.quotaSummary
     /** The open chat's agent is loading it (its own flag; the screen reads [isLoadingConversation], made with the messages). */
-    private val agentLoading = byAgent(agyBackend.isLoadingConversation, claudeBackend.isLoadingConversation, openCodeBackend.isLoadingConversation, codexBackend.isLoadingConversation, localBackend.isLoadingConversation, dshBackend.isLoadingConversation)
+    private val agentLoading = byAgent(agyBackend.isLoadingConversation, claudeBackend.isLoadingConversation, openCodeBackend.isLoadingConversation, codexBackend.isLoadingConversation, localBackend.isLoadingConversation, dshBackend.isLoadingConversation, kiloBackend.isLoadingConversation)
     fun setModelEnabled(modelId: String, isEnabled: Boolean) = agyBackend.setModelEnabled(modelId, isEnabled)
     fun enableAllModels() = agyBackend.enableAllModels()
     val bridgeStatusMessage = agyBackend.bridgeStatusMessage

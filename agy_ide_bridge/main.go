@@ -35,6 +35,7 @@ import (
 	"gemini-server/pkg/localllm"
 	"gemini-server/pkg/memory"
 	"gemini-server/pkg/nativehost"
+	"gemini-server/pkg/kilo"
 	"gemini-server/pkg/opencode"
 	"gemini-server/pkg/plugins"
 	"gemini-server/pkg/relocate"
@@ -85,7 +86,7 @@ Flags:
   --link-ipc                Authenticated inherited pipes (requires --link-only)
   --link-only               Private lifecycle control only, allow in-process promotion
   --headless                Noninteractive bridge with a dedicated Link UDP bind
-  --headless-agents <list>  Required with --headless: none or comma-separated agy,claude,codex,opencode,dsh
+  --headless-agents <list>  Required with --headless: none or comma-separated agy,claude,codex,opencode,kilo,dsh
   --headless-root ro:/path|rw:/path  Explicit workspace root, repeatable (agents need a writable default)
   --headless-version <version>       Refuse a different bridge version at startup
   --link-state <directory>  Absolute private installation directory (required for managed roles)
@@ -247,6 +248,8 @@ func run(options devicelink.Options, args []string) int {
 	var noOpenCode bool
 	var customCodexBin string
 	var noCodex bool
+	var customKiloBin string
+	var noKilo bool
 	var customDshBin string
 	var noDsh bool
 	var noAgyPatch bool
@@ -324,6 +327,15 @@ func run(options devicelink.Options, args []string) int {
 			}
 		case arg == "--no-codex":
 			noCodex = true
+		case strings.HasPrefix(arg, "--kilo-bin="):
+			customKiloBin = strings.TrimPrefix(arg, "--kilo-bin=")
+		case arg == "--kilo-bin":
+			if i+1 < len(args) {
+				customKiloBin = args[i+1]
+				i++
+			}
+		case arg == "--no-kilo":
+			noKilo = true
 		case strings.HasPrefix(arg, "--dsh-bin="):
 			customDshBin = strings.TrimPrefix(arg, "--dsh-bin=")
 		case arg == "--dsh-bin":
@@ -570,6 +582,19 @@ func run(options devicelink.Options, args []string) int {
 		mux.Handle("/api/codex/", codexMgr)
 	}
 
+	// Kilo CLI: one `kilo serve` for all its chats, relayed under /api/kilo/x/; off with --no-kilo
+	var kiloMgr *kilo.Manager
+	if noKilo {
+		mux.HandleFunc("/api/kilo/", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"success":false,"disabled":true,"error":"Kilo CLI is turned off in the app"}`))
+		})
+	} else {
+		kiloMgr = kilo.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customKiloBin)
+		mux.Handle("/api/kilo/", kiloMgr)
+	}
+
 	// DeepSeek Harness: installed by the bridge (pinned version, Android fixes) into ~/.local/share/dsh; off with --no-dsh
 	var dshMgr *dsh.Manager
 	if noDsh {
@@ -689,6 +714,9 @@ func run(options devicelink.Options, args []string) int {
 	}
 	if codexMgr != nil {
 		checks["codex"] = codexMgr.CheckRelease
+	}
+	if kiloMgr != nil {
+		checks["kilo"] = kiloMgr.CheckRelease
 	}
 	if dshMgr != nil {
 		checks["dsh"] = dshMgr.CheckRelease
@@ -1036,6 +1064,9 @@ func run(options devicelink.Options, args []string) int {
 	}
 	if codexMgr != nil {
 		codexMgr.StopAll()
+		if kiloMgr != nil {
+			kiloMgr.StopAll()
+		}
 	}
 	if dshMgr != nil {
 		dshMgr.StopAll()
