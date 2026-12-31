@@ -480,7 +480,11 @@ class FreebuffChatBackend(
         result
             .onSuccess { st ->
                 _status.value = st
-                _state.value = if (st.installed) FreebuffState.READY else FreebuffState.NOT_INSTALLED
+                _state.value = when {
+                    !st.installed -> FreebuffState.NOT_INSTALLED
+                    !st.error.isNullOrBlank() && !st.running && !st.starting -> FreebuffState.ERROR
+                    else -> FreebuffState.READY
+                }
                 if (st.installed && _auth.value?.signedIn != true) {
                     client.authStatus().onSuccess { _auth.value = it }
                 }

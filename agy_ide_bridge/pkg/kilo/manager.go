@@ -479,6 +479,7 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		}
 		done := make(chan struct{})
 		m.starting = done
+		m.startErr = nil
 		m.mu.Unlock()
 
 		err := m.start()

@@ -475,7 +475,11 @@ class KiloChatBackend(
         result
             .onSuccess { st ->
                 _status.value = st
-                _state.value = if (st.installed) KiloState.READY else KiloState.NOT_INSTALLED
+                _state.value = when {
+                    !st.installed -> KiloState.NOT_INSTALLED
+                    !st.error.isNullOrBlank() && !st.running && !st.starting -> KiloState.ERROR
+                    else -> KiloState.READY
+                }
             }
             .onFailure { e ->
                 _state.value = when {

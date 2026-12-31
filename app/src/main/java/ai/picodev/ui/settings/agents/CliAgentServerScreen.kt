@@ -71,6 +71,7 @@ fun CliAgentServerCard(
     restartNote: String = "Running replies stop when the agent restarts."
 ) {
     val jobRunning = job?.running == true
+    val actionable = ready || (installed && !error.isNullOrBlank())
     ClaudeCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AgentMark(kind, size = 40.dp)
@@ -98,7 +99,7 @@ fun CliAgentServerCard(
             Spacer(Modifier.height(8.dp))
             Text(notInstalledText, fontSize = 12.5.sp, lineHeight = 17.sp)
         }
-        if (!installed || ready) {
+        if (!installed || actionable) {
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!installed) {
@@ -124,7 +125,7 @@ fun CliAgentServerCard(
             Spacer(Modifier.height(6.dp))
             Text(it, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.error, maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
-        if (ready) {
+        if (actionable) {
             Spacer(Modifier.height(10.dp))
             OutlinedButton(
                 onClick = onRestart,
