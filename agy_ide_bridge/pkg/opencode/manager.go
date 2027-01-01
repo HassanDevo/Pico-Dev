@@ -605,7 +605,7 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "invalid path"})
 		return
 	}
-	rest = path.Clean("/" + strings.TrimPrefix(rest, "/"))
+	rest = filepath.Clean("/" + strings.TrimPrefix(rest, "/"))
 	if rest == "/" {
 		rest = ""
 	}
