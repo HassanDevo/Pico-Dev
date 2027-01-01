@@ -579,6 +579,7 @@ class KiloChatBackend(
                     }
                     val providerNames = client.get("/provider").getOrNull().obj().a("data").orEmpty()
                         .mapNotNull { p -> p.obj()?.let { OpenCodeProviderInfo(it.str("id") ?: return@mapNotNull null, it.str("name") ?: it.str("id")!!) } }
+                        .filter { it.id != "opencode" }
                     if (providerNames.isNotEmpty() || attempt == 3) _providers.value = providerNames
                     val names = providerNames.associate { it.id to it.name }
                     val default = client.get("/model/default").getOrNull().obj().o("data")
@@ -587,7 +588,7 @@ class KiloChatBackend(
                     if (modelsRefreshSeq.get() != seq) return@launch
                     val res = modelRes.getOrNull()
                     val list = res?.obj()?.a("data").orEmpty().mapNotNull { it.obj() }
-                        .filter { (it.str("type") ?: "chat") == "chat" && it.bool("enabled") != false && it.str("status") != "deprecated" }
+                        .filter { (it.str("type") ?: "chat") == "chat" && it.bool("enabled") != false && it.str("status") != "deprecated" && it.str("providerID") != "opencode" }
                         .map { m ->
                             val provider = m.str("providerID").orEmpty()
                             val id = "$provider/${m.str("id")}"
@@ -1030,7 +1031,7 @@ class KiloChatBackend(
             val first = ai.picodev.data.remote.PromptExpansion.collapse(text.ifBlank { L.agent.openCodeChatBackend.attachment }).lines().firstOrNull { it.isNotBlank() } ?: L.agent.openCodeChatBackend.chat
             first.take(40) + if (first.length > 40) "..." else ""
         } else conv.title
-        val updated = conv.copy(title = title, updatedAt = System.currentTimeMillis(), modelId = _selectedModelId.value)
+        val updated = conv.copy(title = title, updatedAt = System.currentTimeMillis(), modelId = _selectedModelId.value.takeIf { it.isNotBlank() } ?: resolvedDefaultModel())
         store.currentConversation.value = updated
         _isStreaming.value = true
         _conversationError.value = null
@@ -1075,7 +1076,7 @@ class KiloChatBackend(
                 val serverId = session?.str("id")
                 if (createdRes.isFailure || serverId == null) {
                     delivery?.rejected()
-                    fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.couldNotStartTheOpencodeChat, createdRes.exceptionOrNull())
+                    fail(conv.id, msgId, pendingTurn, "Could not start the Kilo CLI chat", createdRes.exceptionOrNull())
                     return@launch
                 }
                 val serverDir = session.str("directory")?.takeIf { it.isNotBlank() } ?: dir
@@ -1986,8 +1987,8 @@ private fun redactSecrets(text: String?): String? = text
          * the plan agent keeps its "no edits" rule.
          */
         fun rules(mode: String, agent: String): JsonArray? {
-            fun rule(action: String, effect: String, resource: String = "*") = buildJsonObject {
-                put("action", action); put("resource", resource); put("effect", effect)
+            fun rule(permission: String, effect: String, pattern: String = "*") = buildJsonObject {
+                put("permission", permission); put("pattern", pattern); put("action", effect)
             }
             val plan = agent == "plan"
             return when (mode) {
