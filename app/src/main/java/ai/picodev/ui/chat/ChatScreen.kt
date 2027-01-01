@@ -2690,9 +2690,9 @@ fun ChatScreen(
             onAddAttachment = { viewModel.addAttachment(it) },
             onAttachClick = { showAttachmentSelector = true },
             isTranscribingAudio = isTranscribingAudio,
-            speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
+            speechManager = if (isClaudeChat) viewModel.claudeVoice else if (isCodexChat || isOpenCodeChat || isKiloChat || isFreebuffChat || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen()) viewModel.codexVoice else viewModel.speechManager,
             // Claude, Codex, dsh and the on-device chat cannot take audio: a voice note becomes text
-            voiceNotesAsText = isClaudeChat || isCodexChat || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen(),
+            voiceNotesAsText = isClaudeChat || isCodexChat || isKiloChat || isFreebuffChat || ai.picodev.ui.local.isLocalChatOnScreen() || ai.picodev.ui.dsh.isDshChatOnScreen(),
             // dictation everywhere (the phone or Claude turns speech into text); voice notes (audio the model
             // hears) only for Antigravity: Claude, Codex, OpenCode and the on-device chat take no audio
             voiceEnabled = true,
