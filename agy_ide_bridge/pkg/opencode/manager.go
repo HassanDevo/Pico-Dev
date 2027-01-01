@@ -600,6 +600,15 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 // proxy relays one request to the OpenCode server, adding its password. Streams (the event stream) are flushed as
 // they come.
 func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
+	// Reject traversal attempts before normalization; path.Clean alone would silently normalize them.
+	if strings.Contains(rest, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "invalid path"})
+		return
+	}
+	rest = path.Clean("/" + strings.TrimPrefix(rest, "/"))
+	if rest == "/" {
+		rest = ""
+	}
 	if err := m.Ensure(r.Context()); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"success": false, "error": err.Error(), "opencode_unavailable": true})
 		return

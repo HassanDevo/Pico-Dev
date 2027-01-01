@@ -751,6 +751,10 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 // they come.
 func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string, root bool) {
 	// Prevent path traversal / escape from /api: clean and reject any ".." segment.
+	if strings.Contains(rest, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "invalid path"})
+		return
+	}
 	cleaned := path.Clean("/" + strings.TrimPrefix(rest, "/"))
 	if cleaned == "/" {
 		cleaned = ""

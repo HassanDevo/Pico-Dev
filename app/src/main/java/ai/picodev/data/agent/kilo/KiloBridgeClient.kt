@@ -116,7 +116,10 @@ class KiloBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
         streamClient, url("/commands"), ai.picodev.domain.model.AgentKind.KILO_CLI, chat
     )
 
-    private fun url(path: String) = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/kilo" + path
+    private fun url(path: String): String {
+        if (path.split('/').any { it == ".." || it == "." }) throw IllegalArgumentException("invalid bridge path")
+        return AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/kilo" + path
+    }
 
     /** Cold starts of `opencode serve` can take a while on a phone. */
     private val client by lazy { bridge.client.newBuilder().readTimeout(75, TimeUnit.SECONDS).build() }
