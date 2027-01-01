@@ -1418,11 +1418,10 @@ class KiloChatBackend(
         }
 
     private suspend fun syncSessionModel(sessionId: String, modelId: String, variant: String?, seq: Long): Result<Unit> {
-        val ref = modelRefJson(modelId, variant)
-            ?: return Result.failure(IllegalArgumentException("Not an OpenCode model id: $modelId"))
-        return client.root("POST", withDir("/session/$sessionId/model", directoryFor(sessionId)), buildJsonObject { put("model", ref) }).map { }.onSuccess {
-            recordSyncedModel(sessionId, modelId, variant, seq)
-        }
+        // Kilo CLI receives the model on every prompt_async call, so a separate session-model PATCH is unnecessary and
+        // Kilo's API has no such endpoint (it returned 404 "Not Found"). Keep local sync bookkeeping only.
+        recordSyncedModel(sessionId, modelId, variant, seq)
+        return Result.success(Unit)
     }
 
     private fun launchModelSync(sessionId: String, modelId: String, variant: String?, seq: Long, interruptActive: Boolean, errorPrefix: String) {
