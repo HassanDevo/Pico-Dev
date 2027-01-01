@@ -1112,8 +1112,8 @@ class KiloChatBackend(
             }
 
             // project checkpoint (when on): the files right before Kilo gets the message
-            if (busy || delivery?.immediate == true) ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(AgentKind.KILO_CLI, sid, if (dir.isBlank()) updated.workspaceUri else "file://$dir", msgId, text)
-            else ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurn(AgentKind.KILO_CLI, sid, if (dir.isBlank()) updated.workspaceUri else "file://$dir", msgId, text)
+            if (busy || delivery?.immediate == true) ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(AgentKind.KILO_CLI, sid, if (dir.isNullOrBlank()) updated.workspaceUri else "file://$dir", msgId, text)
+            else ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurn(AgentKind.KILO_CLI, sid, if (dir.isNullOrBlank()) updated.workspaceUri else "file://$dir", msgId, text)
 
             val files = mutableListOf<JsonObject>()
             val notes = mutableListOf<String>()
