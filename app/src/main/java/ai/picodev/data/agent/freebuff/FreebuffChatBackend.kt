@@ -1293,7 +1293,7 @@ class FreebuffChatBackend(
         backendScope.launch {
             client.post("/session/$id/fork", buildJsonObject { })
                 .onSuccess { res ->
-                    val newId = res.obj().o("data").str("id") ?: res.obj().str("id")
+                    val newId = res.obj()?.o("data")?.str("id") ?: res.obj()?.str("id")
                     refreshSessions()
                     if (newId != null) selectConversation(newId)
                 }
@@ -1324,7 +1324,7 @@ class FreebuffChatBackend(
         val model = modelRefJson(_selectedModelId.value)
         backendScope.launch {
             delay(6_000)
-            val current = client.get("/session/$sessionId").getOrNull().obj().o("data").str("title")
+            val current = client.get("/session/$sessionId").getOrNull()?.obj()?.o("data")?.str("title")
             if (!current.isNullOrBlank()) return@launch
             // one stateless call with just this prompt (the chat's own context would be its whole system prompt, tools
             // and history); an OpenCode without it gets no title rather than that heavy call
@@ -1333,7 +1333,7 @@ class FreebuffChatBackend(
                     "nothing else (one line, no quotes, no trailing period). Name the subject; do not answer the request.\n\n" +
                     "First message:\n$subject")
                 model?.let { put("model", it) }
-            }).getOrNull().obj().o("data").str("text") ?: return@launch
+            }).getOrNull()?.obj()?.o("data")?.str("text") ?: return@launch
             val title = ai.picodev.data.remote.PromptExpansion.cleanTitle(text).lines().firstOrNull { it.isNotBlank() }
                 ?.trim()?.trim('"', '\'', '`')?.removeSuffix(".")?.take(60)?.takeIf { it.isNotBlank() } ?: return@launch
             client.api("PATCH", "/session/$sessionId", buildJsonObject { put("title", title) })

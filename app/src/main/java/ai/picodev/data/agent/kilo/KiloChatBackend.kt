@@ -1294,6 +1294,7 @@ class KiloChatBackend(
     fun deleteMessage(messageId: String) {
         backendScope.launch(worker) {
             val sid = attachedId ?: store.currentConversation.value?.id ?: return@launch
+            if (sid !in createdSnapshot() && lastServerList.none { it.id == sid }) return@launch
             val r = client.root("DELETE", withDir("/session/$sid/message/$messageId", directoryFor(sid)))
             if (r.isFailure) {
                 _toasts.tryEmit("Could not delete the message: ${r.exceptionOrNull()?.message}")
@@ -1714,7 +1715,7 @@ class KiloChatBackend(
     private fun handleEvent(raw: JsonObject) {
         // Kilo's global stream wraps every event as {"directory","project","payload":{...}}.
         var e = raw
-        if (e.o("payload") != null) e = e.o("payload")!!
+        e = e.o("payload") ?: e
         val type = e.str("type") ?: return
         if (type == "sync" || type.endsWith(".1") || type == "server.connected" || type == "server.heartbeat") return
         val d = e.o("properties") ?: e.o("data") ?: JsonObject(emptyMap())
