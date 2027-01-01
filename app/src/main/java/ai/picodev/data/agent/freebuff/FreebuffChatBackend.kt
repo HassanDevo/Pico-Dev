@@ -1819,9 +1819,10 @@ class FreebuffChatBackend(
         if (type !in NON_ACTIVITY_EVENTS) activeTurns[sid]?.lastActivityAt = System.nanoTime()
         // Self-heal a stale [attachedId]: an event for the chat on screen must not be dropped just because the worker
         // has not attached the transcript yet (which is what made replies only show up after switching chats).
-        if (attachedId == null && sid == store.currentConversation.value?.id) attachedId = sid
-        if (sid != attachedId && sid != store.currentConversation.value?.id) return
-        if (attachedId == null) attachedId = sid
+        if (attachedId != sid && (attachedId == null || store.currentConversation.value?.id == sid)) {
+            attachTranscript(sid)
+        }
+        if (sid != attachedId) return
         val changed = transcript.apply(type, d)
         if (type == "session.execution.started" || type == "session.step.started") startWatchdog(sid)
         if (type == "session.retry.scheduled" && transcript.retries > OpenCodeTranscript.MAX_RETRIES) {
@@ -1897,7 +1898,6 @@ class FreebuffChatBackend(
         // (a chat switch in progress): the chat screen filters by conversation id, and dropping them here is what made a
         // reply invisible until the chat was reopened.
         _messages.value = messages
-        if (store.currentConversation.value?.id != id) return
         _pendingPermissions.value = transcript.pendingPermissions.values.toList()
         _isStreaming.value = transcript.isTurnActive
         _queueTurn.value = activeTurns[id]?.takeIf {
