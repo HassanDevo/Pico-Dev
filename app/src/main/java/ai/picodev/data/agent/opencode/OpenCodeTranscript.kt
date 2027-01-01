@@ -147,6 +147,11 @@ class OpenCodeTranscript(var sessionId: String = "") {
     val pendingPermissions = LinkedHashMap<String, Permission>()
     val pendingForms = LinkedHashMap<String, Form>()
 
+    // ---- standard (root) API history: message info and raw parts, kept for live part/info updates
+    private val rootInfo = HashMap<String, JsonObject>()
+    private val rootParts = HashMap<String, LinkedHashMap<String, JsonObject>>()
+    private val rootPartOwner = HashMap<String, String>() // partID -> messageID
+
     /** A turn is running (OpenCode's execution.started … succeeded / failed / interrupted). */
     var isTurnActive = false
         private set
@@ -165,6 +170,7 @@ class OpenCodeTranscript(var sessionId: String = "") {
     fun reset(id: String) {
         sessionId = id
         messages.clear(); shellResults.clear(); subagentResults.clear()
+        rootInfo.clear(); rootParts.clear(); rootPartOwner.clear()
         made = HashMap()
         pendingPermissions.clear()
         pendingForms.clear()
@@ -354,6 +360,396 @@ class OpenCodeTranscript(var sessionId: String = "") {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ standard (root) API history & events
+
+    /**
+     * Replaces everything with the stored messages of Kilo's standard API (`GET /session/{id}/message`: bare
+     * `{info, parts}` objects, oldest first).
+     */
+    fun loadRootHistory(items: List<JsonObject>, active: Boolean, preserveLiveCompacting: Boolean = false) {
+        val storedIds = items.mapNotNull { it.o("info").str("id") }.toHashSet()
+        val keep = messages.values.filter { (it.local || it.pending) && it.id !in storedIds }
+        messages.clear(); shellResults.clear(); subagentResults.clear()
+        rootInfo.clear(); rootParts.clear(); rootPartOwner.clear()
+        val sorted = items.sortedWith(compareBy({ it.o("info").o("time").long("created") ?: 0L }, { it.o("info").str("id") ?: "" }))
+        for (m in sorted) applyRootMessage(m)
+        if (keep.isNotEmpty()) {
+            val merged = (messages.values + keep).sortedBy { it.created }
+            messages.clear()
+            for (m in merged) messages[m.id] = m
+        }
+        isTurnActive = active
+        if (!active || !preserveLiveCompacting) compacting = false
+        if (!active) closeLiveParts()
+    }
+
+    private fun closeLiveParts() {
+        retryNotice = null
+        for (msg in messages.values) for (part in msg.parts) {
+            part.streaming = false
+            if (part.kind == Part.Kind.TOOL && part.toolStatus == "RUNNING") part.toolStatus = "TERMINATED"
+        }
+    }
+
+    private fun applyRootMessage(m: JsonObject) {
+        val info = m.o("info") ?: return
+        val id = info.str("id") ?: return
+        val parts = m.a("parts").orEmpty().mapNotNull { it.obj() }
+        rootInfo[id] = info
+        val map = rootParts.getOrPut(id) { LinkedHashMap() }
+        map.clear()
+        for (p in parts) p.str("id")?.let { pid -> map[pid] = p; rootPartOwner[pid] = id }
+        rebuildRootMessage(id)
+    }
+
+    /** Applies one whole root API message (`{info, parts}`), e.g. a tool card opened for its full output. */
+    fun applyRootFullMessage(m: JsonObject): Boolean {
+        val info = m.o("info") ?: return false
+        val id = info.str("id") ?: return false
+        if (messages[id]?.let { it.local || it.pending } == true) return false
+        applyRootMessage(m)
+        return true
+    }
+
+    private fun rebuildRootMessage(id: String) {
+        val info = rootInfo[id] ?: return
+        val parts = rootParts[id]?.values?.toList().orEmpty()
+        when (info.str("role")) {
+            "user" -> {
+                val created = info.o("time").long("created") ?: 0L
+                val msg = Msg(id, "user", created)
+                val texts = mutableListOf<String>()
+                val images = mutableListOf<ai.picodev.domain.model.ChatAttachment>()
+                val names = mutableListOf<String>()
+                var imageN = 0
+                for (p in parts) when (p.str("type")) {
+                    "text" -> if (p.bool("synthetic") != true && p.bool("ignored") != true) {
+                        p.str("text")?.takeIf { it.isNotEmpty() }?.let { texts.add(it) }
+                    }
+                    "file" -> {
+                        val mime = p.str("mime").orEmpty()
+                        val url = p.str("url").orEmpty()
+                        val name = p.str("filename")?.takeIf { it.isNotBlank() } ?: "file"
+                        val dataIdx = url.indexOf(";base64,")
+                        if (mime.startsWith("image/") && url.startsWith("data:") && dataIdx >= 0) {
+                            images.add(ai.picodev.domain.model.ChatAttachment(
+                                id = "${id}_img_${imageN++}", name = name, path = "", isImage = true,
+                                mimeType = mime, base64 = url.substring(dataIdx + 8)
+                            ))
+                        } else {
+                            names.add(name)
+                        }
+                    }
+                }
+                msg.text = texts.joinToString("\n")
+                msg.images = ai.picodev.data.media.InlineMediaStore.stored(images)
+                msg.attachmentNames = names
+                messages[id] = msg
+            }
+            "assistant" -> {
+                val created = info.o("time").long("created") ?: 0L
+                val msg = Msg(id, "assistant", created)
+                msg.model = rootAssistantModel(info)
+                msg.agent = info.str("agent")
+                msg.completed = info.o("time").long("completed")
+                msg.finish = info.str("finish")
+                applyTokens(msg, info.o("tokens"), info.dbl("cost"))
+                info.o("error")?.let { setError(msg, rootError(it)) }
+                for (p in parts) syncRootAssistantPart(msg, p)
+                messages[id] = msg
+            }
+            else -> {}
+        }
+    }
+
+    private fun rootAssistantModel(info: JsonObject): String? {
+        val provider = info.str("providerID")
+        val model = info.str("modelID")
+        if (!provider.isNullOrBlank() && !model.isNullOrBlank()) return "$provider/$model"
+        return modelRef(info.o("model"))
+    }
+
+    private fun rootError(err: JsonObject): JsonObject {
+        if (err.containsKey("type") && err.containsKey("message")) return err
+        val name = err.str("name") ?: err.str("type") ?: "unknown"
+        val data = err.o("data") ?: err
+        val message = data.str("message") ?: data.str("error") ?: err.str("message") ?: name
+        return buildJsonObject {
+            put("type", name.lowercase())
+            put("message", message)
+            data.long("statusCode")?.let { put("status", it) }
+            data.str("responseBody")?.let { put("response", buildJsonObject { put("body", it) }) }
+        }
+    }
+
+    private fun syncRootAssistantPart(msg: Msg, p: JsonObject) {
+        val pid = p.str("id")
+        val type = p.str("type") ?: return
+        when (type) {
+            "text", "reasoning" -> {
+                val reasoning = type == "reasoning"
+                val key = (if (reasoning) "reasoning:" else "text:") + (pid ?: return)
+                val text = p.str("text").orEmpty()
+                val existing = msg.parts.find { it.key == key }
+                val part = existing ?: Part(key, if (reasoning) Part.Kind.REASONING else Part.Kind.TEXT).also { msg.parts.add(it) }
+                if (part.text.toString() != text) {
+                    part.text.setLength(0); part.text.append(text); part.textRev++
+                }
+                val ended = p.o("time").long("end")
+                part.streaming = ended == null && isTurnActive
+            }
+            "tool" -> {
+                val callId = p.str("callID") ?: pid ?: return
+                val key = "tool:$callId"
+                val existing = msg.parts.find { it.key == key }
+                // keep the original position of a tool part when it is updated
+                val part = existing ?: Part(key, Part.Kind.TOOL).also { msg.parts.add(it) }
+                val state = p.o("state") ?: JsonObject(emptyMap())
+                part.toolName = p.str("tool").orEmpty()
+                part.toolInput = state.o("input") ?: JsonObject(emptyMap())
+                part.toolStatus = when (state.str("status")) {
+                    "completed" -> "SUCCESS"
+                    "error", "failed" -> "FAILED"
+                    else -> "RUNNING"
+                }
+                part.toolOutput = state.str("output").orEmpty()
+                part.toolError = state.str("error")
+                val stateMeta = state.o("metadata")
+                val partMeta = p.o("metadata")
+                val md = when {
+                    stateMeta == null -> partMeta
+                    partMeta == null -> stateMeta
+                    else -> JsonObject(stateMeta + partMeta)
+                }
+                part.exitCode = md?.long("exit")?.toInt()
+                part.toolAnswers = answersOf(md)
+                part.toolMeta = toolMetaOf(md)
+                part.toolImages = rootToolImages(state.a("attachments"), part.key)
+                val t = state.o("time")
+                part.startedAt = t?.long("start") ?: part.startedAt
+                part.endedAt = t?.long("end")
+                keepReadLines(part)
+            }
+        }
+    }
+
+    private fun rootToolImages(attachments: JsonArray?, idBase: String): List<ai.picodev.domain.model.ChatAttachment> {
+        if (attachments.isNullOrEmpty()) return emptyList()
+        val legacy = JsonArray(attachments.mapNotNull { a ->
+            val o = a.obj() ?: return@mapNotNull null
+            if (o.str("type") != "file") return@mapNotNull null
+            buildJsonObject {
+                put("type", "file")
+                o.str("mime")?.let { put("mime", it) }
+                put("uri", o.str("url").orEmpty())
+                (o.str("filename") ?: o.str("name"))?.let { put("name", it) }
+            }
+        })
+        return contentImages(legacy, idBase)
+    }
+
+    /** Applies one event of Kilo's standard event stream for this session; returns true when something visible changed. */
+    fun applyRoot(type: String, d: JsonObject): Boolean {
+        when (type) {
+            "message.updated" -> {
+                val info = d.o("info") ?: return false
+                val id = info.str("id") ?: return false
+                rootInfo[id] = info
+                val existing = messages[id]
+                if (existing == null) {
+                    rebuildRootMessage(id)
+                    return true
+                }
+                if (info.str("role") == "assistant") {
+                    rootAssistantModel(info)?.let { existing.model = it }
+                    info.str("agent")?.let { existing.agent = it }
+                    info.o("time").long("completed")?.let { existing.completed = it }
+                    info.str("finish")?.let { existing.finish = it }
+                    applyTokens(existing, info.o("tokens"), info.dbl("cost"))
+                    info.o("error")?.let { setError(existing, rootError(it)) }
+                    return true
+                }
+                if (info.str("role") == "user") {
+                    // The first user message.updated can arrive before its text part. Rebuilding then would wipe the
+                    // prompt the app added optimistically; keep it until the part (or a full reload) arrives.
+                    val hasParts = rootParts[id]?.isNotEmpty() == true
+                    val existingUser = messages[id]?.takeIf { it.role == "user" }
+                    if (!hasParts && existingUser != null) {
+                        info.o("time").long("created")?.let { existingUser.created = it }
+                        existingUser.pending = false
+                        return true
+                    }
+                    rebuildRootMessage(id)
+                    return true
+                }
+                return false
+            }
+            "message.part.updated" -> {
+                val part = d.o("part") ?: return false
+                val msgId = part.str("messageID") ?: return false
+                val pid = part.str("id")
+                val map = rootParts.getOrPut(msgId) { LinkedHashMap() }
+                if (pid != null) { map[pid] = part; rootPartOwner[pid] = msgId }
+                val role = rootInfo[msgId]?.str("role") ?: messages[msgId]?.role ?: "assistant"
+                val created = rootInfo[msgId]?.o("time")?.long("created")
+                    ?: messages[msgId]?.created
+                    ?: part.o("time").long("start")
+                    ?: System.currentTimeMillis()
+                if (role == "user") {
+                    if (rootInfo[msgId] == null) {
+                        rootInfo[msgId] = buildJsonObject {
+                            put("id", msgId)
+                            put("role", "user")
+                            put("time", buildJsonObject { put("created", created) })
+                        }
+                    }
+                    rebuildRootMessage(msgId)
+                } else {
+                    val target = messages[msgId]?.takeIf { it.role == "assistant" }
+                        ?: Msg(msgId, "assistant", created).also { messages[msgId] = it }
+                    syncRootAssistantPart(target, part)
+                }
+                return true
+            }
+            "message.part.delta" -> {
+                if (d.str("field") != "text") return false
+                val msgId = d.str("messageID") ?: return false
+                val pid = d.str("partID") ?: return false
+                val delta = d.str("delta") ?: return false
+                val msg = messages[msgId] ?: return false
+                val part = msg.parts.find { it.key == "text:$pid" || it.key == "reasoning:$pid" }
+                    ?: rootParts[msgId]?.get(pid)?.let { p -> syncRootAssistantPart(msg, p); msg.parts.find { it.key == "text:$pid" || it.key == "reasoning:$pid" } }
+                    ?: return false
+                part.text.append(delta)
+                part.streaming = true
+                return true
+            }
+            "message.part.removed" -> {
+                val pid = d.str("partID") ?: return false
+                val msgId = d.str("messageID") ?: rootPartOwner[pid] ?: return false
+                rootParts[msgId]?.remove(pid)
+                rootPartOwner.remove(pid)
+                if (rootInfo[msgId] == null) return false
+                rebuildRootMessage(msgId)
+                return true
+            }
+            "message.removed" -> {
+                val msgId = d.str("messageID") ?: d.o("info").str("id") ?: d.str("id") ?: return false
+                rootInfo.remove(msgId)
+                rootParts.remove(msgId)?.keys?.forEach { rootPartOwner.remove(it) }
+                messages.remove(msgId)
+                return true
+            }
+            "permission.asked" -> {
+                val tool = d.o("tool")
+                val legacy = buildJsonObject {
+                    d.str("id")?.let { put("id", it) }
+                    d.str("sessionID")?.let { put("sessionID", it) }
+                    put("action", d.str("permission").orEmpty())
+                    d.a("patterns")?.let { put("resources", it) }
+                    d.a("always")?.let { put("save", it) }
+                    tool?.let { t ->
+                        put("source", buildJsonObject {
+                            t.str("callID")?.let { put("id", it) }
+                            t.str("messageID")?.let { put("messageID", it) }
+                        })
+                    }
+                    d.o("metadata")?.let { put("metadata", it) }
+                }
+                return apply("permission.asked", legacy)
+            }
+            "permission.replied" -> return apply("permission.replied", d)
+            "question.asked" -> {
+                val id = d.str("id") ?: return false
+                val qs = d.a("questions").orEmpty().mapNotNull { it.obj() }
+                val fields = qs.mapIndexed { i, q ->
+                    buildJsonObject {
+                        put("key", q.str("questionKey") ?: "q$i")
+                        put("type", if (q.bool("multiple") == true) "multiselect" else "string")
+                        put("title", q.str("header").orEmpty())
+                        put("description", q.str("question").orEmpty())
+                        put("options", JsonArray(q.a("options").orEmpty().mapNotNull { o ->
+                            val oo = o.obj() ?: return@mapNotNull null
+                            val label = oo.str("label") ?: return@mapNotNull null
+                            buildJsonObject {
+                                put("value", label); put("label", label)
+                                oo.str("description")?.let { put("description", it) }
+                            }
+                        }))
+                        if (q.bool("custom") != false) put("custom", true)
+                    }
+                }
+                val tool = d.o("tool")
+                val metadata = buildJsonObject {
+                    put("kind", "question")
+                    tool?.let { t ->
+                        put("tool", buildJsonObject {
+                            t.str("callID")?.let { put("id", it) }
+                            t.str("messageID")?.let { put("messageID", it) }
+                        })
+                    }
+                }
+                pendingForms[id] = Form(id, d.str("sessionID") ?: sessionId, qs.firstOrNull()?.str("header").orEmpty(), fields, metadata)
+                return true
+            }
+            "question.replied" -> {
+                val id = d.str("requestID") ?: return false
+                val form = pendingForms.remove(id)
+                if (form?.toolCallId != null) {
+                    findTool(form.toolCallId)?.let { part ->
+                        part.toolAnswers = d.a("answers")?.map { a ->
+                            (a as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: listOfNotNull((a as? JsonPrimitive)?.contentOrNull)
+                        }
+                        part.toolStatus = "SUCCESS"
+                        part.awaitingPermission = false
+                    }
+                }
+                return form != null
+            }
+            "question.rejected" -> return pendingForms.remove(d.str("requestID") ?: return false) != null
+            "session.status" -> {
+                when (d.o("status")?.str("type")) {
+                    "busy" -> { if (!isTurnActive) { isTurnActive = true; retryNotice = null; retries = 0 } }
+                    "idle" -> endTurn(null)
+                    "retry" -> {
+                        val st = d.o("status") ?: return false
+                        retries = st.long("attempt")?.toInt() ?: (retries + 1)
+                        val why = st.str("message").orEmpty().take(160)
+                        retryNotice = L.agent.openCodeTranscript.theProviderIsBusyRetryRetries(retries, MAX_RETRIES) + if (why.isNotBlank()) ": $why" else ""
+                        lastRetryError = why
+                    }
+                    else -> {}
+                }
+                return true
+            }
+            "session.turn.open" -> {
+                if (!isTurnActive) { isTurnActive = true; retryNotice = null; retries = 0 }
+                return true
+            }
+            "session.turn.close" -> {
+                val reason = d.str("reason")
+                endTurn(if (reason == "error") d.o("error")?.let(::rootError) else null)
+                return true
+            }
+            "session.idle" -> { endTurn(null); return true }
+            "session.error" -> {
+                val err = d.o("error")?.let(::rootError) ?: return false
+                val target = lastAssistant()
+                if (target != null) setError(target, err) else addError(errorTitle(err), err.str("message").orEmpty())
+                return true
+            }
+            "session.compaction.started" -> { compacting = true; compactionEventSeq++; return true }
+            "session.compaction.ended" -> { compacting = false; compactionEventSeq++; return true }
+            "session.next.compaction.started" -> { compacting = true; compactionEventSeq++; return true }
+            "session.next.compaction.ended" -> { compacting = false; compactionEventSeq++; return true }
+            "session.updated" -> {
+                d.o("info")?.str("title")?.let { lastTitle = it }
+                return true
+            }
+        }
+        return false
     }
 
     // ------------------------------------------------------------------ live events

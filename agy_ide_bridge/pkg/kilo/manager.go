@@ -666,13 +666,16 @@ func (m *Manager) Call(ctx context.Context, method, path string, body interface{
 //	GET  /api/kilo/cli/job; POST /api/kilo/cli/{install|update}   install or update OpenCode (~/.kilo/bin)
 //	POST /api/kilo/custom-providers/fetch-models   {"kind","base_url","api_key"|"id"} → an endpoint's models and what each can do
 //	*    /api/kilo/x/{path}           relayed to OpenCode's /api/{path} (SSE included: /x/event)
+//	*    /api/kilo/root/{path}        relayed to OpenCode's standard API at the server root (e.g. /root/session, /root/event)
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/kilo")
 	switch {
 	case path == "/commands" && r.Method == http.MethodGet:
 		m.commands.ServeHTTP(w, r)
 	case path == "/x" || strings.HasPrefix(path, "/x/"):
-		m.proxy(w, r, strings.TrimPrefix(path, "/x"))
+		m.proxy(w, r, strings.TrimPrefix(path, "/x"), false)
+	case path == "/root" || strings.HasPrefix(path, "/root/"):
+		m.proxy(w, r, strings.TrimPrefix(path, "/root"), true)
 	case path == "/status" && r.Method == http.MethodGet:
 		m.handleStatus(w, r)
 	case path == "/web" && r.Method == http.MethodPost:
@@ -746,7 +749,7 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 // proxy relays one request to the OpenCode server, adding its password. Streams (the event stream) are flushed as
 // they come.
-func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
+func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string, root bool) {
 	// Prevent path traversal / escape from /api: clean and reject any ".." segment.
 	cleaned := path.Clean("/" + strings.TrimPrefix(rest, "/"))
 	if cleaned == "/" {
@@ -763,13 +766,17 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 	}
 	base, password := m.target()
 	// the app's chat screen asks for previews of big tool outputs in a message list (messages_preview.go): the
-	// parameter is the bridge's, OpenCode never sees it
-	previews := r.Method == http.MethodGet && messageListPath.MatchString(rest) && r.URL.Query().Get("picodev_preview") == "1"
+	// parameter is the bridge's, OpenCode never sees it (v2 preview parsing only; root answers a bare array)
+	previews := !root && r.Method == http.MethodGet && messageListPath.MatchString(rest) && r.URL.Query().Get("picodev_preview") == "1"
+	apiPrefix := "/api"
+	if root {
+		apiPrefix = ""
+	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = base.Scheme
 			pr.Out.URL.Host = base.Host
-			pr.Out.URL.Path = "/api" + rest
+			pr.Out.URL.Path = apiPrefix + rest
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = base.Host
 			if previews {

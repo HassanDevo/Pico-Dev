@@ -2378,6 +2378,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _conversations.value = _conversations.value.map { if (it.id == updatedConv.id) updatedConv else it }
     }
 
+    fun deleteMessage(messageId: String) {
+        if (store.currentConversation.value?.agent == AgentKind.KILO_CLI) kiloBackend.deleteMessage(messageId)
+    }
+
     fun updateSummary(newSummary: String) {
         val latestSummaryMsg = _messages.value.filter { it.role == MessageRole.SUMMARY }.lastOrNull()
         if (latestSummaryMsg != null) {
@@ -2481,8 +2485,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.CODEX -> codexBackend.pendingApprovals.value.isNotEmpty() || codexBackend.queuedMessages.value.isNotEmpty()
             AgentKind.OPENCODE -> openCodeBackend.pendingPermissions.value.isNotEmpty()
             AgentKind.DSH -> dshBackend.pendingApprovals.value.isNotEmpty() || dshBackend.queuedMessages.value.isNotEmpty()
-            AgentKind.KILO_CLI -> false
-            AgentKind.FREEBUFF -> false
+            AgentKind.KILO_CLI -> kiloBackend.pendingPermissions.value.isNotEmpty()
+            AgentKind.FREEBUFF -> freebuffBackend.pendingPermissions.value.isNotEmpty()
             AgentKind.LOCAL -> false
         }
         val preparing = _contextSend.value?.key == queueKey(c.agent, c.id)
@@ -2537,7 +2541,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 codexBackend.pendingApprovals, dshBackend.state, dshBackend.pendingApprovals,
                 localBackend.state, localBackend.engineBusy,
                 agyBackend.queueTurn, claudeBackend.queueTurn, codexBackend.queueTurn,
-                openCodeBackend.queueTurn, dshBackend.queueTurn, localBackend.queueTurn
+                openCodeBackend.queueTurn, dshBackend.queueTurn, localBackend.queueTurn,
+                kiloBackend.state, kiloBackend.pendingPermissions, kiloBackend.queueTurn,
+                freebuffBackend.state, freebuffBackend.pendingPermissions, freebuffBackend.queueTurn
             ).conflate().collect { messageQueue.refresh() }
         }
     }
@@ -2556,8 +2562,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (isCodexEnabled) codexBackend.start()
         if (isLocalEnabled) localBackend.start()
         if (isDshEnabled) dshBackend.start()
+        if (isKiloEnabled) kiloBackend.start()
+        if (isFreebuffEnabled) freebuffBackend.start()
         // the first chat follows the new-chat agent (Antigravity's own start-up chat only fills in when it is AGY)
-        if ((isClaudeEnabled || isOpenCodeEnabled || isCodexEnabled || isLocalEnabled || isDshEnabled) && (newChatAgent.value != AgentKind.AGY || AgentKind.AGY !in enabledAgents.value)) startNewChat()
+        if ((isClaudeEnabled || isOpenCodeEnabled || isCodexEnabled || isLocalEnabled || isDshEnabled || isKiloEnabled || isFreebuffEnabled) && (newChatAgent.value != AgentKind.AGY || AgentKind.AGY !in enabledAgents.value)) startNewChat()
         claudeAccount.onAccountChanged = {
             claudeBackend.refreshInfo(force = true)
             viewModelScope.launch { claudeBackend.refreshSessions() }
@@ -2607,6 +2615,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (isCodexEnabled && online && wasOnline == false) codexBackend.retryConnections()
                 if (isLocalEnabled && online && wasOnline == false) localBackend.retryConnections()
                 if (isDshEnabled && online && wasOnline == false) dshBackend.retryConnections()
+                if (isKiloEnabled && online && wasOnline == false) kiloBackend.retryConnections()
+                if (isFreebuffEnabled && online && wasOnline == false) freebuffBackend.retryConnections()
                 if (isClaudeEnabled) {
                     if (online && wasOnline == false) {
                         claudeAccount.refreshStatus()

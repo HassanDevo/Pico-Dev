@@ -406,6 +406,7 @@ fun UserMessageBubble(
     isDevModeEnabled: Boolean = false,
     onEdit: (ChatMessage) -> Unit = {},
     onRetry: (ChatMessage) -> Unit = {},
+    onDelete: ((ChatMessage) -> Unit)? = null,
     onViewRawPayload: ((String) -> Unit)? = null,
     /** false in a read-only chat: no "undo and edit". */
     canEdit: Boolean = true,
@@ -781,6 +782,24 @@ fun UserMessageBubble(
                         tint = ClaudeTerracotta,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+
+                if (onDelete != null) {
+                    Spacer(modifier = Modifier.width(2.dp))
+                    IconButton(
+                        onClick = {
+                            onDelete(message)
+                            showUserActions = false
+                        },
+                        modifier = Modifier.a11yMinTouchTarget(LocalTalkBackOn.current).size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = L.common.delete,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
                 // Go back to the project checkpoint saved before this message

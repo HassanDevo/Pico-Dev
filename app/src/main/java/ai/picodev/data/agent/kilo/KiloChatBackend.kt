@@ -151,7 +151,7 @@ class KiloChatBackend(
 
     private val _agents = MutableStateFlow<List<OpenCodeAgent>>(emptyList())
     val agents: StateFlow<List<OpenCodeAgent>> = _agents.asStateFlow()
-    private val _agent = MutableStateFlow(prefs.agent.value)
+    private val _agent = MutableStateFlow(normalizeAgent(prefs.agent.value))
     /** Agent of the chat on screen (build / plan / …). */
     val agent: StateFlow<String> = _agent.asStateFlow()
     val permissionMode: StateFlow<String> = prefs.permissionMode
@@ -223,9 +223,10 @@ class KiloChatBackend(
             try {
                 if (attachedId != id) return@launch
                 val msgId = transcript.messageOfTool(toolCall.id) ?: return@launch
-                // OpenCode's own read of one message: whole (no preview)
-                val full = client.get("/session/$id/message/$msgId").getOrNull().obj().o("data") ?: return@launch
-                if (attachedId == id && transcript.applyFullMessage(full)) emitNow()
+                // Kilo root API's own read of one message: whole (no preview)
+                val full = client.root("GET", withDir("/session/$id/message/$msgId", directoryFor(id))).getOrNull().obj()
+                    ?: return@launch
+                if (attachedId == id && transcript.applyRootFullMessage(full)) emitNow()
             } finally {
                 detailsLoading.remove(toolCall.id)
             }
@@ -234,12 +235,12 @@ class KiloChatBackend(
 
     override fun loadOlder() {
         val id = store.currentConversation.value?.id ?: return
-        if (id !in olderNotLoaded || loadingOlder) return
+        if (loadingOlder) return
         loadingOlder = true
         backendScope.launch(worker) {
             try {
                 if (attachedId != id) return@launch
-                bytesWanted[id] = maxOf(bytesWanted[id] ?: PAGE_BYTES, bytesLoaded[id] ?: 0) + PAGE_BYTES
+                // The root API returns the whole message list; a reload is the equivalent of loading older pages.
                 reload(id)
             } finally {
                 loadingOlder = false
@@ -296,6 +297,7 @@ class KiloChatBackend(
     val slashCommands: StateFlow<List<ai.picodev.data.remote.SlashCommandItem>> = _slashCommands.asStateFlow()
     @Volatile private var commandNames: Set<String> = emptySet()
     @Volatile private var skillIds: Set<String> = emptySet()
+    @Volatile private var slashTemplates: Map<String, String> = emptyMap()
     private var slashJob: Job? = null
     private var slashDirectory: String? = null
 
@@ -314,25 +316,29 @@ class KiloChatBackend(
             slashDirectory = dir
             commandNames = emptySet()
             skillIds = emptySet()
+            slashTemplates = emptyMap()
             _slashCommands.value = emptyList()
         }
         slashJob = backendScope.launch {
             delay(300) // a burst of skill.updated / command.updated events makes one read
-            val q = dir?.let { "?directory=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
+            val q = dirQuery(dir)
             for (attempt in 0 until 4) {
-                val commands = client.get("/command$q").getOrNull()?.obj()?.a("data").orEmpty().mapNotNull { it.obj() }
-                val skills = client.get("/skill$q").getOrNull()?.obj()?.a("data").orEmpty().mapNotNull { it.obj() }
-                if (skills.isEmpty() && attempt < 3) {
+                val commands = rootArray("/command$q")
+                val skills = rootArray("/skill$q")
+                if (commands.isEmpty() && skills.isEmpty() && attempt < 3) {
                     delay(3_000)
                     continue
                 }
+                val templates = HashMap<String, String>()
                 val cmdItems = commands.mapNotNull { c ->
                     val n = c.str("name") ?: return@mapNotNull null
+                    c.str("template")?.takeIf { it.isNotBlank() }?.let { templates[n] = it }
                     ai.picodev.data.remote.SlashCommandItem(n, "/$n", c.str("description").orEmpty(), type = "command")
                 }
                 val skillItems = skills.mapNotNull { sk ->
-                    val id = sk.str("id") ?: return@mapNotNull null
+                    val id = sk.str("name") ?: sk.str("id") ?: return@mapNotNull null
                     if (cmdItems.any { it.name == id }) return@mapNotNull null
+                    sk.str("content")?.takeIf { it.isNotBlank() }?.let { templates[id] = it }
                     ai.picodev.data.remote.SlashCommandItem(
                         id, "/$id",
                         (sk.str("description").orEmpty()).lines().firstOrNull { it.isNotBlank() }.orEmpty(),
@@ -340,9 +346,10 @@ class KiloChatBackend(
                     )
                 }
                 if (!isActive || dir != commandDirectory()) return@launch
-                commandNames = cmdItems.map { it.name }.toSet()
+                commandNames = (cmdItems + skillItems).map { it.name }.toSet()
                 skillIds = skillItems.map { it.name }.toSet()
-                _slashCommands.value = cmdItems + skillItems.sortedBy { it.name.lowercase() }
+                slashTemplates = templates
+                _slashCommands.value = (cmdItems + skillItems).distinctBy { it.name }.sortedBy { it.name.lowercase() }
                 break
             }
         }
@@ -365,7 +372,7 @@ class KiloChatBackend(
             }
         }
         eventsJob = backendScope.launch(worker) {
-            client.events(
+            client.rootEvents(
                 onConnected = {
                     backendScope.launch(worker) {
                         connected = true
@@ -692,39 +699,83 @@ class KiloChatBackend(
         agentsJob?.cancel()
         agentsJob = backendScope.launch {
             if (delayMs > 0L) delay(delayMs)
-            client.get("/agent").onSuccess { res ->
-                _agents.value = res.obj().a("data").orEmpty().mapNotNull { it.obj() }
-                    .filter { it.bool("hidden") != true && it.str("mode") != "subagent" }
-                    .map { OpenCodeAgent(it.str("id").orEmpty(), it.str("name") ?: it.str("id").orEmpty(), it.str("description").orEmpty()) }
-            }
+            val dir = commandDirectory()
+            rootArray("/agent" + dirQuery(dir))
+                .filter { it.bool("hidden") != true && it.str("mode") != "subagent" }
+                .map {
+                    val id = it.str("name") ?: it.str("id").orEmpty()
+                    OpenCodeAgent(
+                        id = id,
+                        name = it.str("displayName") ?: it.str("name") ?: id,
+                        description = it.str("description").orEmpty()
+                    )
+                }
+                .let { _agents.value = it }
         }
     }
 
     suspend fun refreshSessions() {
-        val res = client.get("/session?limit=200&parentID=null").getOrElse { return }
-        // sub-agent sessions (made by the task tool) have a parentID: the sidebar nests them under their chat
-        val all = client.get("/session?limit=300").getOrNull()
+        val raw = client.root("GET", "/session?limit=300").getOrNull() as? JsonArray ?: return
+        val sessions = raw.mapNotNull { it.obj() }
         val pollStartedAt = System.nanoTime()
-        val active = client.get("/session/active").getOrNull().obj().o("data")
-        val roots = res.obj().a("data").orEmpty().mapNotNull { it.obj() }
-        val children = all.obj().a("data").orEmpty().mapNotNull { it.obj() }.filter { !it.str("parentID").isNullOrBlank() }
-        val list = (roots + children).mapNotNull { s -> conversationOf(s, active) }.distinctBy { it.id }
+        val statusById = HashMap<String, String>()
+        sessions.mapNotNull { it.str("directory")?.takeIf { d -> d.isNotBlank() } }.distinct().forEach { dir ->
+            val status = client.root("GET", withDir("/session/status", dir)).getOrNull().obj() ?: return@forEach
+            for ((sid, value) in status) value.obj()?.str("type")?.let { statusById[sid] = it }
+        }
+        val deleted = cleanupEmptyDefaultSessions(sessions, statusById)
+        val list = sessions
+            .filter { it.str("id") !in deleted }
+            .mapNotNull { conversationOf(it, statusById) }
+            .distinctBy { it.id }
         backendScope.launch(worker) {
             synchronized(created) { list.forEach { created.add(it.id) } }
             running.clear()
-            active?.keys?.let { running.addAll(it) }
+            statusById.filterValues { it == "busy" || it == "retry" || it == "scheduled" }.keys.forEach { running.add(it) }
             val serverIds = list.map { it.id }.toSet()
             localConversations.keys.removeAll(serverIds)
             publishConversations(list)
             // Self-heal if a compaction or turn end event was missed while the SSE stream stayed open.
             val currentId = attachedId
-            if (active != null && currentId != null && currentId in serverIds && currentId !in running &&
+            if (currentId != null && currentId in serverIds && currentId !in running &&
                 (transcript.isTurnActive || transcript.compacting)
             ) {
                 val turn = activeTurns[currentId]
                 if (turn == null || turn.startedAt < pollStartedAt) reload(currentId, latestOnly = true)
             }
         }
+    }
+
+    private val defaultCleanupChecked = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val defaultTitleRegex = Regex("^New session - \\d{4}-\\d{2}-\\d{2}T")
+
+    /** Removes Kilo's empty auto-created "New session - <ISO time>" chats (the sidebar clutter from older builds). */
+    private suspend fun cleanupEmptyDefaultSessions(sessions: List<JsonObject>, statusById: Map<String, String>): Set<String> {
+        val deleted = HashSet<String>()
+        var checked = 0
+        for (s in sessions) {
+            if (checked >= 40) break
+            val id = s.str("id") ?: continue
+            if (!s.str("parentID").isNullOrBlank()) continue
+            if (!defaultTitleRegex.containsMatchIn(s.str("title").orEmpty())) continue
+            if (id in defaultCleanupChecked) continue
+            if (id == attachedId || id == store.currentConversation.value?.id) continue
+            val status = statusById[id]
+            if (status == "busy" || status == "retry" || status == "scheduled") continue
+            val dir = s.str("directory")
+            val messages = client.root("GET", withDir("/session/$id/message?limit=1", dir)).getOrNull() as? JsonArray
+                ?: continue
+            checked++
+            if (messages.isEmpty()) {
+                if (client.root("DELETE", withDir("/session/$id", dir)).isSuccess) {
+                    deleted.add(id)
+                    defaultCleanupChecked.add(id)
+                }
+            } else {
+                defaultCleanupChecked.add(id)
+            }
+        }
+        return deleted
     }
 
     private var lastServerList: List<Conversation> = emptyList()
@@ -737,9 +788,10 @@ class KiloChatBackend(
         _conversations.value = merged
     }
 
-    private fun conversationOf(s: JsonObject, active: JsonObject?): Conversation? {
+    private fun conversationOf(s: JsonObject, statusById: Map<String, String>): Conversation? {
         val id = s.str("id") ?: return null
-        val dir = s.o("location").str("directory").orEmpty()
+        val dir = s.str("directory").orEmpty()
+        val status = statusById[id]
         return Conversation(
             id = id,
             title = s.str("title")?.let { ai.picodev.data.remote.PromptExpansion.cleanTitle(it) }?.takeIf { it.isNotBlank() } ?: "New Chat",
@@ -747,14 +799,14 @@ class KiloChatBackend(
             sessionId = id,
             createdAt = s.o("time").long("created") ?: 0L,
             updatedAt = s.o("time").long("updated") ?: 0L,
-            isRunning = active?.containsKey(id) == true,
+            isRunning = status == "busy" || status == "retry",
             workspaceUri = if (dir.isBlank()) "" else "file://$dir",
             parentConversationId = s.str("parentID")?.takeIf { it.isNotBlank() },
             // a sub-agent session is named after its task; the agent that ran it (e.g. "explore") labels it
             subagentRole = s.str("parentID")?.takeIf { it.isNotBlank() }?.let { s.str("title")?.takeIf { t -> t.isNotBlank() } ?: s.str("agent") },
             subagentTypeName = s.str("parentID")?.takeIf { it.isNotBlank() }?.let { s.str("agent") },
             agent = AgentKind.KILO_CLI,
-            archived = s.o("time").long("archived") != null
+            archived = (s.o("time").long("archived") ?: 0L) > 0L
         )
     }
 
@@ -838,105 +890,35 @@ class KiloChatBackend(
      */
     private suspend fun reload(id: String, latestOnly: Boolean = false) {
         val attachment = attachmentVersion
-        val reloadStartedAt = System.nanoTime()
-        val modelSeqAtStart = synchronized(modelSyncLock) { modelChangeSeq }
         val compactionSeqAtStart = transcript.compactionEventSeq
-        // what the messages don't depend on is asked at the same time as them, not one call after another (a chat that
-        // is left meanwhile just drops the answers)
-        val sessionInfoQ = backendScope.async(worker) { client.get("/session/$id").getOrNull().obj().o("data") }
-        val permsQ = backendScope.async(worker) { client.get("/session/$id/permission").getOrNull().obj().a("data").orEmpty().mapNotNull { it.obj() } }
-        val formsQ = backendScope.async(worker) { client.get("/session/$id/form").getOrNull().obj().a("data").orEmpty().mapNotNull { it.obj() } }
-        val items = mutableListOf<JsonObject>()
-        // Open on the newest messages, cut back to a prompt below. Grow the page size while the responses fit.
-        val wanted = bytesWanted[id] ?: PAGE_BYTES
-        var size = 0
-        var step = FIRST_MESSAGES
-        var maxStep = MESSAGE_PAGE
-        var query = "order=desc"
-        // Keep recent tool results whole after a reply when they fit.
-        var previews = toolPreviews && !latestOnly
-        var pages = 0
-        var merge = false
-        // stopped at the page limit with pages left: older messages were not read
-        var olderLeft = false
-        while (true) {
-            val previewParam = if (previews) "&picodev_preview=1" else ""
-            val res = client.messagePage("/session/$id/message?limit=$step&$query$previewParam")
-            if (attachedId != id || attachmentVersion != attachment) return
-            if (res.exceptionOrNull() is MemoryPageTooLarge) {
-                if (toolPreviews && !previews) {
-                    previews = true
-                    continue
-                }
-                if (step > 1) {
-                    step /= 2
-                    maxStep = step
-                    continue
-                }
-            }
-            val (body, bytes) = res.getOrElse { e ->
-                _conversationError.value = L.agent.openCodeChatBackend.couldNotLoadThisChatMessage(e.message)
-                return
-            }
-            size += bytes
-            val page = body.a("data").orEmpty().mapNotNull { it.obj() }
-            items.addAll(page)
-            val next = body.o("cursor").str("next")
-            if (page.isEmpty() || next.isNullOrBlank()) break
-            ++pages
-            // A long turn may span several pages before reaching the stored transcript.
-            if (latestOnly && transcript.reachesKnown(page)) {
-                merge = true
-                break
-            }
-            if (size >= wanted) {
-                olderLeft = true
-                break
-            }
-            step = (step * 2).coerceAtMost(maxStep)
-            query = "cursor=${java.net.URLEncoder.encode(next, "UTF-8")}"
-        }
-        // older messages are left: the loaded part starts at a prompt (a reply is never shown half loaded; newest first)
-        if (!merge) bytesLoaded[id] = size
-        if (olderLeft && !merge) {
-            val oldestPrompt = items.indexOfLast { it.str("type") == "user" }
-            if (oldestPrompt > 0) while (items.size > oldestPrompt + 1) items.removeAt(items.lastIndex)
-        }
-        // (read after the messages, as the check below expects)
-        val turnAtQuery = activeTurns[id]
-        val activeOnServer = client.get("/session/active").getOrNull().obj().o("data")?.containsKey(id)
-        val sessionInfo = sessionInfoQ.await()
-        val perms = permsQ.await()
-        val forms = formsQ.await()
+        val modelSeqAtStart = synchronized(modelSyncLock) { modelChangeSeq }
+        val dir = directoryFor(id)
+        val session = client.root("GET", withDir("/session/$id", dir)).getOrNull().obj()
+        val messagesRes = client.root("GET", withDir("/session/$id/message?limit=300", dir))
         if (attachedId != id || attachmentVersion != attachment) return
+        if (messagesRes.isFailure) {
+            _conversationError.value = L.agent.openCodeChatBackend.couldNotLoadThisChatMessage(messagesRes.exceptionOrNull()?.message)
+            return
+        }
+        val items = (messagesRes.getOrNull() as? JsonArray).orEmpty().mapNotNull { it.obj() }
+        val perms = rootArray(withDir("/permission", dir)).filter { it.str("sessionID") == id }
+        val questions = rootArray(withDir("/question", dir)).filter { it.str("sessionID") == id }
+        val statusType = client.root("GET", withDir("/session/status", dir)).getOrNull().obj()
+            ?.get(id)?.obj()?.str("type")
+        if (attachedId != id || attachmentVersion != attachment) return
+
         val currentTurn = activeTurns[id]
-        val active = when {
-            turnAtQuery != null && currentTurn == null -> false // a live end event arrived during the request
-            activeOnServer != null -> activeOnServer
-            else -> currentTurn != null || transcript.isTurnActive
-        }
-        // a turn started while this was loading (a message sent right after the last reply): the snapshot is older than
-        // what is on screen, and the turn's end loads it again
-        if (!active && currentTurn != null && currentTurn.startedAt > reloadStartedAt) return
-        val preserveLiveCompacting = transcript.compactionEventSeq != compactionSeqAtStart
-        if (merge) transcript.mergeHistory(items, active, preserveLiveCompacting) else {
-            transcript.loadHistory(items, active, preserveLiveCompacting)
-            if (olderLeft) olderNotLoaded.add(id) else olderNotLoaded.remove(id)
-        }
-        ai.picodev.ui.chat.ChatPerf.mark("history applied", "items=${items.size} pages=$pages merge=$merge", id)
+        val active = currentTurn != null || transcript.isTurnActive || statusType == "busy" || statusType == "retry"
+        val preserveCompaction = transcript.compactionEventSeq != compactionSeqAtStart
+        transcript.loadRootHistory(items, active, preserveCompaction)
         transcript.pendingPermissions.clear()
         transcript.pendingForms.clear()
         for (p in perms) permissionOf(p)?.let { transcript.addPermission(it) }
-        for (f in forms) {
-            if (f.o("state").str("status")?.let { it != "pending" } == true) continue
-            val fid = f.str("id") ?: continue
-            transcript.addForm(OpenCodeTranscript.Form(fid, id, f.str("title").orEmpty(), f.a("fields").orEmpty().mapNotNull { it.obj() },
-                f.o("metadata") ?: JsonObject(emptyMap())))
-        }
-        sessionInfo?.let { s ->
+        for (q in questions) rootFormOf(q)?.let { transcript.addForm(it) }
+
+        session?.let { s ->
             OpenCodeTranscript.modelRef(s.o("model"))?.let { serverModel ->
                 val serverVariant = normalizeVariant(s.o("model").str("variant"))
-                // Only adopt the server's model if no local switch happened since reload started or is still unsynced.
                 val adoptServerModel = synchronized(modelSyncLock) {
                     if (pendingModels[id] == null && modelChangeSeq == modelSeqAtStart) {
                         val prev = syncedModels[id]
@@ -951,11 +933,12 @@ class KiloChatBackend(
                     _variant.value = serverVariant
                 }
             }
-            s.str("agent")?.let { _agent.value = it }
+            s.str("agent")?.takeIf { it.isNotBlank() }?.let { _agent.value = it }
         }
+
         if (active) {
             running.add(id)
-            val turn = activeTurns.getOrPut(id) { ActiveTurn(System.nanoTime(), null) }
+            val turn = activeTurns.getOrPut(id) { ActiveTurn(System.nanoTime(), _selectedModelId.value) }
             turn.restoreModel(turn.stepModelId ?: transcript.currentTurnModel(), _selectedModelId.value)
             startWatchdog(id)
         } else {
@@ -967,19 +950,55 @@ class KiloChatBackend(
 
     private fun permissionOf(p: JsonObject): OpenCodeTranscript.Permission? {
         val id = p.str("id") ?: return null
+        val tool = p.o("tool")
         return OpenCodeTranscript.Permission(
             id = id,
             sessionId = p.str("sessionID").orEmpty(),
-            action = p.str("action").orEmpty(),
-            resources = p.a("resources").orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
-            save = p.a("save").orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
-            toolCallId = p.o("source").str("id"),
-            messageId = p.o("source").str("messageID"),
+            action = p.str("permission") ?: p.str("action").orEmpty(),
+            resources = p.a("patterns")?.mapNotNull { (it as? JsonPrimitive)?.content }
+                ?: p.a("resources").orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
+            save = p.a("always")?.mapNotNull { (it as? JsonPrimitive)?.content }
+                ?: p.a("save").orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
+            toolCallId = tool?.str("callID") ?: p.o("source").str("id"),
+            messageId = tool?.str("messageID") ?: p.o("source").str("messageID"),
             metadata = p.o("metadata") ?: JsonObject(emptyMap())
         )
     }
 
-    /** Everything that may have been missed while the event stream was down. */
+    private fun rootFormOf(q: JsonObject): OpenCodeTranscript.Form? {
+        val id = q.str("id") ?: return null
+        val qs = q.a("questions").orEmpty().mapNotNull { it.obj() }
+        val fields = qs.mapIndexed { i, question ->
+            buildJsonObject {
+                put("key", question.str("questionKey") ?: "q$i")
+                put("type", if (question.bool("multiple") == true) "multiselect" else "string")
+                put("title", question.str("header").orEmpty())
+                put("description", question.str("question").orEmpty())
+                put("options", JsonArray(question.a("options").orEmpty().mapNotNull { opt ->
+                    val o = opt.obj() ?: return@mapNotNull null
+                    val label = o.str("label") ?: return@mapNotNull null
+                    buildJsonObject {
+                        put("value", label)
+                        put("label", label)
+                        o.str("description")?.let { put("description", it) }
+                    }
+                }))
+                if (question.bool("custom") != false) put("custom", true)
+            }
+        }
+        val tool = q.o("tool")
+        val metadata = buildJsonObject {
+            put("kind", "question")
+            tool?.let { t ->
+                put("tool", buildJsonObject {
+                    t.str("callID")?.let { put("id", it) }
+                    t.str("messageID")?.let { put("messageID", it) }
+                })
+            }
+        }
+        return OpenCodeTranscript.Form(id, q.str("sessionID").orEmpty(), qs.firstOrNull()?.str("header").orEmpty(), fields, metadata)
+    }
+
     private suspend fun resync() {
         refreshSessions()
         attachedId?.takeIf { it in createdSnapshot() }?.let { reload(it, latestOnly = true) }
@@ -1024,7 +1043,7 @@ class KiloChatBackend(
                 return@launch
             }
             if (attachedId != conv.id) attachTranscript(conv.id)
-            // OpenCode was still replying in this chat: the message waits in its queue (its checkpoint is mid-turn)
+            // Kilo was still replying in this chat: the message waits in its queue (its checkpoint is mid-turn)
             val busy = transcript.isTurnActive || conv.id in activeTurns
             if (busy && delivery != null) {
                 delivery.rejected()
@@ -1036,102 +1055,141 @@ class KiloChatBackend(
             val pendingTurn = if (busy) null else ActiveTurn(System.nanoTime(), updated.modelId).also { activeTurns[conv.id] = it }
             startWatchdog(conv.id)
             emitNow()
+
+            var sid = conv.id
+            var dir = workspacePath(conv) ?: defaultDirectory()
             if (conv.id !in createdSnapshot()) {
                 localConversations[conv.id] = updated
                 running.add(conv.id)
                 publishConversations()
                 val body = buildJsonObject {
-                    put("id", conv.id)
-                    workspacePath(conv)?.let { dir -> put("location", buildJsonObject { put("directory", dir) }) }
+                    put("title", title)
+                    put("agent", effectiveAgent())
                     modelRefJson(updated.modelId, variant)?.let { put("model", it) }
-                    val team = teamAgent
-                    if (team != null) {
-                        // a Teams member: its hidden agent holds the persona and the tool rules; session rules would
-                        // override the agent's, so none are given
-                        put("agent", team)
-                    } else {
-                        if (_agent.value.isNotBlank() && _agent.value != "build") put("agent", _agent.value)
-                        sessionRules(prefs.permissionMode.value, _agent.value)?.let { put("permissions", it) }
+                    if (teamAgent == null) {
+                        sessionRules(prefs.permissionMode.value, effectiveAgent())?.let { put("permission", it) }
                     }
                 }
-                val r = client.post("/session", body)
-                if (r.isFailure) {
+                val createdRes = client.root("POST", withDir("/session", dir), body)
+                val session = createdRes.getOrNull().obj()
+                val serverId = session?.str("id")
+                if (createdRes.isFailure || serverId == null) {
                     delivery?.rejected()
-                    fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.couldNotStartTheOpencodeChat, r.exceptionOrNull())
+                    fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.couldNotStartTheOpencodeChat, createdRes.exceptionOrNull())
                     return@launch
                 }
-                synchronized(created) { created.add(conv.id) }
+                val serverDir = session.str("directory")?.takeIf { it.isNotBlank() } ?: dir
+                adoptSession(conv.id, serverId, updated, serverDir)
+                sid = serverId
+                dir = serverDir
                 if (updated.modelId.isNotBlank()) {
                     val seq = synchronized(modelSyncLock) { modelChangeSeq }
-                    recordSyncedModel(conv.id, updated.modelId, variant, seq)
+                    recordSyncedModel(sid, updated.modelId, variant, seq)
                 }
             } else {
-                running.add(conv.id)
+                running.add(sid)
                 publishConversations()
-                // Wait for any in-flight model switch and ensure OpenCode's session uses the picked model before prompting.
-                synchronized(modelSyncLock) { pendingModelJobs[conv.id] }?.join()
+                // Wait for any in-flight model switch and ensure Kilo's session uses the picked model before prompting.
+                synchronized(modelSyncLock) { pendingModelJobs[sid] }?.join()
                 val wantedModel = updated.modelId
                 val syncSeq = synchronized(modelSyncLock) {
-                    val pending = pendingModels[conv.id]
-                    val synced = syncedModels[conv.id]
+                    val pending = pendingModels[sid]
+                    val synced = syncedModels[sid]
                     val needsSync = wantedModel.isNotBlank() && (
-                        pending != null ||
-                        synced == null ||
-                        synced.modelId != wantedModel ||
-                        synced.variant != variant
+                        pending != null || synced == null ||
+                            synced.modelId != wantedModel || synced.variant != variant
                     )
                     if (needsSync) pending?.seq ?: ++modelChangeSeq else null
                 }
                 if (syncSeq != null && modelRefJson(wantedModel, variant) != null) {
-                    val switched = syncSessionModel(conv.id, wantedModel, variant, syncSeq)
+                    val switched = syncSessionModel(sid, wantedModel, variant, syncSeq)
                     if (switched.isFailure) {
                         delivery?.rejected()
-                    fail(conv.id, msgId, pendingTurn, "Could not switch the model", switched.exceptionOrNull())
+                        fail(sid, msgId, pendingTurn, "Could not switch the model", switched.exceptionOrNull())
                         return@launch
                     }
                 }
             }
-            // project checkpoint (when on): the files right before OpenCode gets the message
-            if (busy || delivery?.immediate == true) ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(AgentKind.KILO_CLI, conv.id, updated.workspaceUri, msgId, text)
-            else ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurn(AgentKind.KILO_CLI, conv.id, updated.workspaceUri, msgId, text)
+
+            // project checkpoint (when on): the files right before Kilo gets the message
+            if (busy || delivery?.immediate == true) ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(AgentKind.KILO_CLI, sid, if (dir.isBlank()) updated.workspaceUri else "file://$dir", msgId, text)
+            else ai.picodev.data.checkpoint.ProjectCheckpoints.beforeTurn(AgentKind.KILO_CLI, sid, if (dir.isBlank()) updated.workspaceUri else "file://$dir", msgId, text)
+
             val files = mutableListOf<JsonObject>()
             val notes = mutableListOf<String>()
             for (a in atts) attachmentPart(a, files, notes)
-            if (delivery?.immediate == true && (delivery.result.isCompleted || attachedId != conv.id ||
-                    store.currentConversation.value?.id != conv.id || activeTurns[conv.id] !== pendingTurn)) {
+            if (delivery?.immediate == true && (delivery.result.isCompleted || attachedId != sid ||
+                    store.currentConversation.value?.id != sid || activeTurns[sid] !== pendingTurn)) {
                 delivery.rejected()
-                fail(conv.id, msgId, pendingTurn, L.queue.unconfirmed, null)
+                fail(sid, msgId, pendingTurn, L.queue.unconfirmed, null)
                 return@launch
             }
-            val promptText = (listOf(text) + notes).filter { it.isNotBlank() }.joinToString("\n\n")
-            // "/name …" picked from the "/" menu: one of OpenCode's commands runs through its command call (OpenCode
-            // stores the command's own prompt as the message, so the typed one is dropped); a skill is attached
+            var promptText = (listOf(text) + notes).filter { it.isNotBlank() }.joinToString("\n\n")
+            // "/name …" picked from the "/" menu: Kilo's root command endpoint blocks for long commands, so expand the
+            // command/skill template locally and send it through prompt_async with our own message id.
             val typed = ai.picodev.data.remote.PromptExpansion.collapse(text).trim()
             val slashName = Regex("^/([A-Za-z0-9_.:-]+)(\\s|$)").find(typed)?.groupValues?.get(1)
             if (slashName != null && slashName in commandNames) {
                 val args = typed.removePrefix("/$slashName").trim()
-                val r = client.post("/session/${conv.id}/command", buildJsonObject {
-                    put("name", slashName)
-                    put("text", (listOf(args) + notes).filter { it.isNotBlank() }.joinToString("\n\n"))
-                    if (files.isNotEmpty()) put("files", JsonArray(files))
-                })
-                if (r.isSuccess) { delivery?.accepted(); onAccepted?.invoke() } else delivery?.rejected()
-                if (r.isFailure) fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.opencodeDidNotRunSlashname(slashName), r.exceptionOrNull())
-                else if (attachedId == conv.id) {
-                    transcript.dropLocal(msgId)
-                    emitNow()
-                }
-                return@launch
+                val template = slashTemplates[slashName]
+                promptText = if (!template.isNullOrBlank()) expandSlashTemplate(template, args, notes)
+                else (listOf("/$slashName $args".trim(), notes.joinToString("\n\n")).filter { it.isNotBlank() }).joinToString("\n\n")
             }
-            val r = client.post("/session/${conv.id}/prompt", buildJsonObject {
-                put("id", msgId)
-                put("text", promptText.ifBlank { "See the attached file." })
-                if (files.isNotEmpty()) put("files", JsonArray(files))
-                if (slashName != null && slashName in skillIds) put("skills", buildJsonArray { add(buildJsonObject { put("id", slashName) }) })
-            })
+            val parts = buildJsonArray {
+                add(buildJsonObject {
+                    put("type", "text")
+                    put("text", promptText.ifBlank { "See the attached file." })
+                })
+                files.forEach { add(it) }
+            }
+            val promptBody = buildJsonObject {
+                put("messageID", msgId)
+                modelRefJson(updated.modelId, variant)?.let { ref ->
+                    put("model", buildJsonObject {
+                        put("providerID", ref.str("providerID") ?: "")
+                        put("modelID", ref.str("id") ?: "")
+                    })
+                }
+                put("agent", effectiveAgent())
+                if (!variant.isNullOrBlank()) put("variant", variant)
+                put("parts", parts)
+            }
+            val r = client.root("POST", withDir("/session/$sid/prompt_async", dir), promptBody)
             if (r.isSuccess) { delivery?.accepted(); onAccepted?.invoke() } else delivery?.rejected()
-            if (r.isFailure) fail(conv.id, msgId, pendingTurn, L.agent.openCodeChatBackend.opencodeDidNotTakeTheMessage, r.exceptionOrNull())
+            if (r.isFailure) fail(sid, msgId, pendingTurn, L.agent.openCodeChatBackend.opencodeDidNotTakeTheMessage, r.exceptionOrNull())
         }
+    }
+
+    private fun adoptSession(oldId: String, serverId: String, conv: Conversation, dir: String?) {
+        if (oldId == serverId) return
+        val workspace = dir?.takeIf { it.isNotBlank() }?.let { "file://$it" } ?: conv.workspaceUri
+        val adopted = conv.copy(id = serverId, sessionId = serverId, workspaceUri = workspace)
+        synchronized(created) {
+            created.remove(oldId)
+            created.add(serverId)
+        }
+        localConversations.remove(oldId)
+        localConversations[serverId] = adopted
+        activeTurns.remove(oldId)?.let { activeTurns[serverId] = it }
+        if (running.remove(oldId)) running.add(serverId)
+        synchronized(modelSyncLock) {
+            pendingModels.remove(oldId)?.let { pendingModels[serverId] = it }
+            syncedModels.remove(oldId)?.let { syncedModels[serverId] = it }
+            pendingModelJobs.remove(oldId)?.let { pendingModelJobs[serverId] = it }
+        }
+        if (store.currentConversation.value?.id == oldId) store.currentConversation.value = adopted
+        if (attachedId == oldId) {
+            attachedId = serverId
+            transcript.sessionId = serverId
+        }
+        store.onThreadMoved(kind, oldId, serverId)
+        publishConversations()
+    }
+
+    private fun expandSlashTemplate(template: String, args: String, notes: List<String>): String {
+        var out = if (template.contains("\$ARGUMENTS")) template.replace("\$ARGUMENTS", args) else template.trimEnd() + if (args.isNotBlank()) "\n\n$args" else ""
+        if (notes.isNotEmpty()) out += "\n\n" + notes.joinToString("\n\n")
+        return out
     }
 
     private fun attachmentPart(a: ChatAttachment, files: MutableList<JsonObject>, notes: MutableList<String>) {
@@ -1144,16 +1202,12 @@ class KiloChatBackend(
             if (a.path.startsWith("/")) notes.add("Attached file: ${a.path}")
             return
         }
-        if (a.isImage || mime.startsWith("image/")) {
-            files.add(buildJsonObject {
-                put("uri", "data:$mime;base64,$b64")
-                put("name", a.name)
-                put("source", buildJsonObject { put("type", "inline") })
-            })
-            return
-        }
-        // other files never come inline any more: they go by path (see AttachedFiles)
-        notes.add("(The attachment ${a.name} could not be sent)")
+        files.add(buildJsonObject {
+            put("type", "file")
+            put("mime", mime)
+            put("filename", a.name)
+            put("url", "data:$mime;base64,$b64")
+        })
     }
 
     private fun fail(id: String, msgId: String, pendingTurn: ActiveTurn?, title: String, e: Throwable?) {
@@ -1173,7 +1227,8 @@ class KiloChatBackend(
     }
 
     /** Stops a chat's turn, open or not. */
-    suspend fun interrupt(id: String): Result<Unit> = client.post("/session/$id/interrupt").map { }
+    suspend fun interrupt(id: String): Result<Unit> =
+        client.root("POST", withDir("/session/$id/abort", directoryFor(id)), JsonObject(emptyMap())).map { }
 
     override suspend fun killRunningCommand(command: RunningCommand): Boolean = withContext(worker) {
         val id = command.conversationId
@@ -1205,14 +1260,14 @@ class KiloChatBackend(
     override fun stopStreaming() {
         val id = store.currentConversation.value?.takeIf { it.agent == AgentKind.KILO_CLI }?.id ?: return
         backendScope.launch {
-            client.post("/session/$id/interrupt").onFailure { _toasts.tryEmit("Could not stop: ${it.message}") }
+            interrupt(id).onFailure { _toasts.tryEmit("Could not stop: ${it.message}") }
         }
     }
 
     override fun deleteConversation(id: String) {
         backendScope.launch {
-            val existed = id in createdSnapshot()
-            val r = if (existed) client.api("DELETE", "/session/$id") else Result.success(JsonNull)
+            val existed = id in createdSnapshot() || lastServerList.any { it.id == id }
+            val r = if (existed) client.root("DELETE", withDir("/session/$id", directoryFor(id))) else Result.success(JsonNull)
             if (r.isFailure) {
                 _toasts.tryEmit("Could not delete the chat: ${r.exceptionOrNull()?.message}")
                 return@launch
@@ -1221,6 +1276,8 @@ class KiloChatBackend(
                 localConversations.remove(id)
                 lastServerList = lastServerList.filter { it.id != id }
                 synchronized(created) { created.remove(id) }
+                activeTurns.remove(id)
+                running.remove(id)
                 synchronized(modelSyncLock) {
                     pendingModelJobs.remove(id)?.cancel()
                     pendingModels.remove(id)
@@ -1232,11 +1289,29 @@ class KiloChatBackend(
         }
     }
 
+    /** Deletes one stored message (Kilo root API); the chat list and later messages stay. */
+    fun deleteMessage(messageId: String) {
+        backendScope.launch(worker) {
+            val sid = attachedId ?: store.currentConversation.value?.id ?: return@launch
+            val r = client.root("DELETE", withDir("/session/$sid/message/$messageId", directoryFor(sid)))
+            if (r.isFailure) {
+                _toasts.tryEmit("Could not delete the message: ${r.exceptionOrNull()?.message}")
+                return@launch
+            }
+            transcript.applyRoot("message.removed", buildJsonObject {
+                put("sessionID", sid)
+                put("messageID", messageId)
+            })
+            emitNow()
+            scheduleRefresh()
+        }
+    }
+
     override fun forkConversation(id: String) {
         backendScope.launch {
-            client.post("/session/$id/fork", buildJsonObject { })
+            client.root("POST", withDir("/session/$id/fork", directoryFor(id)), buildJsonObject { })
                 .onSuccess { res ->
-                    val newId = res.obj().o("data").str("id") ?: res.obj().str("id")
+                    val newId = res.obj()?.str("id")
                     refreshSessions()
                     if (newId != null) selectConversation(newId)
                 }
@@ -1254,35 +1329,7 @@ class KiloChatBackend(
      * first message, no chat context) and saved as the chat's title.
      */
     private fun titleIfMissing(sessionId: String) {
-        val prompts = transcript.userPrompts()
-        if (prompts.size != 1 || !titleChecked.add(sessionId)) return
-        val raw = prompts.first()
-        val typed = ai.picodev.data.remote.PromptExpansion.cleanTitle(raw).trim()
-        val files = ai.picodev.data.files.AttachedFiles.parse(raw).map { it.path.substringAfterLast('/') }
-        val subject = listOfNotNull(
-            typed.takeIf { it.isNotBlank() },
-            files.takeIf { it.isNotEmpty() }?.let { "Attached files: " + it.joinToString(", ") }
-        ).joinToString("\n").take(900)
-        if (subject.isBlank()) return
-        val model = modelRefJson(_selectedModelId.value)
-        backendScope.launch {
-            delay(6_000)
-            val current = client.get("/session/$sessionId").getOrNull().obj().o("data").str("title")
-            if (!current.isNullOrBlank()) return@launch
-            // one stateless call with just this prompt (the chat's own context would be its whole system prompt, tools
-            // and history); an OpenCode without it gets no title rather than that heavy call
-            val text = client.post("/experimental/generate/text", buildJsonObject {
-                put("prompt", "Name this conversation for a list of past chats: reply with a title of three to five words and " +
-                    "nothing else (one line, no quotes, no trailing period). Name the subject; do not answer the request.\n\n" +
-                    "First message:\n$subject")
-                model?.let { put("model", it) }
-            }).getOrNull().obj().o("data").str("text") ?: return@launch
-            val title = ai.picodev.data.remote.PromptExpansion.cleanTitle(text).lines().firstOrNull { it.isNotBlank() }
-                ?.trim()?.trim('"', '\'', '`')?.removeSuffix(".")?.take(60)?.takeIf { it.isNotBlank() } ?: return@launch
-            client.api("PATCH", "/session/$sessionId", buildJsonObject { put("title", title) })
-                .onSuccess { backendScope.launch(worker) { applyTitle(sessionId, title) } }
-                .onFailure { Log.w(TAG, "could not save the title of $sessionId: ${redactSecrets(it.message)}") }
-        }
+        // New root sessions are created with the app-generated title, so no extra title-generation call is needed.
     }
 
     /** A chat's new title, in the list and on the open chat. */
@@ -1295,99 +1342,55 @@ class KiloChatBackend(
 
     fun renameConversation(id: String, title: String) {
         backendScope.launch {
-            client.api("PATCH", "/session/$id", buildJsonObject { put("title", title) })
+            client.root("PATCH", withDir("/session/$id", directoryFor(id)), buildJsonObject { put("title", title) })
                 .onSuccess { refreshSessions() }
                 .onFailure { _toasts.tryEmit("Could not rename: ${it.message}") }
         }
     }
 
-    /** Archives / unarchives a chat (`PATCH /session/{id}` with `archived`); the session.(un)archived event refreshes the list. */
+    /** Archives / unarchives a chat (`PATCH /session/{id}` with `time.archived`). */
     fun setArchived(id: String, archived: Boolean) {
         backendScope.launch {
-            if (id !in createdSnapshot()) return@launch
-            client.api("PATCH", "/session/$id", buildJsonObject { put("archived", archived) })
+            if (id !in createdSnapshot() && lastServerList.none { it.id == id }) return@launch
+            val body = buildJsonObject {
+                put("time", buildJsonObject { put("archived", if (archived) System.currentTimeMillis() else 0L) })
+            }
+            client.root("PATCH", withDir("/session/$id", directoryFor(id)), body)
                 .onSuccess { refreshSessions() }
                 .onFailure { _toasts.tryEmit("Could not ${if (archived) "archive" else "unarchive"} the chat: ${it.message}") }
         }
     }
 
     /** Detached, preview-only read. No shared transcript, selection or loadOlder state. */
+    /** Detached, preview-only read. No shared transcript, selection or loadOlder state. */
     internal suspend fun previewPage(id: String, cursor: String?, detail: String?): Pair<List<ChatMessage>, String?> {
-        var limit = 32
-        val query = cursor?.let { "cursor=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "order=desc"
-        while (true) {
-            val page = try {
-                client.memoryMessages("/session/$id/message?limit=$limit&$query&picodev_preview=1") {}
-            } catch (e: MemoryPageTooLarge) {
-                if (limit == 1) throw e
-                limit /= 2
-                continue
-            }
-            val transcript = OpenCodeTranscript(id)
-            transcript.loadHistory(checkNotNull(page.a("data")).map { checkNotNull(it.obj()) }, active = false)
-            if (detail != null) {
-                val msg = checkNotNull(transcript.messageOfTool(detail))
-                val data = client.messagePage("/session/$id/message/$msg").getOrThrow().first
-                transcript.applyFullMessage(checkNotNull(data.o("data")))
-            }
-            return transcript.toChatMessages(id) to page.o("cursor").str("next")?.takeIf { it.isNotBlank() }
-        }
-    }
-
-    /** Newest page first. Discard each transcript once memory has extracted its text. */
-    internal suspend fun memoryPages(id: String, tailOnly: Boolean, consume: (List<ChatMessage>) -> Boolean) {
-        var limit = if (tailOnly) 32 else 100
-        var carriedBytes = 0L
-        val seen = mutableSetOf<String>()
-        val items = mutableListOf<JsonObject>()
-        var query = "order=desc"
-        while (true) {
-            var pageBytes = 0L
-            val page = try {
-                client.memoryMessages("/session/$id/message?limit=$limit&$query&picodev_preview=1") { pageBytes = it }
-            } catch (e: MemoryPageTooLarge) {
-                if (limit == 1) throw e
-                limit /= 2
-                continue
-            }
-            items.addAll(checkNotNull(page.a("data")).map { checkNotNull(it.obj()) })
-            val next = page.o("cursor").str("next")?.takeIf { it.isNotBlank() }
-            // A page may split a reply. Carry the partial exchange to the next older page.
-            val end = if (tailOnly || next == null) items.size else items.indexOfLast { it.str("type") == "user" } + 1
-            if (end > 0) {
-                val t = OpenCodeTranscript(id)
-                t.loadHistory(items.subList(0, end), active = false)
-                if (consume(t.toChatMessages(id))) return
-                items.subList(0, end).clear()
-                carriedBytes = if (items.isEmpty()) 0 else pageBytes
-            } else {
-                // A single reply can span many pages of tool events.
-                carriedBytes += pageBytes
-                if (carriedBytes > MAX_CHAT_PAGE_BYTES) throw MemoryPageTooLarge()
-            }
-            if (tailOnly || next == null) return
-            check(seen.add(next))
-            query = "cursor=" + java.net.URLEncoder.encode(next, "UTF-8")
-        }
-    }
-
-    /**
-     * Messages of a chat that is not open (export / share from the sidebar). Paged like [reload]: OpenCode rejects a
-     * `limit` above 200. Throws when OpenCode can not be reached or refuses, so callers show the real error.
-     */
-    suspend fun loadMessages(id: String): List<ChatMessage> {
-        val items = mutableListOf<JsonObject>()
-        var body = client.get("/session/$id/message?limit=200&order=desc").getOrThrow().obj()
-        var pages = 0
-        while (true) {
-            val page = body.a("data").orEmpty().mapNotNull { it.obj() }
-            items.addAll(page)
-            val next = body.o("cursor").str("next")
-            if (page.isEmpty() || next.isNullOrBlank() || ++pages >= 10) break
-            body = client.get("/session/$id/message?limit=200&cursor=${java.net.URLEncoder.encode(next, "UTF-8")}").getOrThrow().obj()
-        }
         val t = OpenCodeTranscript(id)
-        t.loadHistory(items, active = false)
+        val items = rootArray(withDir("/session/$id/message?limit=300", directoryFor(id)))
+        t.loadRootHistory(items, active = false)
+        if (detail != null) {
+            val msg = t.messageOfTool(detail)
+            if (msg != null) {
+                client.root("GET", withDir("/session/$id/message/$msg", directoryFor(id))).getOrNull().obj()
+                    ?.let { t.applyRootFullMessage(it) }
+            }
+        }
+        return t.toChatMessages(id) to null
+    }
+
+    /** Newest messages first is not required by the memory extractor; one root read contains the whole window. */
+    internal suspend fun memoryPages(id: String, tailOnly: Boolean, consume: (List<ChatMessage>) -> Boolean) {
+        val limit = if (tailOnly) 100 else 300
+        val items = rootArray(withDir("/session/$id/message?limit=$limit", directoryFor(id)))
+        val t = OpenCodeTranscript(id)
+        t.loadRootHistory(items, active = false)
+        consume(t.toChatMessages(id))
+    }
+
+    /** Messages of a chat that is not open (export / share from the sidebar). */
+    suspend fun loadMessages(id: String): List<ChatMessage> {
+        val items = rootArray(withDir("/session/$id/message?limit=300", directoryFor(id)))
+        val t = OpenCodeTranscript(id)
+        t.loadRootHistory(items, active = false)
         return t.toChatMessages(id)
     }
 
@@ -1494,14 +1497,18 @@ class KiloChatBackend(
     }
 
     fun selectAgent(agentId: String) {
-        _agent.value = agentId
-        if (rememberChoices) prefs.setAgent(agentId)
+        val agent = normalizeAgent(agentId)
+        _agent.value = agent
+        if (rememberChoices) prefs.setAgent(agent)
         val conv = store.currentConversation.value?.takeIf { it.agent == AgentKind.KILO_CLI } ?: return
         if (conv.id !in createdSnapshot()) return
         backendScope.launch {
-            client.post("/session/${conv.id}/agent", buildJsonObject { put("agent", agentId) })
-                .onFailure { _toasts.tryEmit("Could not switch to $agentId: ${it.message}") }
-            client.api("PATCH", "/session/${conv.id}", buildJsonObject { put("permissions", sessionRules(prefs.permissionMode.value, agentId) ?: JsonArray(emptyList())) })
+            // Agent switching is still exposed by the v2 compatibility API; permission rules use the root API.
+            client.post("/session/${conv.id}/agent", buildJsonObject { put("agent", agent) })
+                .onFailure { _toasts.tryEmit("Could not switch to $agent: ${it.message}") }
+            client.root("PATCH", withDir("/session/${conv.id}", directoryFor(conv.id)), buildJsonObject {
+                put("permission", sessionRules(prefs.permissionMode.value, agent) ?: JsonArray(emptyList()))
+            }).onFailure { _toasts.tryEmit("Could not update agent permissions: ${it.message}") }
         }
     }
 
@@ -1510,8 +1517,9 @@ class KiloChatBackend(
         val conv = store.currentConversation.value?.takeIf { it.agent == AgentKind.KILO_CLI } ?: return
         if (conv.id !in createdSnapshot()) return
         backendScope.launch {
-            client.api("PATCH", "/session/${conv.id}", buildJsonObject { put("permissions", sessionRules(mode, _agent.value) ?: JsonArray(emptyList())) })
-                .onFailure { _toasts.tryEmit("Could not change approvals: ${it.message}") }
+            client.root("PATCH", withDir("/session/${conv.id}", directoryFor(conv.id)), buildJsonObject {
+                put("permission", sessionRules(mode, effectiveAgent()) ?: JsonArray(emptyList()))
+            }).onFailure { _toasts.tryEmit("Could not change approvals: ${it.message}") }
         }
     }
 
@@ -1524,13 +1532,15 @@ class KiloChatBackend(
             val sid = perm?.sessionId?.ifBlank { null } ?: attachedId ?: return@launch
             transcript.removePermission(requestId, rejected = decision == "reject")
             emitNow()
-            client.post("/session/$sid/permission/$requestId/reply", buildJsonObject {
-                put("decision", decision)
+            val body = buildJsonObject {
+                put("reply", decision)
                 if (!message.isNullOrBlank()) put("message", message)
-            }).onFailure { e ->
-                _toasts.tryEmit("Could not answer the request: ${e.message}")
-                reload(sid)
             }
+            client.root("POST", withDir("/permission/$requestId/reply", directoryFor(sid)), body)
+                .onFailure { e ->
+                    _toasts.tryEmit("Could not answer the request: ${e.message}")
+                    reload(sid)
+                }
         }
     }
 
@@ -1548,38 +1558,30 @@ class KiloChatBackend(
     fun submitChoices(toolCall: ToolCall, responses: List<AskQuestionResponseItemDto>) {
         backendScope.launch(worker) {
             val form = transcript.pendingForms.values.firstOrNull { OpenCodeTranscript.formToolId(it.id) == toolCall.id } ?: return@launch
-            val answer = buildJsonObject {
-                // the answers come in the order of the questions (two questions may have the same text)
-                val byPosition = responses.size == form.questionKeys.size
-                for ((i, r) in responses.withIndex()) {
-                    if (r.skipped == true) continue
-                    val key = (if (byPosition) form.questionKeys[i] else null) ?: form.keyByPrompt[r.question] ?: continue
-                    val field = form.fields.firstOrNull { it.str("key") == key } ?: continue
-                    val picked = r.selectedOptionIds.orEmpty()
-                    val write = r.writeInResponse?.trim().orEmpty()
-                    when (field.str("type")) {
-                        "multiselect" -> put(key, buildJsonArray {
-                            picked.forEach { add(JsonPrimitive(it)) }
-                            if (write.isNotBlank()) add(JsonPrimitive(write))
-                        })
-                        "boolean" -> picked.firstOrNull()?.let { put(key, it == "true") }
-                        "number", "integer" -> write.toDoubleOrNull()?.let { n ->
-                            if (field.str("type") == "integer") put(key, n.toLong()) else put(key, n)
+            // Root questions want one array of selected/custom labels per question, in question order.
+            val answers = buildJsonArray {
+                form.questionKeys.forEachIndexed { i, key ->
+                    val byPosition = responses.size == form.questionKeys.size
+                    val r = responses.getOrNull(i)?.takeIf { byPosition }
+                        ?: responses.firstOrNull { resp ->
+                            form.fields.firstOrNull { it.str("key") == key }?.let { f ->
+                                f.str("description") == resp.question || f.str("title") == resp.question
+                            } == true
                         }
-                        else -> {
-                            val v = write.ifBlank { picked.joinToString(", ") }
-                            if (v.isNotBlank()) put(key, v)
-                        }
-                    }
+                    val values = mutableListOf<String>()
+                    r?.selectedOptionIds?.let(values::addAll)
+                    r?.writeInResponse?.trim()?.takeIf { it.isNotBlank() }?.let(values::add)
+                    add(JsonArray(values.map { JsonPrimitive(it) }))
                 }
             }
             transcript.removeForm(form.id)
             emitNow()
-            client.post("/session/${form.sessionId}/form/${form.id}/reply", buildJsonObject { put("answer", answer) })
-                .onFailure { e ->
-                    _toasts.tryEmit("Could not send the answer: ${e.message}")
-                    reload(form.sessionId)
-                }
+            client.root("POST", withDir("/question/${form.id}/reply", directoryFor(form.sessionId)), buildJsonObject {
+                put("answers", answers)
+            }).onFailure { e ->
+                _toasts.tryEmit("Could not send the answer: ${e.message}")
+                reload(form.sessionId)
+            }
         }
     }
 
@@ -1588,7 +1590,7 @@ class KiloChatBackend(
             val form = transcript.pendingForms.values.firstOrNull { OpenCodeTranscript.formToolId(it.id) == toolCall.id } ?: return@launch
             transcript.removeForm(form.id)
             emitNow()
-            client.api("DELETE", "/session/${form.sessionId}/form/${form.id}")
+            client.root("POST", withDir("/question/${form.id}/reject", directoryFor(form.sessionId)), JsonObject(emptyMap()))
         }
     }
 
@@ -1694,16 +1696,12 @@ class KiloChatBackend(
     }
 
     private suspend fun revertTo(sid: String, messageId: String, restoreFiles: Boolean): Boolean {
-        val staged = client.post("/session/$sid/revert/stage", buildJsonObject {
+        // Kilo's standard API reverts directly to a message (no staged file restore; restoreFiles is ignored).
+        val r = client.root("POST", withDir("/session/$sid/revert", directoryFor(sid)), buildJsonObject {
             put("messageID", messageId)
-            put("files", restoreFiles)
         })
-        val committed = if (staged.isSuccess) client.post("/session/$sid/revert/commit") else staged
-        committed.onFailure {
-            client.api("DELETE", "/session/$sid/revert")
-            _toasts.tryEmit("Could not go back in the chat: ${it.message}")
-        }
-        return committed.isSuccess
+        r.onFailure { _toasts.tryEmit("Could not go back in the chat: ${it.message}") }
+        return r.isSuccess
     }
 
     private suspend fun withContextMain(block: () -> Unit) = kotlinx.coroutines.withContext(Dispatchers.Main) { block() }
@@ -1713,101 +1711,115 @@ class KiloChatBackend(
     private fun selectedModelOf(id: String): String? =
         if (id == attachedId) _selectedModelId.value else lastServerList.find { it.id == id }?.modelId
 
-    private fun handleEvent(e: JsonObject) {
+    private fun handleEvent(raw: JsonObject) {
+        // Kilo's global stream wraps every event as {"directory","project","payload":{...}}.
+        var e = raw
+        if (e.o("payload") != null) e = e.o("payload")!!
         val type = e.str("type") ?: return
-        val d = e.o("data") ?: JsonObject(emptyMap())
+        if (type == "sync" || type.endsWith(".1") || type == "server.connected" || type == "server.heartbeat") return
+        val d = e.o("properties") ?: e.o("data") ?: JsonObject(emptyMap())
         val sid = d.str("sessionID") ?: d.o("form").str("sessionID")
+
         when (type) {
-            "server.connected" -> return
             "provider.updated", "model.updated" -> refreshModels(delayMs = 200L)
             "agent.updated" -> refreshAgents(delayMs = 200L)
             "skill.updated", "command.updated" -> refreshSlashCommands()
             "session.created", "session.forked", "session.archived", "session.unarchived", "session.moved" -> scheduleRefresh()
             "session.deleted" -> {
-                sid?.let { activeTurns.remove(it) }
+                sid?.let { activeTurns.remove(it); running.remove(it) }
                 scheduleRefresh()
             }
-            "session.execution.started" -> sid?.let {
-                retriesBySession.remove(it)
-                val selected = OpenCodeTranscript.modelRef(d.o("model")) ?: activeTurns[it]?.modelId ?: selectedModelOf(it)
-                activeTurns[it] = ActiveTurn(System.nanoTime(), selected)
-                if (running.add(it)) publishConversations()
-            }
-            "session.step.started" -> sid?.let {
-                val turn = activeTurns.getOrPut(it) { ActiveTurn(System.nanoTime(), selectedModelOf(it)) }
-                OpenCodeTranscript.modelRef(d.o("model"))?.let { model -> turn.stepModelId = model }
-                if (running.add(it)) publishConversations()
-            }
-            "session.compaction.started" -> sid?.let {
-                if (it !in activeTurns) activeTurns[it] = ActiveTurn(System.nanoTime(), selectedModelOf(it))
-                if (running.add(it)) publishConversations()
-            }
-            "session.retry.scheduled" -> if (sid != null && sid != attachedId) {
-                val n = d.long("attempt")?.let { (it - 1).toInt() } ?: ((retriesBySession[sid] ?: 0) + 1)
-                retriesBySession[sid] = n
-                if (n > OpenCodeTranscript.MAX_RETRIES) backendScope.launch { interrupt(sid) }
-            }
-            "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle" ->
-                sid?.let {
-                    store.onTurnEnded(kind, it, type == "session.execution.failed", type == "session.execution.interrupted")
-                    activeTurns.remove(it)
-                    if (running.remove(it)) publishConversations()
-                }
-            "session.renamed" -> {
-                val title = d.str("title")?.let { ai.picodev.data.remote.PromptExpansion.cleanTitle(it) }?.takeIf { it.isNotBlank() }
+            "session.updated" -> {
+                val title = d.o("info").str("title")?.let { ai.picodev.data.remote.PromptExpansion.cleanTitle(it) }?.takeIf { it.isNotBlank() }
                 if (sid != null && title != null) applyTitle(sid, title)
+                scheduleRefresh()
+            }
+            "session.status" -> {
+                val status = d.o("status")?.str("type")
+                if (sid != null) {
+                    when (status) {
+                        "busy", "retry", "scheduled" -> {
+                            if (activeTurns[sid] == null && status == "busy") {
+                                activeTurns[sid] = ActiveTurn(System.nanoTime(), selectedModelOf(sid))
+                            }
+                            running.add(sid)
+                            publishConversations()
+                        }
+                        "idle" -> {
+                            // transcript state is settled by applyRoot; release the queue when the turn really ends
+                            if (sid == attachedId) transcript.applyRoot(type, d)
+                        }
+                    }
+                }
+            }
+            "session.turn.open" -> sid?.let {
+                if (activeTurns[it] == null) activeTurns[it] = ActiveTurn(System.nanoTime(), selectedModelOf(it))
+                running.add(it)
+                publishConversations()
+            }
+            "session.turn.close" -> sid?.let { id ->
+                val reason = d.str("reason")
+                val failed = reason == "error"
+                val stopped = reason == "interrupted"
+                val turn = activeTurns.remove(id)
+                running.remove(id)
+                if (turn != null) store.onTurnEnded(kind, id, failed, stopped)
+                publishConversations()
+                if (id == attachedId) {
+                    transcript.applyRoot(type, d)
+                    emitNow()
+                    if (turn != null) {
+                        onTurnFinished()
+                        backendScope.launch(worker) {
+                            delay(400)
+                            if (attachedId == id && !transcript.isTurnActive) reload(id, latestOnly = true)
+                            scheduleRefresh()
+                        }
+                    }
+                }
+            }
+            "session.idle" -> sid?.let { id ->
+                val turn = activeTurns.remove(id)
+                running.remove(id)
+                if (turn != null) store.onTurnEnded(kind, id, false, false)
+                publishConversations()
+                if (id == attachedId) {
+                    transcript.applyRoot(type, d)
+                    emitNow()
+                    if (turn != null) {
+                        onTurnFinished()
+                        backendScope.launch(worker) {
+                            delay(400)
+                            if (attachedId == id && !transcript.isTurnActive) reload(id, latestOnly = true)
+                            scheduleRefresh()
+                        }
+                    }
+                }
+            }
+            "session.error" -> sid?.let { id ->
+                if (id == attachedId) {
+                    transcript.applyRoot(type, d)
+                    emitNow()
+                }
             }
         }
+
         if (sid == null) return
         if (type !in NON_ACTIVITY_EVENTS) activeTurns[sid]?.lastActivityAt = System.nanoTime()
         if (sid != attachedId) return
-        val changed = transcript.apply(type, d)
-        if (type == "session.execution.started" || type == "session.step.started") startWatchdog(sid)
-        if (type == "session.retry.scheduled" && transcript.retries > OpenCodeTranscript.MAX_RETRIES) {
-            // OpenCode would keep retrying a provider that keeps failing: stop after a few tries and say why
-            val why = transcript.lastRetryError
+        val changed = transcript.applyRoot(type, d)
+        if (type == "session.turn.open") startWatchdog(sid)
+        val retries = transcript.retries
+        if (type == "session.status" && retries > OpenCodeTranscript.MAX_RETRIES) {
             transcript.addError(
                 "Gave up after ${OpenCodeTranscript.MAX_RETRIES} retries",
-                "The provider kept failing" + (if (why.isNotBlank()) ": $why" else ".") + " Try again later or pick another model."
+                "The provider kept failing. Try again later or pick another model."
             )
             transcript.setNotice(null)
             transcript.clearCompacting()
             emitNow()
             backendScope.launch { interrupt(sid) }
             return
-        }
-        when (type) {
-            "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted" -> {
-                emitNow()
-                if (type == "session.execution.succeeded") titleIfMissing(sid)
-                onTurnFinished()
-                // the stored chat is the reference (ids, final texts, usage): reload it once the turn is over
-                val id = sid
-                backendScope.launch(worker) {
-                    delay(400)
-                    if (attachedId == id && !transcript.isTurnActive) reload(id, latestOnly = true)
-                    scheduleRefresh()
-                }
-                return
-            }
-            "session.model.selected" -> OpenCodeTranscript.modelRef(d.o("model"))?.let { model ->
-                val v = normalizeVariant(d.o("model").str("variant"))
-                val adopt = synchronized(modelSyncLock) {
-                    val pending = pendingModels[sid]
-                    if (pending == null || (pending.modelId == model && pending.variant == v)) {
-                        val seq = pending?.seq ?: modelChangeSeq
-                        val prev = syncedModels[sid]
-                        if (prev == null || seq >= prev.seq) syncedModels[sid] = ModelChoice(model, v, seq)
-                        if (pending != null) pendingModels.remove(sid)
-                        true
-                    } else false
-                }
-                if (adopt) {
-                    _selectedModelId.value = model
-                    _variant.value = v
-                }
-            }
-            "session.agent.selected" -> d.str("agent")?.let { _agent.value = it }
         }
         if (changed) emitSoon()
     }
@@ -1861,6 +1873,39 @@ class KiloChatBackend(
         val path = ai.picodev.data.daemon.IdeDaemonManager.activeProject.value?.path.orEmpty()
         return if (path.isBlank()) "" else if (path.startsWith("file://")) path else "file://$path"
     }
+
+    private fun defaultDirectory(): String? =
+        defaultWorkspaceUri().removePrefix("file://").takeIf { it.startsWith("/") }
+
+    private fun normalizeAgent(agentId: String?): String {
+        val id = agentId?.trim().orEmpty()
+        return if (id.isBlank() || id == "build") "code" else id
+    }
+
+    private fun effectiveAgent(): String = teamAgent ?: normalizeAgent(_agent.value)
+
+    private fun directoryFor(id: String): String? {
+        return lastServerList.find { it.id == id }?.workspaceUri?.removePrefix("file://")?.takeIf { it.startsWith("/") }
+            ?: localConversations[id]?.workspaceUri?.removePrefix("file://")?.takeIf { it.startsWith("/") }
+            ?: store.currentConversation.value?.takeIf { it.id == id }?.workspaceUri?.removePrefix("file://")?.takeIf { it.startsWith("/") }
+            ?: defaultDirectory()
+    }
+
+    private fun dirQuery(dir: String?): String {
+        val d = dir?.takeIf { it.isNotBlank() } ?: return ""
+        return "?directory=" + java.net.URLEncoder.encode(d, "UTF-8")
+    }
+
+    private fun withDir(path: String, dir: String?): String {
+        val d = dir?.takeIf { it.isNotBlank() } ?: return path
+        val sep = if (path.contains('?')) '&' else '?'
+        return path + sep + "directory=" + java.net.URLEncoder.encode(d, "UTF-8")
+    }
+
+    private suspend fun rootArray(path: String): List<JsonObject> =
+        (client.root("GET", path).getOrNull() as? JsonArray).orEmpty().mapNotNull { it.obj() }
+
+    // normalizeVariant is the companion function below (OpenCode-compatible "default" handling).
 
     private fun workspacePath(conv: Conversation): String? = conv.workspaceUri.removePrefix("file://").takeIf { it.startsWith("/") }
 

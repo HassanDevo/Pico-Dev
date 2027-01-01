@@ -3393,7 +3393,8 @@ fun ChatScreen(
                                             checkpoint = messageCheckpoints[feedItem.message.id],
                                             onRestoreCheckpoint = { msg ->
                                                 messageCheckpoints[msg.id]?.let { restoreSheetFor = msg to it }
-                                            }
+                                            },
+                                            onDelete = if (isKiloChat) { { msg -> viewModel.deleteMessage(msg.id) } } else null
                                         )
                                     }
                                 }
