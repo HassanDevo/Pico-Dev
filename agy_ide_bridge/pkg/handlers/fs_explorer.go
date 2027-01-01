@@ -48,7 +48,12 @@ func fsResolve(h *Handler, p string) string {
 	case !filepath.IsAbs(p):
 		p = filepath.Join(home, p)
 	}
-	return filepath.Clean(p)
+	p = filepath.Clean(p)
+	// Relative traversal must not escape the user's home folder.
+	if !filepath.IsAbs(strings.TrimSpace(strings.TrimPrefix(p, home))) && !strings.HasPrefix(p, home) {
+		return home
+	}
+	return p
 }
 
 // fsProtected lists folders that must never be deleted, moved or overwritten as a whole.

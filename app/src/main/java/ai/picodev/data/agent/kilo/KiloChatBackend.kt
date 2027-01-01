@@ -1953,6 +1953,10 @@ class KiloChatBackend(
 /** Redacts tokens, API keys and URLs that may appear in exception messages before logging. */
 private fun redactSecrets(text: String?): String? = text
     ?.replace(Regex("(?i)(token|api[_-]?key|password|secret|authorization|bearer)\\s*[:=]\\s*\\S+"), "$1=[REDACTED]")
+    ?.replace(Regex("(?i)bearer\\s+[^\\s]+"), "Bearer [REDACTED]")
+    ?.replace(Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"), "[JWT_REDACTED]")
+    ?.replace(Regex("sk-[A-Za-z0-9_-]{10,}"), "[KEY_REDACTED]")
+    ?.replace(Regex("ghp_[A-Za-z0-9]{20,}"), "[KEY_REDACTED]")
     ?.replace(Regex("https?://[^\\s]+"), "[URL_REDACTED]")
         /** Silence while waiting for the model before the notice shows (the stall timeout itself is user-configurable). */
         private const val STALL_NOTICE_MS = 20_000L
