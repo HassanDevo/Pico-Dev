@@ -1419,7 +1419,7 @@ class KiloChatBackend(
     private suspend fun syncSessionModel(sessionId: String, modelId: String, variant: String?, seq: Long): Result<Unit> {
         val ref = modelRefJson(modelId, variant)
             ?: return Result.failure(IllegalArgumentException("Not an OpenCode model id: $modelId"))
-        return client.post("/session/$sessionId/model", buildJsonObject { put("model", ref) }).map { }.onSuccess {
+        return client.root("POST", withDir("/session/$sessionId/model", directoryFor(sessionId)), buildJsonObject { put("model", ref) }).map { }.onSuccess {
             recordSyncedModel(sessionId, modelId, variant, seq)
         }
     }
@@ -1746,7 +1746,12 @@ class KiloChatBackend(
                             publishConversations()
                         }
                         "idle" -> {
-                            // transcript state is settled by applyRoot; release the queue when the turn really ends
+                            // A status of idle means the turn is finished even if the later session.idle event is missed.
+                            sid?.let { id ->
+                                activeTurns.remove(id)
+                                running.remove(id)
+                                publishConversations()
+                            }
                             if (sid == attachedId) transcript.applyRoot(type, d)
                         }
                     }

@@ -187,7 +187,7 @@ class FreebuffChatBackend(
     // ---- below: only touched on [worker]
     private val worker = Dispatchers.Default.limitedParallelism(1)
     private val transcript = OpenCodeTranscript()
-    private var attachedId: String? = null
+    @Volatile private var attachedId: String? = null
     private var attachmentVersion = 0L
     /** Chats whose last full load stopped at its page limit: their older messages are not in the chat (the prompt list says so). */
     private val olderNotLoaded: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -1817,7 +1817,11 @@ class FreebuffChatBackend(
         }
         if (sid == null) return
         if (type !in NON_ACTIVITY_EVENTS) activeTurns[sid]?.lastActivityAt = System.nanoTime()
-        if (sid != attachedId) return
+        // Self-heal a stale [attachedId]: an event for the chat on screen must not be dropped just because the worker
+        // has not attached the transcript yet (which is what made replies only show up after switching chats).
+        if (attachedId == null && sid == store.currentConversation.value?.id) attachedId = sid
+        if (sid != attachedId && sid != store.currentConversation.value?.id) return
+        if (attachedId == null) attachedId = sid
         val changed = transcript.apply(type, d)
         if (type == "session.execution.started" || type == "session.step.started") startWatchdog(sid)
         if (type == "session.retry.scheduled" && transcript.retries > OpenCodeTranscript.MAX_RETRIES) {
@@ -1889,8 +1893,11 @@ class FreebuffChatBackend(
     private fun emitNow() {
         val id = attachedId ?: return
         val messages = ai.picodev.ui.chat.ChatPerf.emit { transcript.toChatMessages(id) }
-        if (store.currentConversation.value?.id != id) return
+        // Keep the transcript's messages published even while [store.currentConversation] has not caught up to [attachedId]
+        // (a chat switch in progress): the chat screen filters by conversation id, and dropping them here is what made a
+        // reply invisible until the chat was reopened.
         _messages.value = messages
+        if (store.currentConversation.value?.id != id) return
         _pendingPermissions.value = transcript.pendingPermissions.values.toList()
         _isStreaming.value = transcript.isTurnActive
         _queueTurn.value = activeTurns[id]?.takeIf {
