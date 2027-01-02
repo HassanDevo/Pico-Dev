@@ -116,7 +116,10 @@ class KiloBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
         streamClient, url("/commands"), ai.picodev.domain.model.AgentKind.KILO_CLI, chat
     )
 
-    private fun url(path: String) = AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/kilo" + path
+    private fun url(path: String): String {
+        if (path.split('/').any { it == ".." || it == "." }) throw IllegalArgumentException("invalid bridge path")
+        return AuthPreferences.currentBridgeHttpUrl.trimEnd('/') + "/api/kilo" + path
+    }
 
     /** Cold starts of `opencode serve` can take a while on a phone. */
     private val client by lazy { bridge.client.newBuilder().readTimeout(75, TimeUnit.SECONDS).build() }
@@ -173,6 +176,17 @@ class KiloBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
 
     suspend fun get(path: String) = api("GET", path)
 
+    /** One request to Kilo's standard (root) API: `/session`, `/event`, … relayed by the bridge at `/root{path}`. */
+    suspend fun root(method: String, path: String, body: JsonElement? = null): Result<JsonElement> = runCatching {
+        val rb = when {
+            body != null -> OpenCodeJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)
+            method == "POST" || method == "PUT" || method == "PATCH" -> "{}".toRequestBody(jsonType)
+            else -> null
+        }
+        val text = execute(Request.Builder().url(url("/root$path")).method(method, rb).build())
+        if (text.isBlank()) JsonNull else OpenCodeJson.parseToJsonElement(text)
+    }
+
     internal suspend fun memoryMessages(path: String, onRead: (Long) -> Unit): JsonObject =
         client.memoryPage(Request.Builder().url(url("/x$path")).get().build(), OpenCodeJson, onRead)
 
@@ -203,12 +217,19 @@ class KiloBridgeClient(private val bridge: AgyBridgeService = AgyBridgeService.i
      * OpenCode's live events (every session), reconnecting until the collector stops. [onConnected] runs after each
      * (re)connection so the caller can resync what it may have missed.
      */
-    fun events(onConnected: suspend () -> Unit, onDisconnected: (Throwable?) -> Unit): Flow<JsonObject> = flow {
+    fun events(onConnected: suspend () -> Unit, onDisconnected: (Throwable?) -> Unit): Flow<JsonObject> =
+        eventsAt("/x/event", onConnected, onDisconnected)
+
+    /** Kilo's standard global event stream (`GET /global/event` at the server root), wrapped as `{directory,payload}`. */
+    fun rootEvents(onConnected: suspend () -> Unit, onDisconnected: (Throwable?) -> Unit): Flow<JsonObject> =
+        eventsAt("/root/global/event", onConnected, onDisconnected)
+
+    private fun eventsAt(eventPath: String, onConnected: suspend () -> Unit, onDisconnected: (Throwable?) -> Unit): Flow<JsonObject> = flow {
         var backoff = 1_000L
         while (currentCoroutineContext().isActive) {
             var failure: Throwable? = null
             try {
-                val req = Request.Builder().url(url("/x/event")).header("Accept", "text/event-stream").get().build()
+                val req = Request.Builder().url(url(eventPath)).header("Accept", "text/event-stream").get().build()
                 streamClient.newCall(req).execute().use { resp ->
                     if (resp.code == 503 && resp.peekBody(4096).string().contains("\"disabled\":true")) {
                         throw KiloUnavailableException("OpenCode is turned off on the server.", disabled = true)

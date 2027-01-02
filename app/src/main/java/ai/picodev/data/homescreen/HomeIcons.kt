@@ -37,7 +37,9 @@ object HomeIcons {
         AgentKind.OPENCODE -> "OpenCode"
         AgentKind.CODEX -> "Codex"
         AgentKind.LOCAL -> "On-device"
-        AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> "DeepSeek Harness"
+        AgentKind.DSH -> "DeepSeek Harness"
+        AgentKind.KILO_CLI -> "Kilo CLI"
+        AgentKind.FREEBUFF -> "Freebuff"
     }
 
     /** One or two letters for a chat: the first letters of its first two words ("Fix login bug" → "FL"). */

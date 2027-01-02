@@ -276,7 +276,7 @@ class AgyModelService {
                 )
             }
             val rawResponse = res.getOrThrow()
-            Log.d(TAG, "retrieveUserQuotaSummary response: $rawResponse")
+            Log.d(TAG, "retrieveUserQuotaSummary response received")
             val quotaResp = rawResponse.response
             val groupsList = mutableListOf<ModelQuotaGroup>()
 

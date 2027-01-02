@@ -105,6 +105,7 @@ func (m *Manager) ResolveBinary() (string, error) {
 		candidates = append(candidates, p)
 	}
 	candidates = append(candidates,
+		"/data/user/0/ai.picodev/files/usr/bin/kilo",
 		filepath.Join(m.HomeDir, ".kilo", "bin", "kilo"),
 		filepath.Join(m.HomeDir, ".local", "bin", "kilo"),
 		filepath.Join(m.HomeDir, ".bun", "bin", "kilo"),
@@ -162,14 +163,139 @@ func glibcInterp(bin string) bool {
 	return false
 }
 
+// isScriptFile reports whether bin starts with a #! shebang (an npm JS shim rather than a native binary).
+func isScriptFile(bin string) bool {
+	f, err := os.Open(bin)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 2)
+	n, _ := f.Read(buf)
+	return n == 2 && buf[0] == '#' && buf[1] == '!'
+}
+
+// findNode locates a node executable, checking Termux's PREFIX/bin first.
+func findNode(prefix string) string {
+	if prefix != "" {
+		p := filepath.Join(prefix, "bin", "node")
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("node"); err == nil {
+		return p
+	}
+	if fi, err := os.Stat("/data/user/0/ai.picodev/files/usr/bin/node"); err == nil && !fi.IsDir() {
+		return "/data/user/0/ai.picodev/files/usr/bin/node"
+	}
+	return ""
+}
+
+// findNpm locates an npm executable, checking Termux's PREFIX/bin first.
+func findNpm(prefix string) string {
+	if prefix != "" {
+		p := filepath.Join(prefix, "bin", "npm")
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("npm"); err == nil {
+		return p
+	}
+	if fi, err := os.Stat("/data/user/0/ai.picodev/files/usr/bin/npm"); err == nil && !fi.IsDir() {
+		return "/data/user/0/ai.picodev/files/usr/bin/npm"
+	}
+	return ""
+}
+
+// nativeKiloBinary resolves the platform binary behind the npm package's JS shim (bin/kilo).
+//
+// The shim picks the package from os.platform(), which is "android" on Termux, while npm was told --os=linux, so it
+// looks for @kilocode/cli-android-arm64 and fails; even if it found the native ELF, spawn() cannot run it because
+// Android has no glibc loader. Resolve the real package ourselves and let command() start it through the app's
+// glibc loader. The co-located tree-sitter WASMs are passed through KILO_TREE_SITTER_WASM_DIR (as the shim does).
+func nativeKiloBinary(bin string) string {
+	real, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		real = bin
+	}
+	dir := filepath.Dir(real)
+	if fi, err := os.Stat(filepath.Join(dir, ".kilo")); err == nil && !fi.IsDir() {
+		return filepath.Join(dir, ".kilo")
+	}
+	if p := strings.TrimSpace(os.Getenv("KILO_BIN_PATH")); p != "" {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	goos := runtime.GOOS
+	if goos == "android" {
+		goos = "linux"
+	}
+	arch := ""
+	switch runtime.GOARCH {
+	case "arm64":
+		arch = "arm64"
+	case "amd64":
+		arch = "x64"
+	}
+	if arch == "" {
+		return ""
+	}
+	base := "@kilocode/cli-" + goos + "-" + arch
+	names := []string{base}
+	if arch == "x64" {
+		names = append(names, base+"-baseline", base+"-musl", base+"-baseline-musl")
+	} else {
+		names = append(names, base+"-musl")
+	}
+	try := func(root string) string {
+		for _, name := range names {
+			p := filepath.Join(root, "node_modules", filepath.FromSlash(name), "bin", "kilo")
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				return p
+			}
+		}
+		return ""
+	}
+	// npm keeps the optional platform package in the CLI package's own node_modules/@kilocode.
+	if p := try(filepath.Dir(dir)); p != "" {
+		return p
+	}
+	current := dir
+	for i := 0; i < 8; i++ {
+		if p := try(current); p != "" {
+			return p
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return ""
+}
+
 // command builds the exec.Cmd for bin. On Android (Termux) the official OpenCode build needs glibc, which Android
 // does not have: like the app's Claude Code launcher, it is started through the glibc loader the app bundles
 // ($PREFIX/glibc/lib), without termux-exec preloaded (a bionic library cannot load into a glibc process).
 func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exec.Cmd, error) {
 	prefix := m.termuxPrefix()
+	target := bin
+	var extraEnv []string
+	if isScriptFile(bin) {
+		if native := nativeKiloBinary(bin); native != "" {
+			target = native
+			wasmDir := filepath.Join(filepath.Dir(native), "tree-sitter")
+			if fi, err := os.Stat(filepath.Join(wasmDir, "tree-sitter.wasm")); err == nil && !fi.IsDir() {
+				extraEnv = append(extraEnv, "KILO_TREE_SITTER_WASM_DIR="+wasmDir)
+			}
+		}
+	}
 	var cmd *exec.Cmd
 	shim := ""
-	if prefix != "" && glibcInterp(bin) {
+	if prefix != "" && glibcInterp(target) {
 		lib := filepath.Join(prefix, "glibc", "lib")
 		loader := filepath.Join(lib, "ld-linux-aarch64.so.1")
 		if runtime.GOARCH == "amd64" {
@@ -184,18 +310,28 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 		if _, err := os.Stat(loader); err != nil {
 			return nil, fmt.Errorf("kilo needs glibc, but the app's glibc runtime is missing (%s): reopen the app to restore it", loader)
 		}
-		cmd = exec.CommandContext(ctx, loader, append([]string{"--library-path", lib, bin}, args...)...)
+		cmd = exec.CommandContext(ctx, loader, append([]string{"--library-path", lib, target}, args...)...)
+	} else if isScriptFile(target) {
+		// npm-installed CLIs are often `#!/usr/bin/env node` scripts; /usr/bin/env does not exist on Android.
+		nodeBin := findNode(prefix)
+		if nodeBin == "" {
+			return nil, errors.New("Kilo CLI is a Node.js script, but node was not found on this device")
+		}
+		cmd = exec.CommandContext(ctx, nodeBin, append([]string{target}, args...)...)
 	} else {
-		cmd = exec.CommandContext(ctx, bin, args...)
+		cmd = exec.CommandContext(ctx, target, args...)
 	}
 	procgroup.HideConsole(cmd)
-	env := make([]string, 0, len(os.Environ())+5)
+	env := make([]string, 0, len(os.Environ())+6)
 	if shim != "" {
 		env = append(env, "LD_AUDIT="+shim)
 	}
 	hasTmp := false
 	for _, e := range os.Environ() {
 		if prefix != "" && strings.HasPrefix(e, "LD_PRELOAD=") || shim != "" && strings.HasPrefix(e, "LD_AUDIT=") {
+			continue
+		}
+		if strings.HasPrefix(e, "KILO_TREE_SITTER_WASM_DIR=") {
 			continue
 		}
 		if strings.HasPrefix(e, "TMPDIR=") && len(e) > len("TMPDIR=") {
@@ -207,6 +343,7 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 	if !hasTmp && prefix != "" {
 		env = append(env, "TMPDIR="+filepath.Join(prefix, "tmp"))
 	}
+	env = append(env, extraEnv...)
 	cmd.Env = env
 	return cmd, nil
 }
@@ -342,6 +479,7 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		}
 		done := make(chan struct{})
 		m.starting = done
+		m.startErr = nil
 		m.mu.Unlock()
 
 		err := m.start()
@@ -422,7 +560,8 @@ func (m *Manager) start() error {
 			return fmt.Errorf("kilo exited while starting: %s", strings.Join(m.recentLogs(6), " | "))
 		default:
 		}
-		req, rerr := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/info", nil)
+		// Kilo's readiness endpoint is /api/health (unlike OpenCode it has no /api/info; that route 404s).
+		req, rerr := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/health", nil)
 		if rerr != nil {
 			time.Sleep(300 * time.Millisecond)
 			continue
@@ -527,13 +666,16 @@ func (m *Manager) Call(ctx context.Context, method, path string, body interface{
 //	GET  /api/kilo/cli/job; POST /api/kilo/cli/{install|update}   install or update OpenCode (~/.kilo/bin)
 //	POST /api/kilo/custom-providers/fetch-models   {"kind","base_url","api_key"|"id"} → an endpoint's models and what each can do
 //	*    /api/kilo/x/{path}           relayed to OpenCode's /api/{path} (SSE included: /x/event)
+//	*    /api/kilo/root/{path}        relayed to OpenCode's standard API at the server root (e.g. /root/session, /root/event)
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/kilo")
 	switch {
 	case path == "/commands" && r.Method == http.MethodGet:
 		m.commands.ServeHTTP(w, r)
 	case path == "/x" || strings.HasPrefix(path, "/x/"):
-		m.proxy(w, r, strings.TrimPrefix(path, "/x"))
+		m.proxy(w, r, strings.TrimPrefix(path, "/x"), false)
+	case path == "/root" || strings.HasPrefix(path, "/root/"):
+		m.proxy(w, r, strings.TrimPrefix(path, "/root"), true)
 	case path == "/status" && r.Method == http.MethodGet:
 		m.handleStatus(w, r)
 	case path == "/web" && r.Method == http.MethodPost:
@@ -577,7 +719,11 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 	bin, err := m.ResolveBinary()
 	if err != nil {
 		resp["installed"] = false
-		resp["error"] = err.Error()
+		if !errors.Is(err, errNotInstalled) {
+			resp["error"] = err.Error()
+		}
+		resp["running"] = false
+		resp["starting"] = false
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -603,8 +749,12 @@ func (m *Manager) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 // proxy relays one request to the OpenCode server, adding its password. Streams (the event stream) are flushed as
 // they come.
-func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
+func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string, root bool) {
 	// Prevent path traversal / escape from /api: clean and reject any ".." segment.
+	if strings.Contains(rest, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"success": false, "error": "invalid path"})
+		return
+	}
 	cleaned := path.Clean("/" + strings.TrimPrefix(rest, "/"))
 	if cleaned == "/" {
 		cleaned = ""
@@ -620,13 +770,17 @@ func (m *Manager) proxy(w http.ResponseWriter, r *http.Request, rest string) {
 	}
 	base, password := m.target()
 	// the app's chat screen asks for previews of big tool outputs in a message list (messages_preview.go): the
-	// parameter is the bridge's, OpenCode never sees it
-	previews := r.Method == http.MethodGet && messageListPath.MatchString(rest) && r.URL.Query().Get("picodev_preview") == "1"
+	// parameter is the bridge's, OpenCode never sees it (v2 preview parsing only; root answers a bare array)
+	previews := !root && r.Method == http.MethodGet && messageListPath.MatchString(rest) && r.URL.Query().Get("picodev_preview") == "1"
+	apiPrefix := "/api"
+	if root {
+		apiPrefix = ""
+	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = base.Scheme
 			pr.Out.URL.Host = base.Host
-			pr.Out.URL.Path = "/api" + rest
+			pr.Out.URL.Path = apiPrefix + rest
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = base.Host
 			if previews {

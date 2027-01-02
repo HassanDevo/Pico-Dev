@@ -60,6 +60,7 @@ internal fun ChatHeader(
     canChooseProject: Boolean,
     pinTarget: Conversation?,
     menuTarget: Conversation?,
+    folderDraft: Conversation? = null,
     agents: List<AgentStatusEntry>,
     showStatus: Boolean,
     awakeReasons: List<String>?,
@@ -168,8 +169,18 @@ internal fun ChatHeader(
         )
         ChatHeaderActionsMenu(
             anchor = more, conv = menuTarget, expanded = menuOpen, onDismiss = { menuOpen = false },
-            singleAction = menuTarget == null && hidden.size == 1 && !compactActions,
+            singleAction = menuTarget == null && folderDraft == null && hidden.size == 1 && !compactActions,
             globalActions = {
+                val folders = ai.picodev.ui.drawer.LocalFolderActions.current
+                if (folderDraft != null && folders != null) {
+                    val book by folders.controller.book.collectAsState()
+                    val assigned = book.index.folder(folderDraft.agent, folderDraft.id)
+                    val name = book.index.byId[assigned]?.name ?: L.drawer.chatHistoryDrawer.general
+                    ChatMenuRow(L.folders.draftFolder(name), Icons.Outlined.FolderOpen) {
+                        menuOpen = false
+                        folders.pick(folderDraft)
+                    }
+                }
                 hidden.forEach { id ->
                     ChatMenuRow(label(id), shortcutIcon(id)) {
                         menuOpen = false

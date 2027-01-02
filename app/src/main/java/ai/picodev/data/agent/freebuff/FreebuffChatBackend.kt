@@ -123,6 +123,10 @@ class FreebuffChatBackend(
     /** The bridge's last status answer (version, binary, error). */
     val status: StateFlow<FreebuffStatus?> = _status.asStateFlow()
 
+    private val _auth = MutableStateFlow<FreebuffAuthStatus?>(null)
+    /** Real Freebuff free-account sign-in state (browser/device flow). */
+    val auth: StateFlow<FreebuffAuthStatus?> = _auth.asStateFlow()
+
     private val _allModels = MutableStateFlow<List<AiModel>>(emptyList())
     /** Every model OpenCode offers, including the ones turned off in Settings → OpenCode → Providers. */
     val allModels: StateFlow<List<AiModel>> = _allModels.asStateFlow()
@@ -183,7 +187,7 @@ class FreebuffChatBackend(
     // ---- below: only touched on [worker]
     private val worker = Dispatchers.Default.limitedParallelism(1)
     private val transcript = OpenCodeTranscript()
-    private var attachedId: String? = null
+    @Volatile private var attachedId: String? = null
     private var attachmentVersion = 0L
     /** Chats whose last full load stopped at its page limit: their older messages are not in the chat (the prompt list says so). */
     private val olderNotLoaded: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -476,7 +480,14 @@ class FreebuffChatBackend(
         result
             .onSuccess { st ->
                 _status.value = st
-                _state.value = if (st.installed) FreebuffState.READY else FreebuffState.NOT_INSTALLED
+                _state.value = when {
+                    !st.installed -> FreebuffState.NOT_INSTALLED
+                    !st.error.isNullOrBlank() && !st.running && !st.starting -> FreebuffState.ERROR
+                    else -> FreebuffState.READY
+                }
+                if (st.installed && _auth.value?.signedIn != true) {
+                    client.authStatus().onSuccess { _auth.value = it }
+                }
             }
             .onFailure { e ->
                 _state.value = when {
@@ -491,7 +502,7 @@ class FreebuffChatBackend(
 
     suspend fun uninstallInfo(): Result<ai.picodev.ui.agents.AgentUninstallInfo> = client.uninstallInfo()
 
-    /** Installs ("install"), updates ("update"), or uninstalls ("uninstall") OpenCode on the server and follows the job's log. */
+    /** Installs ("install"), updates ("update"), or uninstalls ("uninstall") Freebuff on the server and follows the job's log. */
     fun startCliJob(action: String, deleteData: Boolean = false): kotlinx.coroutines.Job {
         return backendScope.launch {
             client.startCliJob(action, deleteData)
@@ -504,18 +515,17 @@ class FreebuffChatBackend(
                         if (!j.running) {
                             val ok = j.exit_code == 0
                             _toasts.tryEmit(
-                                if (!ok) "OpenCode $action failed"
+                                if (!ok) "Freebuff $action failed"
                                 else when (action) {
-                                    "install" -> "OpenCode installed"
-                                    "uninstall" -> "OpenCode uninstalled"
-                                    else -> "OpenCode is up to date"
+                                    "install" -> "Freebuff installed"
+                                    "uninstall" -> "Freebuff uninstalled"
+                                    else -> "Freebuff is up to date"
                                 }
                             )
                             refreshStatus()
                             if (ok) {
-                                // syncs or removes `$PREFIX/bin/opencode` right away, not only after the next restart
-                                ai.picodev.data.local.LocalEnvironmentManager.ensureOpenCodeWrapper(application)
                                 if (action == "uninstall") {
+                                    _auth.value = null
                                     _allModels.value = emptyList()
                                     _availableModels.value = emptyList()
                                     _providers.value = emptyList()
@@ -536,6 +546,53 @@ class FreebuffChatBackend(
         }
     }
 
+    // ---- Freebuff account sign-in
+
+    /** Reads the real sign-in state from the helper (signed in, pending browser link, or signed out). */
+    suspend fun refreshAuth(): Result<FreebuffAuthStatus> {
+        val r = client.authStatus()
+        r.onSuccess { _auth.value = it }
+        return r
+    }
+
+    /** Starts a browser/device sign-in and keeps the pending login link in [auth]. */
+    fun startAuth(): kotlinx.coroutines.Job {
+        return backendScope.launch {
+            var result = client.authStart()
+            if (result.isFailure && result.exceptionOrNull()?.let { e ->
+                    val m = e.message.orEmpty()
+                    m.contains("fetch failed", true) || m.contains("ECONN", true) || m.contains("ENOTFOUND", true)
+                } == true
+            ) {
+                // A short network blip should not stop the user: try once more before reporting it.
+                delay(1_200)
+                result = client.authStart()
+            }
+            result
+                .onSuccess { _auth.value = it }
+                .onFailure {
+                    val raw = it.message.orEmpty()
+                    val msg = if (raw.contains("fetch failed", true) || raw.contains("ECONN", true) || raw.contains("ENOTFOUND", true))
+                        "Could not reach Freebuff. Check your internet connection and try again."
+                    else raw.ifBlank { "Could not start Freebuff sign-in" }
+                    _auth.value = FreebuffAuthStatus(error = msg)
+                    _toasts.tryEmit(msg)
+                }
+        }
+    }
+
+    /** Signs out of Freebuff on this device (clears the saved free-account token). */
+    fun logout() {
+        backendScope.launch {
+            client.authLogout()
+                .onSuccess {
+                    _auth.value = FreebuffAuthStatus(signedIn = false)
+                    _toasts.tryEmit("Signed out of Freebuff")
+                }
+                .onFailure { _toasts.tryEmit(it.message ?: "Could not sign out of Freebuff") }
+        }
+    }
+
     /** Picks up a job that is still running (the settings page was reopened). */
     fun refreshCliJob() {
         backendScope.launch { client.cliJob().getOrNull()?.let { _cliJob.value = it } }
@@ -546,6 +603,7 @@ class FreebuffChatBackend(
             val r = client.restart()
             refreshStatus()
             refreshModels()
+            refreshAuth()
             onDone(r.exceptionOrNull()?.message)
         }
     }
@@ -1001,7 +1059,7 @@ class FreebuffChatBackend(
         val conv = store.currentConversation.value ?: return null
         if (conv.agent != AgentKind.FREEBUFF) return null
         if (_state.value.isBlocking) {
-            _toasts.tryEmit("OpenCode is not available: ${_state.value.label}. Check Settings → OpenCode.")
+            _toasts.tryEmit("Freebuff is not available: ${_state.value.label}. Check Settings → Freebuff.")
             return null
         }
         if (delivery == null) store.attachments.value = emptyList()
@@ -1235,7 +1293,7 @@ class FreebuffChatBackend(
         backendScope.launch {
             client.post("/session/$id/fork", buildJsonObject { })
                 .onSuccess { res ->
-                    val newId = res.obj().o("data").str("id") ?: res.obj().str("id")
+                    val newId = res.obj()?.o("data")?.str("id") ?: res.obj()?.str("id")
                     refreshSessions()
                     if (newId != null) selectConversation(newId)
                 }
@@ -1266,7 +1324,7 @@ class FreebuffChatBackend(
         val model = modelRefJson(_selectedModelId.value)
         backendScope.launch {
             delay(6_000)
-            val current = client.get("/session/$sessionId").getOrNull().obj().o("data").str("title")
+            val current = client.get("/session/$sessionId").getOrNull()?.obj()?.o("data")?.str("title")
             if (!current.isNullOrBlank()) return@launch
             // one stateless call with just this prompt (the chat's own context would be its whole system prompt, tools
             // and history); an OpenCode without it gets no title rather than that heavy call
@@ -1275,7 +1333,7 @@ class FreebuffChatBackend(
                     "nothing else (one line, no quotes, no trailing period). Name the subject; do not answer the request.\n\n" +
                     "First message:\n$subject")
                 model?.let { put("model", it) }
-            }).getOrNull().obj().o("data").str("text") ?: return@launch
+            }).getOrNull()?.obj()?.o("data")?.str("text") ?: return@launch
             val title = ai.picodev.data.remote.PromptExpansion.cleanTitle(text).lines().firstOrNull { it.isNotBlank() }
                 ?.trim()?.trim('"', '\'', '`')?.removeSuffix(".")?.take(60)?.takeIf { it.isNotBlank() } ?: return@launch
             client.api("PATCH", "/session/$sessionId", buildJsonObject { put("title", title) })
@@ -1759,6 +1817,11 @@ class FreebuffChatBackend(
         }
         if (sid == null) return
         if (type !in NON_ACTIVITY_EVENTS) activeTurns[sid]?.lastActivityAt = System.nanoTime()
+        // Self-heal a stale [attachedId]: an event for the chat on screen must not be dropped just because the worker
+        // has not attached the transcript yet (which is what made replies only show up after switching chats).
+        if (attachedId != sid && (attachedId == null || store.currentConversation.value?.id == sid)) {
+            attachTranscript(sid)
+        }
         if (sid != attachedId) return
         val changed = transcript.apply(type, d)
         if (type == "session.execution.started" || type == "session.step.started") startWatchdog(sid)
@@ -1831,7 +1894,9 @@ class FreebuffChatBackend(
     private fun emitNow() {
         val id = attachedId ?: return
         val messages = ai.picodev.ui.chat.ChatPerf.emit { transcript.toChatMessages(id) }
-        if (store.currentConversation.value?.id != id) return
+        // Keep the transcript's messages published even while [store.currentConversation] has not caught up to [attachedId]
+        // (a chat switch in progress): the chat screen filters by conversation id, and dropping them here is what made a
+        // reply invisible until the chat was reopened.
         _messages.value = messages
         _pendingPermissions.value = transcript.pendingPermissions.values.toList()
         _isStreaming.value = transcript.isTurnActive
@@ -1901,6 +1966,10 @@ class FreebuffChatBackend(
 /** Redacts tokens, API keys and URLs that may appear in exception messages before logging. */
 private fun redactSecrets(text: String?): String? = text
     ?.replace(Regex("(?i)(token|api[_-]?key|password|secret|authorization|bearer)\\s*[:=]\\s*\\S+"), "$1=[REDACTED]")
+    ?.replace(Regex("(?i)bearer\\s+[^\\s]+"), "Bearer [REDACTED]")
+    ?.replace(Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+"), "[JWT_REDACTED]")
+    ?.replace(Regex("sk-[A-Za-z0-9_-]{10,}"), "[KEY_REDACTED]")
+    ?.replace(Regex("ghp_[A-Za-z0-9]{20,}"), "[KEY_REDACTED]")
     ?.replace(Regex("https?://[^\\s]+"), "[URL_REDACTED]")
         /** Silence while waiting for the model before the notice shows (the stall timeout itself is user-configurable). */
         private const val STALL_NOTICE_MS = 20_000L

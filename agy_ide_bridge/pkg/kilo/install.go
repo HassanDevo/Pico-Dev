@@ -20,9 +20,8 @@ import (
 	"gemini-server/pkg/procgroup"
 )
 
-// Installing OpenCode from the app. The official v2 installer (https://kilo.ai/v2/install) downloads the npm
-// package @kilo/cli-<target> and puts its binary in ~/.kilo/bin; this does the same in Go, so it also works
-// on Termux (no bash script assumptions) and the sha512 of the download is checked against the registry's.
+// Installing Kilo CLI from the app: the npm package @kilocode/cli (with its linux-arm64 native binary) is
+// installed globally, with the official installer (https://kilo.ai/v2/install) as a fallback.
 
 // The package's binary is copied straight to disk. A tar header can declare an arbitrarily large size inside a small
 // gzip stream, so the copy is capped: 2 GB leaves ample headroom above the real binary (~255 MB) while turning a
@@ -32,6 +31,16 @@ const maxBinaryBytes = 2 << 30
 const latestURL = "https://kilo.ai/update/api/latest/cli/npm"
 
 // installJob is the one install / update that can run at a time; the app polls it.
+// logWriter forwards installer output into an install job's log.
+type logWriter struct{ j *installJob }
+
+func (w *logWriter) Write(p []byte) (int, error) {
+	if w.j != nil {
+		w.j.logf("%s", strings.TrimRight(string(p), "\n"))
+	}
+	return len(p), nil
+}
+
 type installJob struct {
 	mu       sync.Mutex
 	Kind     string
@@ -53,8 +62,8 @@ func (j *installJob) snapshot() map[string]interface{} {
 	return map[string]interface{}{"kind": j.Kind, "running": j.Running, "exit_code": j.ExitCode, "log": j.Log.String(), "started": j.Started}
 }
 
-// installTarget is OpenCode's platform name (linux-arm64, linux-x64-baseline, linux-x64-musl…). Termux gets the glibc
-// build: the bridge starts it through the app's bundled glibc loader.
+// installTarget returns the platform tag passed to npm (linux-arm64, linux-x64-baseline, linux-x64-musl…). Termux
+// gets the glibc build: the bridge starts it through the app's bundled glibc loader.
 func installTarget() (string, error) {
 	var arch string
 	switch runtime.GOARCH {
@@ -63,14 +72,14 @@ func installTarget() (string, error) {
 	case "amd64":
 		arch = "x64"
 	default:
-		return "", fmt.Errorf("OpenCode has no build for %s", runtime.GOARCH)
+		return "", fmt.Errorf("Kilo CLI has no build for %s", runtime.GOARCH)
 	}
 	switch runtime.GOOS {
 	case "linux", "android":
 	case "darwin":
 		return "darwin-" + arch, nil
 	default:
-		return "", fmt.Errorf("installing OpenCode from the app is not supported on %s", runtime.GOOS)
+		return "", fmt.Errorf("installing Kilo CLI from the app is not supported on %s", runtime.GOOS)
 	}
 	target := "linux-" + arch
 	if arch == "x64" {
@@ -109,7 +118,7 @@ func getJSON(ctx context.Context, u string, out interface{}) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
 }
 
-// CheckRelease reports the installed and latest OpenCode versions (metadata only).
+// CheckRelease reports the installed Kilo CLI version (the runtime is installed by npm on demand).
 func (m *Manager) CheckRelease(ctx context.Context) cliutil.Release {
 	bin, err := m.ResolveBinary()
 	if err != nil {
@@ -119,17 +128,24 @@ func (m *Manager) CheckRelease(ctx context.Context) cliutil.Release {
 	return cliutil.Release{State: "installed", Current: m.Version(bin)}
 }
 
-// install downloads the latest OpenCode into ~/.kilo/bin (an update replaces the binary; a running server is
-// restarted on the next request).
+// install installs or updates the latest Kilo CLI with npm (a running server is restarted on the next request).
 func (m *Manager) install(ctx context.Context, j *installJob, update bool) error {
 	// Verify nodejs and npm first.
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
-		return errors.New("Node.js is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		if _, err2 := os.Stat("/data/user/0/ai.picodev/files/usr/bin/node"); err2 == nil {
+			nodeBin = "/data/user/0/ai.picodev/files/usr/bin/node"
+		} else {
+			return errors.New("Node.js is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		}
 	}
 	npmBin, err := exec.LookPath("npm")
 	if err != nil {
-		return errors.New("npm is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		if _, err2 := os.Stat("/data/user/0/ai.picodev/files/usr/bin/npm"); err2 == nil {
+			npmBin = "/data/user/0/ai.picodev/files/usr/bin/npm"
+		} else {
+			return errors.New("npm is not installed. Install it (pkg install nodejs) before installing Kilo CLI.")
+		}
 	}
 	out, _ := exec.Command(nodeBin, "--version").CombinedOutput()
 	j.logf("Node.js: %s", strings.TrimSpace(string(out)))
@@ -145,7 +161,7 @@ func (m *Manager) install(ctx context.Context, j *installJob, update bool) error
 	}
 
 	j.logf("Installing @kilocode/cli globally with npm…")
-	cmd := exec.CommandContext(ctx, npmBin, "install", "-g", "@kilocode/cli")
+	cmd := exec.CommandContext(ctx, npmBin, "install", "-g", "@kilocode/cli", "--force", "--os=linux")
 	procgroup.HideConsole(cmd)
 	cmd.Env = os.Environ()
 	stdout, err := cmd.StdoutPipe()
@@ -162,7 +178,32 @@ func (m *Manager) install(ctx context.Context, j *installJob, update bool) error
 		j.logf("%s", scanner.Text())
 	}
 	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("npm install failed: %w", err)
+		j.logf("npm install failed: %v; falling back to official installer…", err)
+		// fallback: curl -fsSL https://kilo.ai/v2/install | bash
+		curlBin, err2 := exec.LookPath("curl")
+		if err2 != nil {
+			return fmt.Errorf("npm install failed: %w", err)
+		}
+		bashBin, err2 := exec.LookPath("bash")
+		if err2 != nil {
+			bashBin = "sh"
+		}
+		curlCmd := exec.CommandContext(ctx, curlBin, "-fsSL", "https://kilo.ai/v2/install")
+		bashCmd := exec.CommandContext(ctx, bashBin)
+		bashCmd.Stdin, _ = curlCmd.StdoutPipe()
+		bashCmd.Stdout = &logWriter{j: j}
+		bashCmd.Stderr = bashCmd.Stdout
+		if err := curlCmd.Start(); err != nil {
+			return fmt.Errorf("curl failed: %w", err)
+		}
+		if err := bashCmd.Start(); err != nil {
+			return fmt.Errorf("bash failed: %w", err)
+		}
+		if err := bashCmd.Wait(); err != nil {
+			_ = curlCmd.Wait()
+			return fmt.Errorf("official installer failed: %w", err)
+		}
+		_ = curlCmd.Wait()
 	}
 	m.verMu.Lock()
 	m.version = ""
@@ -215,7 +256,7 @@ func (m *Manager) handleInstall(w http.ResponseWriter, r *http.Request, action s
 		}
 		info, _, _ := m.uninstallTargets()
 		if !info.Installed {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "OpenCode is not installed"})
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error": "Kilo CLI is not installed"})
 			return
 		}
 		if !info.CanUninstall {
@@ -259,6 +300,34 @@ func (m *Manager) handleInstall(w http.ResponseWriter, r *http.Request, action s
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "job": nj.snapshot()})
 }
 
+// npmPackageDir returns the npm package directory (@kilocode/cli) that bin belongs to, or "" when bin is not an
+// npm-global install. Termux links $PREFIX/bin/kilo -> $PREFIX/lib/node_modules/@kilocode/cli/bin/kilo.
+func npmPackageDir(bin string) string {
+	if bin == "" {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		real = bin
+	}
+	for _, p := range []string{bin, real} {
+		cur := filepath.Dir(filepath.Clean(p))
+		for i := 0; i < 8; i++ {
+			if filepath.Base(cur) == "cli" &&
+				filepath.Base(filepath.Dir(cur)) == "@kilocode" &&
+				filepath.Base(filepath.Dir(filepath.Dir(cur))) == "node_modules" {
+				return cur
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	return ""
+}
+
 const openCodeWrapperMarker = "# OpenCode launcher written by Pico Dev"
 
 func (m *Manager) xdgDir(envName string, fallbackParts ...string) string {
@@ -273,7 +342,7 @@ func (m *Manager) xdgDir(envName string, fallbackParts ...string) string {
 func (m *Manager) uninstallTargets() (info cliutil.UninstallInfo, binPaths []string, dataPaths []string) {
 	prefix := m.termuxPrefix()
 	installDir := m.installDir()
-	openCodeHome := filepath.Join(m.HomeDir, ".kilo")
+	kiloHome := filepath.Join(m.HomeDir, ".kilo")
 	localBin := filepath.Join(m.HomeDir, ".local", "bin", "kilo")
 
 	rawData := []string{
@@ -286,9 +355,9 @@ func (m *Manager) uninstallTargets() (info cliutil.UninstallInfo, binPaths []str
 	dataPaths = cliutil.DedupExisting(rawData)
 	dataBytes := cliutil.TotalSize(dataPaths)
 	// Include any extra non-bin files inside ~/.kilo in data_bytes if present.
-	if extra := cliutil.PathSizeExcluding(openCodeHome, installDir); extra > 0 {
+	if extra := cliutil.PathSizeExcluding(kiloHome, installDir); extra > 0 {
 		dataBytes += extra
-		dataPaths = append(dataPaths, openCodeHome)
+		dataPaths = append(dataPaths, kiloHome)
 	}
 
 	info = cliutil.UninstallInfo{
@@ -302,7 +371,7 @@ func (m *Manager) uninstallTargets() (info cliutil.UninstallInfo, binPaths []str
 	if err != nil {
 		info.Installed = false
 		info.CanUninstall = false
-		info.Reason = "OpenCode is not installed."
+		info.Reason = "Kilo CLI is not installed."
 		return info, nil, dataPaths
 	}
 
@@ -311,23 +380,30 @@ func (m *Manager) uninstallTargets() (info cliutil.UninstallInfo, binPaths []str
 	if rerr != nil {
 		real = bin
 	}
+	pkgDir := npmPackageDir(bin)
 	wrapper := ""
 	if prefix != "" {
 		wrapper = filepath.Join(prefix, "bin", "kilo")
 	}
 	isOurWrapper := wrapper != "" && cliutil.SamePath(bin, wrapper) && cliutil.FileContains(wrapper, openCodeWrapperMarker, 16<<10)
-	managed := cliutil.IsUnder(bin, installDir) ||
+	// An npm global install is managed (Termux: $PREFIX/bin/kilo -> $PREFIX/lib/node_modules/@kilocode/cli), as are
+	// the official installer's ~/.kilo/bin/kilo and a wrapper written by the app.
+	managed := pkgDir != "" ||
+		cliutil.IsUnder(bin, installDir) ||
 		cliutil.IsUnder(real, installDir) ||
 		cliutil.SamePath(bin, localBin) ||
 		isOurWrapper
 
 	if !managed {
 		info.CanUninstall = false
-		info.Reason = fmt.Sprintf("OpenCode is installed externally at %s; remove it using the tool that installed it.", bin)
+		info.Reason = fmt.Sprintf("Kilo CLI is installed externally at %s; remove it using the tool that installed it.", bin)
 		return info, nil, dataPaths
 	}
 
 	var rawBins []string
+	if pkgDir != "" {
+		rawBins = append(rawBins, pkgDir)
+	}
 	defaultBin := filepath.Join(installDir, "kilo")
 	if cliutil.Exists(defaultBin) {
 		rawBins = append(rawBins, defaultBin)
@@ -336,14 +412,16 @@ func (m *Manager) uninstallTargets() (info cliutil.UninstallInfo, binPaths []str
 		rawBins = append(rawBins, bin)
 	}
 	// Clean up any partial download/temp files in ~/.kilo/bin.
-	if entries, err := os.ReadDir(installDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			n := e.Name()
-			if n == "kilo.new" || (strings.HasPrefix(n, ".download-") && strings.HasSuffix(n, ".tgz")) {
-				rawBins = append(rawBins, filepath.Join(installDir, n))
+	if pkgDir == "" {
+		if entries, err := os.ReadDir(installDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				n := e.Name()
+				if n == "kilo.new" || (strings.HasPrefix(n, ".download-") && strings.HasSuffix(n, ".tgz")) {
+					rawBins = append(rawBins, filepath.Join(installDir, n))
+				}
 			}
 		}
 	}
@@ -379,7 +457,7 @@ func (m *Manager) stopDetachedService(j *installJob) {
 	if err != nil || !strings.Contains(strings.ToLower(string(cmdBytes)), "kilo") {
 		return
 	}
-	j.logf("Stopping background OpenCode terminal service (PID %d)…", svc.PID)
+	j.logf("Stopping background Kilo CLI terminal service (PID %d)…", svc.PID)
 	procgroup.Terminate(svc.PID, false)
 	if p, err := os.FindProcess(svc.PID); err == nil {
 		_ = p.Signal(os.Interrupt)
@@ -397,16 +475,38 @@ func (m *Manager) stopDetachedService(j *installJob) {
 func (m *Manager) uninstall(j *installJob, deleteData bool) error {
 	info, binPaths, dataPaths := m.uninstallTargets()
 	if !info.Installed {
-		return errors.New("OpenCode is not installed")
+		return errors.New("Kilo CLI is not installed")
 	}
 	if !info.CanUninstall {
 		return errors.New(info.Reason)
 	}
 	prefix := m.termuxPrefix()
 
-	j.logf("Stopping OpenCode server…")
+	j.logf("Stopping Kilo CLI server…")
 	m.Stop()
 	m.stopDetachedService(j)
+
+	// npm global installs are removed with npm first (it also drops the $PREFIX/bin/kilo link); the leftover
+	// files are removed below if npm is missing or fails.
+	if bin, berr := m.ResolveBinary(); berr == nil {
+		if pkgDir := npmPackageDir(bin); pkgDir != "" {
+			if npm := findNpm(prefix); npm != "" {
+				j.logf("Removing the npm package @kilocode/cli…")
+				cmd := exec.Command(npm, "uninstall", "-g", "@kilocode/cli")
+				procgroup.HideConsole(cmd)
+				cmd.Env = os.Environ()
+				out, err := cmd.CombinedOutput()
+				for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+					if strings.TrimSpace(line) != "" {
+						j.logf("%s", line)
+					}
+				}
+				if err != nil {
+					j.logf("npm uninstall failed (%v); removing the files directly…", err)
+				}
+			}
+		}
+	}
 
 	var freed int64
 	for _, p := range binPaths {
@@ -429,9 +529,9 @@ func (m *Manager) uninstall(j *installJob, deleteData bool) error {
 	m.mu.Unlock()
 
 	if deleteData {
-		openCodeHome := filepath.Join(m.HomeDir, ".kilo")
-		if cliutil.Exists(openCodeHome) {
-			dataPaths = append(dataPaths, openCodeHome)
+		kiloHome := filepath.Join(m.HomeDir, ".kilo")
+		if cliutil.Exists(kiloHome) {
+			dataPaths = append(dataPaths, kiloHome)
 		}
 		for _, p := range cliutil.DedupExisting(dataPaths) {
 			sz := cliutil.PathSize(p)
@@ -441,9 +541,9 @@ func (m *Manager) uninstall(j *installJob, deleteData bool) error {
 			freed += sz
 			j.logf("Removed %s (%s)", cliutil.DisplayPath(m.HomeDir, prefix, p), cliutil.FormatBytes(sz))
 		}
-		j.logf("Uninstalled OpenCode and deleted its data (~%s freed).", cliutil.FormatBytes(freed))
+		j.logf("Uninstalled Kilo CLI and deleted its data (~%s freed).", cliutil.FormatBytes(freed))
 	} else {
-		j.logf("Uninstalled OpenCode (~%s freed). Your chats, settings, and logins were kept.", cliutil.FormatBytes(freed))
+		j.logf("Uninstalled Kilo CLI (~%s freed). Your chats, settings, and logins were kept.", cliutil.FormatBytes(freed))
 	}
 	return nil
 }

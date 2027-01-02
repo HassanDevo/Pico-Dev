@@ -63,7 +63,9 @@ private fun agentName(agent: AgentKind) = when (agent) {
     AgentKind.AGY -> L.settings.setupWithAi.antigravityAgy
     AgentKind.OPENCODE -> SettingsSection.OPENCODE.title
     AgentKind.LOCAL -> L.common.onDevice
-    AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> L.common.deepseekHarness
+    AgentKind.DSH -> L.common.deepseekHarness
+    AgentKind.KILO_CLI -> L.opencode.settings.kiloCli
+    AgentKind.FREEBUFF -> L.common.freebuff
 }
 
 /** owner/repo, owner/repo@branch or a GitHub link → a link any agent can open. */

@@ -108,7 +108,9 @@ data class ApiCallUsage(
     val cacheWrite: Int = 0,
     val requestId: String? = null,
     /** What the call cost, when the agent says (OpenCode). */
-    val cost: Double? = null
+    val cost: Double? = null,
+    /** Original request timestamp, never the time a client reopened its history. */
+    val atMs: Long? = null
 )
 
 @Serializable

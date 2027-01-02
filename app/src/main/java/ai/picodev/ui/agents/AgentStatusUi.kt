@@ -320,6 +320,92 @@ fun dshStatusEntry(
     }
 }
 
+fun kiloStatusEntry(
+    state: ai.picodev.data.agent.kilo.KiloState,
+    status: ai.picodev.data.agent.kilo.KiloStatus?,
+    serverRestarting: Boolean,
+    onSetup: () -> Unit,
+    onRestartServer: () -> Unit,
+    onRetry: () -> Unit
+): AgentStatusEntry {
+    val color = when (state) {
+        ai.picodev.data.agent.kilo.KiloState.READY -> SystemStatus.READY.dotColor
+        ai.picodev.data.agent.kilo.KiloState.CHECKING -> SystemStatus.STARTING.dotColor
+        ai.picodev.data.agent.kilo.KiloState.OFFLINE, ai.picodev.data.agent.kilo.KiloState.DISABLED, ai.picodev.data.agent.kilo.KiloState.OUTDATED -> SystemStatus.OFFLINE.dotColor
+        else -> ClaudeStatus.ERROR.dotColor
+    }
+    if (serverRestarting) {
+        return AgentStatusEntry(AgentKind.KILO_CLI, L.common.restarting, SystemStatus.STARTING.dotColor, L.agents.agentStatusUi.theLocalServerIsRestarting, pending = true)
+    }
+    fun entry(detail: String? = null, action: AgentStatusAction? = null) = AgentStatusEntry(
+        AgentKind.KILO_CLI, state.label, color, detail, action,
+        pending = state == ai.picodev.data.agent.kilo.KiloState.CHECKING,
+        isReady = state == ai.picodev.data.agent.kilo.KiloState.READY
+    )
+    return when (state) {
+        ai.picodev.data.agent.kilo.KiloState.CHECKING -> entry(L.agents.agentStatusUi.startingWaitingForTheServer)
+        ai.picodev.data.agent.kilo.KiloState.READY -> entry(
+            listOfNotNull(
+                status?.version?.takeIf { it.isNotBlank() }?.let { L.agents.agentStatusUi.kiloVersion(it) },
+                if (status?.running == true) L.common.running else L.agents.agentStatusUi.startsWithTheFirstMessage
+            ).joinToString(" · ").ifBlank { null }
+        )
+        ai.picodev.data.agent.kilo.KiloState.NOT_INSTALLED -> entry(L.agents.agentStatusUi.kiloCliIsNotInstalledYet, AgentStatusAction(L.common.install, onSetup))
+        ai.picodev.data.agent.kilo.KiloState.DISABLED -> entry(L.agents.agentStatusUi.theServerWasStartedWithKilo, AgentStatusAction(L.common.restart, onRestartServer))
+        ai.picodev.data.agent.kilo.KiloState.OUTDATED -> entry(L.agents.agentStatusUi.thisServerHasNoKiloSupport, AgentStatusAction(L.common.restart, onRestartServer))
+        ai.picodev.data.agent.kilo.KiloState.OFFLINE -> entry(L.agents.agentStatusUi.theServerIsNotRunning, AgentStatusAction(L.common.start, onRestartServer))
+        ai.picodev.data.agent.kilo.KiloState.ERROR -> entry(status?.error, AgentStatusAction(L.common.retry, onRetry))
+    }
+}
+
+fun freebuffStatusEntry(
+    state: ai.picodev.data.agent.freebuff.FreebuffState,
+    status: ai.picodev.data.agent.freebuff.FreebuffStatus?,
+    auth: ai.picodev.data.agent.freebuff.FreebuffAuthStatus?,
+    serverRestarting: Boolean,
+    onSetup: () -> Unit,
+    onSignIn: () -> Unit,
+    onRestartServer: () -> Unit,
+    onRetry: () -> Unit
+): AgentStatusEntry {
+    val color = when (state) {
+        ai.picodev.data.agent.freebuff.FreebuffState.READY -> if (auth?.signedIn == false && auth?.envKey != true) ClaudeStatus.SIGNED_OUT.dotColor else SystemStatus.READY.dotColor
+        ai.picodev.data.agent.freebuff.FreebuffState.CHECKING -> SystemStatus.STARTING.dotColor
+        ai.picodev.data.agent.freebuff.FreebuffState.OFFLINE, ai.picodev.data.agent.freebuff.FreebuffState.DISABLED, ai.picodev.data.agent.freebuff.FreebuffState.OUTDATED -> SystemStatus.OFFLINE.dotColor
+        else -> ClaudeStatus.ERROR.dotColor
+    }
+    if (serverRestarting) {
+        return AgentStatusEntry(AgentKind.FREEBUFF, L.common.restarting, SystemStatus.STARTING.dotColor, L.agents.agentStatusUi.theLocalServerIsRestarting, pending = true)
+    }
+    val signedOut = state == ai.picodev.data.agent.freebuff.FreebuffState.READY && auth?.signedIn == false && auth?.envKey != true
+    fun entry(label: String = state.label, detail: String? = null, action: AgentStatusAction? = null, statusColor: Color = color) = AgentStatusEntry(
+        AgentKind.FREEBUFF, label, statusColor, detail, action,
+        pending = state == ai.picodev.data.agent.freebuff.FreebuffState.CHECKING,
+        isReady = state == ai.picodev.data.agent.freebuff.FreebuffState.READY && !signedOut,
+        isSignedOut = signedOut
+    )
+    if (signedOut) {
+        return entry(
+            label = L.agents.agentStatusUi.signInRequired,
+            detail = L.agents.agentStatusUi.signInToFreebuffWith,
+            action = AgentStatusAction(L.common.signIn, onSignIn)
+        )
+    }
+    return when (state) {
+        ai.picodev.data.agent.freebuff.FreebuffState.CHECKING -> entry(detail = L.agents.agentStatusUi.startingWaitingForTheServer)
+        ai.picodev.data.agent.freebuff.FreebuffState.READY -> entry(detail = listOfNotNull(
+            status?.version?.takeIf { it.isNotBlank() }?.let { L.agents.agentStatusUi.freebuffVersion(it) },
+            listOfNotNull(auth?.user?.name?.takeIf { it.isNotBlank() }, auth?.user?.email?.takeIf { it.isNotBlank() }).joinToString(" · ").takeIf { it.isNotBlank() },
+            if (status?.running == true) L.common.running else L.agents.agentStatusUi.startsWithTheFirstMessage
+        ).joinToString(" · ").ifBlank { null })
+        ai.picodev.data.agent.freebuff.FreebuffState.NOT_INSTALLED -> entry(detail = L.agents.agentStatusUi.freebuffIsNotInstalledYet, action = AgentStatusAction(L.common.install, onSetup))
+        ai.picodev.data.agent.freebuff.FreebuffState.DISABLED -> entry(detail = L.agents.agentStatusUi.theServerWasStartedWithFreebuff, action = AgentStatusAction(L.common.restart, onRestartServer))
+        ai.picodev.data.agent.freebuff.FreebuffState.OUTDATED -> entry(detail = L.agents.agentStatusUi.thisServerHasNoFreebuffSupport, action = AgentStatusAction(L.common.restart, onRestartServer))
+        ai.picodev.data.agent.freebuff.FreebuffState.OFFLINE -> entry(detail = L.agents.agentStatusUi.theServerIsNotRunning, action = AgentStatusAction(L.common.start, onRestartServer))
+        ai.picodev.data.agent.freebuff.FreebuffState.ERROR -> entry(detail = status?.error, action = AgentStatusAction(L.common.retry, onRetry))
+    }
+}
+
 fun claudePlanLabel(raw: String): String = when (raw.lowercase()) {
     "pro" -> L.agents.agentStatusUi.pro
     "max" -> L.agents.agentStatusUi.max

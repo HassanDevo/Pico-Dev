@@ -40,7 +40,33 @@ data class FreebuffStatus(
     val version: String? = null,
     val error: String? = null,
     val logs: List<String>? = null,
-    val uptime_seconds: Long? = null
+    val uptime_seconds: Long? = null,
+    @kotlinx.serialization.SerialName("signed_in") val signedIn: Boolean? = null,
+    val user: FreebuffAuthUser? = null
+)
+
+@Serializable
+data class FreebuffAuthUser(
+    val id: String = "",
+    val name: String = "",
+    val email: String = "",
+    val credits: Double? = null
+)
+
+/** A real Freebuff free-account sign-in (browser/device flow), not an API key. */
+@Serializable
+data class FreebuffAuthStatus(
+    val success: Boolean = false,
+    val signedIn: Boolean = false,
+    val pending: Boolean = false,
+    val loginUrl: String? = null,
+    val expiresAt: Long? = null,
+    val expiresInMs: Long? = null,
+    val expired: Boolean = false,
+    val error: String? = null,
+    val version: String? = null,
+    val envKey: Boolean = false,
+    val user: FreebuffAuthUser? = null
 )
 
 @Serializable
@@ -142,9 +168,9 @@ class FreebuffBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
 
     private fun failRequest(code: Int, text: String): Nothing {
         val isJson = text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
-        if (code == 404 && !isJson) throw FreebuffUnavailableException("This server has no OpenCode support yet. Update and restart the server.", outdated = true)
+        if (code == 404 && !isJson) throw FreebuffUnavailableException("This server has no Freebuff support yet. Update and restart the server.", outdated = true)
         if (code == 503 && text.contains("\"disabled\":true")) {
-            throw FreebuffUnavailableException("The server was started with OpenCode turned off. Restart it to use OpenCode.", disabled = true)
+            throw FreebuffUnavailableException("The server was started with Freebuff turned off. Restart it to use Freebuff.", disabled = true)
         }
         val msg = runCatching { OpenCodeJson.parseToJsonElement(text).obj() }.getOrNull()
             ?.let { it.str("error") ?: it.str("message") }
@@ -253,6 +279,34 @@ class FreebuffBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
 
     suspend fun status(): Result<FreebuffStatus> = runCatching {
         OpenCodeJson.decodeFromString<FreebuffStatus>(execute(Request.Builder().url(url("/status")).get().build()))
+    }
+
+    // ---- Freebuff account sign-in (browser/device flow)
+
+    /** Starts a Freebuff sign-in: returns the browser [FreebuffAuthStatus.loginUrl] to open. */
+    suspend fun authStart(): Result<FreebuffAuthStatus> = runCatching {
+        val st = OpenCodeJson.decodeFromString<FreebuffAuthStatus>(
+            execute(Request.Builder().url(url("/auth/start")).post("{}".toRequestBody(jsonType)).build())
+        )
+        if (!st.success) error(st.error ?: "Could not start Freebuff sign-in")
+        if (st.loginUrl.isNullOrBlank()) error("Freebuff did not return a sign-in link")
+        st
+    }
+
+    /** Polls the pending sign-in, or reads the signed-in account once complete. */
+    suspend fun authStatus(): Result<FreebuffAuthStatus> = runCatching {
+        val st = OpenCodeJson.decodeFromString<FreebuffAuthStatus>(
+            execute(Request.Builder().url(url("/auth/status")).get().build())
+        )
+        if (!st.success) error(st.error ?: "Could not check Freebuff sign-in")
+        st
+    }
+
+    suspend fun authLogout(): Result<Unit> = runCatching {
+        val r = OpenCodeJson.decodeFromString<SimpleResponse>(
+            execute(Request.Builder().url(url("/auth/logout")).post("{}".toRequestBody(jsonType)).build())
+        )
+        if (!r.success) error(r.error ?: "Could not sign out of Freebuff")
     }
 
     /** Rewrites the bridge's config and reloads a running server (e.g. after uv / uvx were installed). */

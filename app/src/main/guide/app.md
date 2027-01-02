@@ -48,6 +48,8 @@ Antigravity uses the agy hub. Check the account, CLI and connection. Its cloud c
 Claude Code uses the Claude CLI. Check sign-in or provider credentials, chat defaults, permission rules and memory in its own settings.
 Codex has account, usage, providers and permission settings. Plan mode and reasoning effort, when offered, are in the sliders menu.
 OpenCode uses its own server and providers. Build and Plan are modes inside OpenCode. They do not switch the chat to a different coding agent.
+Kilo CLI uses its own server and providers. Install or update it from Settings → Kilo CLI → Server (Node.js is needed); its settings and chats are separate from OpenCode.
+Freebuff uses a free Freebuff account, not an API key. Install its runtime on demand from Settings → Freebuff → Server (Node.js is needed), then open Settings → Freebuff → Authorization, tap Sign in with Freebuff and finish signing in on the browser page that opens. Chats stay unavailable until you are signed in.
 DeepSeek Harness uses dsh and its own installation, providers and permissions. It is unavailable on x86_64 builds.
 On-device runs downloaded models locally. Check the runtime and installed model first. Chat settings in the sliders menu opens generation controls. Settings opens the full On-device page. On-device lacks coding-agent tools, shell access and live account information.
 

@@ -99,7 +99,9 @@ internal fun AgentUpdateSettings() {
                 AgentKind.CLAUDE -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.claudeCode)
                 AgentKind.OPENCODE, AgentKind.KILO_CLI -> Modifier.searchableSetting(SettingsSection.UPDATES, L.settings.agentUpdates.openCode)
                 AgentKind.CODEX -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.codex)
-                AgentKind.DSH, AgentKind.KILO_CLI, AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.deepseekHarness)
+                AgentKind.DSH -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.deepseekHarness)
+                AgentKind.KILO_CLI -> Modifier.searchableSetting(SettingsSection.UPDATES, L.opencode.settings.kiloCli)
+                AgentKind.FREEBUFF -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.freebuff)
                 AgentKind.AGY -> Modifier.searchableSetting(SettingsSection.UPDATES, L.common.antigravity)
                 AgentKind.LOCAL -> continue
             }

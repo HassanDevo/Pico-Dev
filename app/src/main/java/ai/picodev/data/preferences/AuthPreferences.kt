@@ -141,6 +141,7 @@ class AuthPreferences(private val context: Context) {
         val COMMAND_SANDBOX_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("command_sandbox_enabled")
         val REQUIRE_APPROVAL_FOR_FILE_EDITS = androidx.datastore.preferences.core.booleanPreferencesKey("require_approval_for_file_edits")
         val DEFAULT_APPROVAL_SCOPE = stringPreferencesKey("default_approval_scope")
+        val GROUP_CHATS_BY_FOLDER = androidx.datastore.preferences.core.booleanPreferencesKey("group_chats_by_folder")
         val GROUP_CHATS_BY_WORKSPACE = androidx.datastore.preferences.core.booleanPreferencesKey("group_chats_by_workspace")
         val GROUP_AGENT_STEPS = androidx.datastore.preferences.core.booleanPreferencesKey("group_agent_steps")
         val GROUP_STEPS_MIN = androidx.datastore.preferences.core.intPreferencesKey("group_steps_min")
@@ -540,6 +541,14 @@ class AuthPreferences(private val context: Context) {
     }
 
     val groupChatsByWorkspace: Flow<Boolean> = context.dataStore.data.map { it[GROUP_CHATS_BY_WORKSPACE] ?: false }
+
+    val chatGrouping: Flow<ai.picodev.domain.model.ChatGrouping> = context.dataStore.data.map { prefs ->
+        when {
+            prefs[GROUP_CHATS_BY_FOLDER] == true -> ai.picodev.domain.model.ChatGrouping.FOLDER
+            prefs[GROUP_CHATS_BY_WORKSPACE] == true -> ai.picodev.domain.model.ChatGrouping.PROJECT
+            else -> ai.picodev.domain.model.ChatGrouping.DATE
+        }
+    }
 
     private fun <T> agySetting(account: Preferences.Key<T>, gemini: Preferences.Key<T>): Flow<T?> =
         combine(context.dataStore.data, AgyProvider.state) { prefs, provider ->
@@ -1159,9 +1168,14 @@ class AuthPreferences(private val context: Context) {
         }
     }
 
-    suspend fun saveGroupChatsByWorkspace(enabled: Boolean) {
+    suspend fun saveGroupChatsByWorkspace(enabled: Boolean) = saveChatGrouping(
+        if (enabled) ai.picodev.domain.model.ChatGrouping.PROJECT else ai.picodev.domain.model.ChatGrouping.DATE
+    )
+
+    suspend fun saveChatGrouping(mode: ai.picodev.domain.model.ChatGrouping) {
         context.dataStore.edit { prefs ->
-            prefs[GROUP_CHATS_BY_WORKSPACE] = enabled
+            prefs[GROUP_CHATS_BY_WORKSPACE] = mode == ai.picodev.domain.model.ChatGrouping.PROJECT
+            prefs[GROUP_CHATS_BY_FOLDER] = mode == ai.picodev.domain.model.ChatGrouping.FOLDER
         }
     }
 

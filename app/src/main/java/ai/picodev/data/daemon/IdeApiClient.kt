@@ -480,7 +480,7 @@ object IdeApiClient {
                 .build()
             client.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
-                Log.d(TAG, "[saveFileDetailed] Response code=${response.code}, body=$bodyStr")
+                Log.d(TAG, "[saveFileDetailed] Response code=${response.code}")
                 if (response.code == 409) {
                     val json = try { JSONObject(bodyStr) } catch (_: Exception) { JSONObject() }
                     val diskHash = json.optString("diskHash")

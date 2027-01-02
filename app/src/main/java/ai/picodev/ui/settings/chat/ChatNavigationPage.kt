@@ -30,6 +30,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.unit.sp
 import ai.picodev.ui.components.LocalTalkBackOn
+import ai.picodev.ui.components.ControlChipsPreview
+import ai.picodev.theme.EtaSurface
+import ai.picodev.theme.LocalChatScheme
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import kotlinx.coroutines.launch
 
@@ -48,6 +51,7 @@ internal fun ChatNavigationPage(
     showMessageStats: Boolean,
     onToggleShowMessageStats: (Boolean) -> Unit
 ) {
+    val prefs = remember { AuthPreferences(LocalContext.current) }
     if (section == AGENT_STEPS) {
         ai.picodev.ui.settings.search.searchDependency(!groupAgentSteps,
             "settings.dialog.groupAgentSteps", L.settings.dialog.groupAgentSteps) { it == "settings.dialog.foldAfterStepsInARow" }
@@ -118,6 +122,20 @@ internal fun ChatNavigationPage(
                         }
                     }
                 }
+            }
+        }
+        if (section == AGENT_PICKER) part("chips", "switch", "settings.modern.chatChips") {
+            SettingsCardRow {
+                SearchableSetting(SettingsSection.AGENT_PICKER, L.settings.modern.chatChips,
+                    keywords = "composer quick actions reasoning thinking level effort context permissions sliders") {
+                    SettingsSwitch(L.settings.modern.chatChips, ModernUi.controlChips, ModernUi::showControlChips)
+                }
+            }
+        }
+        if (section == AGENT_PICKER) part("chipsSample", "preview") {
+            val show = ModernUi.controlChips
+            SettingsPreview(if (show) L.settings.personal.chipsShown else L.settings.personal.chipsHidden) {
+                EtaSurface(LocalChatScheme.current) { ControlChipsPreview(show) }
             }
         }
         if (section == CHAT_SIDEBAR) part("sidebarPreview", "preview") {
@@ -201,6 +219,12 @@ internal fun ChatNavigationPage(
         }
     }
 }
+
+    if (section == CHAT_SIDEBAR) part("customFolders", "choices", "folders.grouping", "folders.filter", "folders.showIcons", "folders.showColors",
+        "folders.showCounts", "folders.showRunning", "folders.showLabels", "folders.showDrag") {
+        FolderDisplaySettings(prefs)
+    }
+    if (section == CHAT_SIDEBAR) part("folderBackup", "actions", "folders.backup", "folders.restore") { FolderBackupSettings() }
 
 @Composable
 private fun LinkSettings() {

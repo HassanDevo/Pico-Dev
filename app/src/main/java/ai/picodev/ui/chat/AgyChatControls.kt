@@ -1,8 +1,13 @@
 package ai.picodev.ui.chat
 
 import ai.picodev.ui.components.AgentControlMenu
+import ai.picodev.domain.model.RequestUsage
+import ai.picodev.domain.model.MessageRole
+import ai.picodev.ui.components.UsageActions
+import ai.picodev.ui.components.hasChatMessages
+import ai.picodev.ui.components.rememberUsageControls
 import ai.picodev.ui.components.ContextDropdown
-import ai.picodev.ui.components.ContextMeter
+import ai.picodev.ui.components.ContextReading
 import ai.picodev.ui.components.ContextTokenRow
 import ai.picodev.domain.model.AgyQuotaGroups
 import ai.picodev.domain.model.QuotaAgent
@@ -12,7 +17,6 @@ import ai.picodev.ui.models.groupModelsByBaseName
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
@@ -44,7 +48,8 @@ import ai.picodev.domain.model.AiModel
 import ai.picodev.i18n.L
 import ai.picodev.theme.AppColors
 import ai.picodev.theme.QuotaGreen
-import ai.picodev.ui.claude.usageColor
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import ai.picodev.ui.components.AgyAccent
 import exa.language_server_pb.ContextWindowUsage
 
@@ -161,9 +166,25 @@ fun AgyControlsStrip(
     val summary by viewModel.quotaSummary.collectAsState()
     val groups = remember(summary) { AgyQuotaGroups.groups(summary) }
     val preset = if (isCloud) null else security?.let(::presetOf)
-    val usage = context?.usage?.takeIf { it.max_context_tokens > 0 }
+    val usage = context?.usage
     // the chosen model's own limit: switching models changes it at once (the hub's reading follows with the next reply)
     val maxTokens = model?.contextLimit?.takeIf { it > 0 } ?: usage?.max_context_tokens ?: 0
+    val backend = viewModel.agyBackend
+    val lastCall by remember(backend) {
+        combine(backend.currentConversation, backend.messages, backend.selectedModelId) { chat, messages, selected ->
+            val latest = messages.lastOrNull { it.role == MessageRole.SUMMARY || it.tokenUsage?.apiCalls?.isNotEmpty() == true }
+            latest?.takeIf {
+                it.conversationId == chat?.id && (it.modelId == null || selected.isBlank() || it.modelId == selected)
+            }?.tokenUsage?.apiCalls?.lastOrNull()
+        }.distinctUntilChanged()
+    }.collectAsState(null)
+    val call = lastCall.takeUnless { usage?.estimated_after_compaction == true }
+    val reading = RequestUsage(
+        used = usage?.estimated_tokens_used?.toLong() ?: 0, window = maxTokens.toLong(), model = selectedId,
+        cacheRead = call?.cacheRead?.toLong() ?: 0, cacheWrite = call?.cacheWrite?.toLong() ?: 0,
+        atMs = call?.atMs, estimated = usage?.estimated_after_compaction == true
+    )
+    val controls = rememberUsageControls(reading, hasChatMessages(backend.messages), onOpenContext)
     // Older agy versions can be updated through Settings → Account & CLI.
     val window = ai.picodev.ui.navigation.LocalWindowNavigation.current
     if (ai.picodev.ui.navigation.LocalBranchActive.current) {
@@ -189,7 +210,7 @@ fun AgyControlsStrip(
         }
         if (model != null && levels.size > 1) {
             Choice(
-                L.common.thinking, Icons.Outlined.Psychology, levelLabel(model), AgyAccent,
+                L.common.thinking, Icons.Outlined.Psychology, levelLabel(model), AgyAccent, effortChip = true,
                 options = levels, selected = model, enabled = !isRunning,
                 off = { it.levelKey.ifBlank { it.tier.orEmpty() }.lowercase() in setOf("off", "none") },
                 label = ::levelLabel, select = { viewModel.selectModel(it.id) }
@@ -201,12 +222,7 @@ fun AgyControlsStrip(
                 QuotaModel(group.baseId, group.baseName, AgyQuotaGroups.autoGroup(first, groups))
             }
         }
-        usage?.let { u ->
-            val fraction = u.estimated_tokens_used.toDouble() / maxTokens
-            Action(L.local.chatUi.context, Icons.Outlined.DataUsage, "${(fraction * 100).toInt()}%", usageColor(fraction)) {
-                onOpenContext()
-            }
-        }
+        UsageActions(controls)
         if (browserChip) Action(L.chat.agyChatControls.browser, Icons.Outlined.Language) { browserDialog = true }
     }
 
@@ -230,20 +246,14 @@ fun AgyContextDropdown(
     usage: ContextWindowUsage?,
     modelLimit: Int,
     onCompact: (() -> Unit)?,
+    hasMessages: Boolean = false,
     onDismiss: () -> Unit
 ) {
     ContextDropdown(expanded, onDismiss) {
         var confirm by remember { mutableStateOf(false) }
         val limit = modelLimit.takeIf { it > 0 } ?: usage?.max_context_tokens ?: 0
-        if (usage == null || limit <= 0) {
-            Text(L.claude.chatControls.contextUsageShowsOnceThisChat, fontSize = 13.sp)
-        } else {
-            val fraction = usage.estimated_tokens_used.toDouble() / limit
-            ContextMeter(
-                L.claude.chatControls.compacttokensOfCompacttokens2TokensUsed(
-                    tokens(usage.estimated_tokens_used), tokens(limit), (fraction * 100).toInt()
-                ), fraction
-            )
+        ContextReading(RequestUsage(used = usage?.estimated_tokens_used?.toLong() ?: 0, window = limit.toLong()), hasMessages)
+        if (usage != null) {
             if (usage.estimated_after_compaction) {
                 Text(L.chat.agyChatControls.estimatedAfterTheLastCompactionExact,
                     fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

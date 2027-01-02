@@ -71,6 +71,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val authPreferences = AuthPreferences(application)
     private val authPrefs get() = authPreferences
     private val store = ai.picodev.data.agent.ChatSessionStore()
+    private val folderState = lazy { ai.picodev.data.folders.FolderController(this, viewModelScope) }
+    internal val chatFolders by folderState
     val agyBackend: ai.picodev.data.agent.agy.AgyChatBackend = ai.picodev.data.agent.agy.AgyChatBackend(
         application = application,
         backendScope = viewModelScope,
@@ -159,6 +161,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val isCodexEnabled get() = AgentKind.CODEX in enabledAgents.value
     private val isLocalEnabled get() = AgentKind.LOCAL in enabledAgents.value
     private val isDshEnabled get() = AgentKind.DSH in enabledAgents.value
+    private val isKiloEnabled get() = AgentKind.KILO_CLI in enabledAgents.value
     private val isFreebuffEnabled get() = AgentKind.FREEBUFF in enabledAgents.value
 
     /**
@@ -265,6 +268,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val isFreshChat = cur == null || cur.isEmptyDraft(messages.value, dmHandoff.value)
         if (isFreshChat && cur?.agent != agent) {
             startNewChat(useSharedDraft = cur == null || cur.id == store.newChatDraftId.value)
+            if (cur != null && folderState.isInitialized()) {
+                store.currentConversation.value?.takeIf { it.agent == agent }?.let {
+                    chatFolders.adopted(cur.agent, cur.id, it.id, agent)
+                }
+            }
             if (linked != null) {
                 teams.unlinkEmptyChat(cur.id)
                 store.currentConversation.value?.takeIf { it.agent == agent }?.let { teams.linkEmptyChat(it.id, linked) }
@@ -352,7 +360,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun clearPendingLoginUrl() = agyBackend.clearPendingLoginUrl()
     val agyLoginIssue = agyBackend.agyLoginIssue
     fun clearAgyLoginIssue() = agyBackend.clearAgyLoginIssue()
-    fun onDrawerOpened() = agyBackend.onDrawerOpened()
+    fun onDrawerOpened() {
+        agyBackend.onDrawerOpened()
+        if (isCodexActive) codexBackend.onDrawerOpened()
+    }
     fun cancelAgyLogin() = agyBackend.cancelAgyLogin()
     fun checkAgyAuthStatus(userInitiated: Boolean = false) = agyBackend.checkAgyAuthStatus(userInitiated)
     fun loginToAgyHub(force: Boolean = false) = agyBackend.loginToAgyHub(force)
@@ -393,6 +404,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (isCodexEnabled) codexBackend.retryConnections()
         if (isLocalEnabled) localBackend.retryConnections()
         if (isDshEnabled) dshBackend.retryConnections()
+        if (isKiloEnabled) kiloBackend.retryConnections()
+        if (isFreebuffEnabled) freebuffBackend.retryConnections()
     }
     fun onAppForegrounded() {
         agyBackend.onAppForegrounded()
@@ -408,6 +421,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (isCodexEnabled) codexBackend.onAppForegrounded()
         if (isLocalEnabled) localBackend.onAppForegrounded()
         if (isDshEnabled) dshBackend.onAppForegrounded()
+        if (isKiloEnabled) kiloBackend.onAppForegrounded()
+        if (isFreebuffEnabled) freebuffBackend.onAppForegrounded()
     }
     fun onProjectChanged(projectPath: String) = agyBackend.onProjectChanged(projectPath)
     fun onUserStartedTyping() {
@@ -2373,6 +2388,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _conversations.value = _conversations.value.map { if (it.id == updatedConv.id) updatedConv else it }
     }
 
+    fun deleteMessage(messageId: String) {
+        if (store.currentConversation.value?.agent == AgentKind.KILO_CLI) kiloBackend.deleteMessage(messageId)
+    }
+
     fun updateSummary(newSummary: String) {
         val latestSummaryMsg = _messages.value.filter { it.role == MessageRole.SUMMARY }.lastOrNull()
         if (latestSummaryMsg != null) {
@@ -2476,8 +2495,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.CODEX -> codexBackend.pendingApprovals.value.isNotEmpty() || codexBackend.queuedMessages.value.isNotEmpty()
             AgentKind.OPENCODE -> openCodeBackend.pendingPermissions.value.isNotEmpty()
             AgentKind.DSH -> dshBackend.pendingApprovals.value.isNotEmpty() || dshBackend.queuedMessages.value.isNotEmpty()
-            AgentKind.KILO_CLI -> false
-            AgentKind.FREEBUFF -> false
+            AgentKind.KILO_CLI -> kiloBackend.pendingPermissions.value.isNotEmpty()
+            AgentKind.FREEBUFF -> freebuffBackend.pendingPermissions.value.isNotEmpty()
             AgentKind.LOCAL -> false
         }
         val preparing = _contextSend.value?.key == queueKey(c.agent, c.id)
@@ -2515,6 +2534,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        store.beforeThreadMoved = { agent, from, to ->
+            if (folderState.isInitialized()) chatFolders.beforePublish(agent, from, to)
+        }
         store.bindQueue(viewModelScope, messageQueue::finished, messageQueue::rekey)
         viewModelScope.launch {
             store.currentConversation.collect {
@@ -2532,7 +2554,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 codexBackend.pendingApprovals, dshBackend.state, dshBackend.pendingApprovals,
                 localBackend.state, localBackend.engineBusy,
                 agyBackend.queueTurn, claudeBackend.queueTurn, codexBackend.queueTurn,
-                openCodeBackend.queueTurn, dshBackend.queueTurn, localBackend.queueTurn
+                openCodeBackend.queueTurn, dshBackend.queueTurn, localBackend.queueTurn,
+                kiloBackend.state, kiloBackend.pendingPermissions, kiloBackend.queueTurn,
+                freebuffBackend.state, freebuffBackend.pendingPermissions, freebuffBackend.queueTurn
             ).conflate().collect { messageQueue.refresh() }
         }
     }
@@ -2551,8 +2575,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (isCodexEnabled) codexBackend.start()
         if (isLocalEnabled) localBackend.start()
         if (isDshEnabled) dshBackend.start()
+        if (isKiloEnabled) kiloBackend.start()
+        if (isFreebuffEnabled) freebuffBackend.start()
         // the first chat follows the new-chat agent (Antigravity's own start-up chat only fills in when it is AGY)
-        if ((isClaudeEnabled || isOpenCodeEnabled || isCodexEnabled || isLocalEnabled || isDshEnabled) && (newChatAgent.value != AgentKind.AGY || AgentKind.AGY !in enabledAgents.value)) startNewChat()
+        if ((isClaudeEnabled || isOpenCodeEnabled || isCodexEnabled || isLocalEnabled || isDshEnabled || isKiloEnabled || isFreebuffEnabled) && (newChatAgent.value != AgentKind.AGY || AgentKind.AGY !in enabledAgents.value)) startNewChat()
         claudeAccount.onAccountChanged = {
             claudeBackend.refreshInfo(force = true)
             viewModelScope.launch { claudeBackend.refreshSessions() }
@@ -2602,6 +2628,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (isCodexEnabled && online && wasOnline == false) codexBackend.retryConnections()
                 if (isLocalEnabled && online && wasOnline == false) localBackend.retryConnections()
                 if (isDshEnabled && online && wasOnline == false) dshBackend.retryConnections()
+                if (isKiloEnabled && online && wasOnline == false) kiloBackend.retryConnections()
+                if (isFreebuffEnabled && online && wasOnline == false) freebuffBackend.retryConnections()
                 if (isClaudeEnabled) {
                     if (online && wasOnline == false) {
                         claudeAccount.refreshStatus()

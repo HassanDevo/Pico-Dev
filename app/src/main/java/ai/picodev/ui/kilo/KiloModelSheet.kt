@@ -45,7 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.picodev.data.agent.kilo.KiloChatBackend
 import ai.picodev.domain.model.AgentKind
-import ai.picodev.ui.components.OpenCodeAccent
+import ai.picodev.ui.components.KiloAccent
+import ai.picodev.ui.components.KiloAccent
 import ai.picodev.ui.models.ProviderChip
 import ai.picodev.ui.models.ProviderFilterRow
 import ai.picodev.i18n.L
@@ -68,7 +69,7 @@ fun KiloModelPicker(backend: KiloChatBackend, onDismiss: () -> Unit) {
     LaunchedEffect(Unit) { backend.refreshModels() }
 
     ModelPickerPanel(
-        agent = AgentKind.OPENCODE, search = search,
+        agent = AgentKind.KILO_CLI, search = search,
         detail = if (models.isNotEmpty()) L.models.quotaGroupUi.countModels(models.size) else null,
         hint = L.opencode.model.searchModelsOrProviders,
         refreshing = refreshing,
@@ -82,7 +83,7 @@ fun KiloModelPicker(backend: KiloChatBackend, onDismiss: () -> Unit) {
         }
         val shownProvider = filter.takeIf { f -> chips.any { it.key == f } }.orEmpty()
         val filters: (@Composable () -> Unit)? = if (chips.isEmpty()) null else ({
-            ProviderFilterRow(chips, shownProvider, OpenCodeAccent) {
+            ProviderFilterRow(chips, shownProvider, KiloAccent) {
                 filter = it
                 backend.prefs.setPickerProvider(it)
             }
@@ -115,8 +116,8 @@ fun KiloModelPicker(backend: KiloChatBackend, onDismiss: () -> Unit) {
                     val isOn = m.id == selected
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (isOn) OpenCodeAccent.copy(alpha = .11f) else Color.Transparent,
-                        border = if (isOn) BorderStroke(1.dp, OpenCodeAccent.copy(alpha = .32f)) else null,
+                        color = if (isOn) KiloAccent.copy(alpha = .11f) else Color.Transparent,
+                        border = if (isOn) BorderStroke(1.dp, KiloAccent.copy(alpha = .32f)) else null,
                         // selectable: TalkBack says "Selected" / "Not selected" (same tap and ripple as clickable)
                         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp).clip(RoundedCornerShape(14.dp)).selectable(selected = isOn, role = Role.RadioButton) {
                             if (isRunning) {
@@ -140,7 +141,7 @@ fun KiloModelPicker(backend: KiloChatBackend, onDismiss: () -> Unit) {
                                     fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (isOn) Icon(Icons.Outlined.Check, null, tint = OpenCodeAccent, modifier = Modifier.size(20.dp))
+                            if (isOn) Icon(Icons.Outlined.Check, null, tint = KiloAccent, modifier = Modifier.size(20.dp))
                         }
                     }
                 }

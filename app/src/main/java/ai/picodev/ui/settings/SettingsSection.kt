@@ -54,6 +54,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     EXTENSIONS({ L.settings.home.extensions }, { L.settings.home.extensionsHint }),
     DATA_RECOVERY({ L.settings.home.data }, { L.settings.home.dataHint }),
     ABOUT_HELP({ L.settings.home.about }, { L.settings.home.aboutHint }),
+    ANALYTICS({ L.analytics.title }, { L.analytics.hint }),
     AGENT_SELECTION({ L.settings.home.selection }, { L.settings.home.selectionHint }),
     CHAT_WALLPAPER({ L.settings.chatWallpaper.title }, { L.settings.chatWallpaper.hint }),
     GLASS_MOTION({ L.settings.alpha.glass }, { L.settings.alpha.glassHint }),

@@ -1,6 +1,9 @@
 package ai.picodev.ui.opencode
 
 import ai.picodev.ui.components.AgentControlMenu
+import ai.picodev.ui.components.UsageActions
+import ai.picodev.ui.components.hasChatMessages
+import ai.picodev.ui.components.rememberUsageControls
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -148,6 +151,8 @@ fun OpenCodeControlsStrip(backend: OpenCodeChatBackend) {
     val thinkingOff = variant == "none"
     val name = (agents.firstOrNull { it.id == agent }?.name ?: agent).replaceFirstChar { it.uppercase() }
     val auto = mode == OpenCodePreferences.MODE_AUTO
+    val usage by backend.contextUsage.collectAsState()
+    val controls = rememberUsageControls(usage, hasChatMessages(backend.messages))
     AgentControlMenu(
         AgentKind.OPENCODE,
         indicator = when {
@@ -173,7 +178,7 @@ fun OpenCodeControlsStrip(backend: OpenCodeChatBackend) {
         if (levels.isNotEmpty() && !binary) {
             val level = variant?.takeIf { it != "none" }
             Choice(
-                L.claude.chatControls.effort, Icons.Outlined.Speed, ai.picodev.ui.claude.effortLabel(level), OpenCodeAccent,
+                L.claude.chatControls.effort, Icons.Outlined.Speed, ai.picodev.ui.claude.effortLabel(level), OpenCodeAccent, effortChip = true,
                 options = listOf<String?>(null) + levels, selected = level,
                 label = { ai.picodev.ui.claude.effortLabel(it) }, select = { backend.setVariant(it) }
             )
@@ -192,6 +197,7 @@ fun OpenCodeControlsStrip(backend: OpenCodeChatBackend) {
                 ).show()
             }
         }
+        UsageActions(controls)
         Action(L.common.browser, Icons.Outlined.Language) { browserDialog = true }
     }
     if (browserDialog) OpenCodeBrowserDialog(backend) { browserDialog = false }
