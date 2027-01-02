@@ -14595,8 +14595,8 @@
     "teams.routinesUi.routinesRunOnlyWhileAntigemIs": "Routines run only while Pico Dev is running (open, or its notification is showing). Nothing runs unless you add a routine or accept a member's suggestion.",
     "teams.routinesUi.offARunMissedWhileAntigem": "Off: a run missed while Pico Dev was closed is skipped. On: the newest missed run (up to 12 hours late) runs once when Pico Dev is running again.",
     "teams.needsUi.countThingsWaitFromBeforeAntigem": {
-      "one": "{count} thing waits from before AntiGem closed",
-      "other": "{count} things wait from before AntiGem closed"
+      "one": "{count} thing waits from before Pico Dev closed",
+      "other": "{count} things wait from before Pico Dev closed"
     },
     "teams.needsUi.nothingRunsByItselfAfterAntigem": "Nothing runs by itself after Pico Dev restarts. Continue finishes it; Drop cancels it.",
     "mirrors.title": "Package mirror",
