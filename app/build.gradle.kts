@@ -91,7 +91,7 @@ android {
         // The arm64 build's local environment (glibc, proot, IDE bridge, bootstrap) is arm64 only, but armeabi-v7a is
         // kept so 32-bit ARM phones can install the app and use server mode (bridge on a PC); x86/x86_64 copies of
         // dependency libraries stay out of it. The x86_64 build has only x86_64 ones.
-        ndk { abiFilters += if (isX86) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
+        ndk { abiFilters += if (isX86) listOf("x86_64") else listOf("arm64-v8a") }
         // "arm64" or "x86_64": picks the glibc loader and the bundled glibc at run time
         buildConfigField("String", "TARGET_ABI", "\"$targetAbi\"")
         // "", "-chroot" or "-x86_64": the release file the in-app updater downloads (PicoDev-v<version><suffix>.apk)

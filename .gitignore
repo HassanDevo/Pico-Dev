@@ -98,3 +98,8 @@ chat_issue.md
 /website/
 # Pinned UI reference for docs/eta_ui_guide
 /.references/Eta/
+
+# Build artifacts & logs
+*.apk
+*.aab
+*.log
