@@ -18,21 +18,21 @@
             }
            </style>
 <rect class="bg" width="100%" height="100%" rx="14"/>
-<text x="30" y="43" class="heading" text-anchor="start">355 total release downloads</text>
-<text x="870" y="43" class="muted" text-anchor="end">01 Jan 2027 UTC</text>
-<text x="114" y="83" class="muted" text-anchor="end">355</text>
+<text x="30" y="43" class="heading" text-anchor="start">359 total release downloads</text>
+<text x="870" y="43" class="muted" text-anchor="end">02 Jan 2027 UTC</text>
+<text x="114" y="83" class="muted" text-anchor="end">359</text>
 <rect class="track" x="130" y="78" width="738" height="1"/>
 <text x="114" y="203" class="muted" text-anchor="end">66</text>
 <rect class="track" x="130" y="198" width="738" height="1"/>
-<polyline class="trend" points="130.0,198.0 212.0,178.1 294.0,161.0 376.0,141.5 458.0,129.5 540.0,98.8 622.0,88.8 704.0,83.8 786.0,83.8 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<polyline class="trend" points="130.0,198.0 203.8,178.3 277.6,161.5 351.4,142.3 425.2,130.4 499.0,100.1 572.8,90.3 646.6,85.4 720.4,85.4 794.2,79.6 868.0,78.0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
 <text x="130" y="226" class="muted" text-anchor="start">23 Dec</text>
-<text x="870" y="226" class="muted" text-anchor="end">01 Jan</text>
+<text x="870" y="226" class="muted" text-anchor="end">02 Jan</text>
 <text x="30" y="280" class="heading" text-anchor="start">APK downloads by version</text>
 <text x="870" y="280" class="muted" text-anchor="end">Newest first</text>
 <text x="30" y="324" class="" text-anchor="start">v1.7.1</text>
 <rect class="track" x="210" y="308" width="550" height="20" rx="5"/>
-<rect class="bar" x="210" y="308" width="119.34" height="20" rx="5"/>
-<text x="870" y="324" class="" text-anchor="end">23</text>
+<rect class="bar" x="210" y="308" width="140.09" height="20" rx="5"/>
+<text x="870" y="324" class="" text-anchor="end">27</text>
 <text x="30" y="363" class="" text-anchor="start">v1.7.0</text>
 <rect class="track" x="210" y="347" width="550" height="20" rx="5"/>
 <rect class="bar" x="210" y="347" width="67.45" height="20" rx="5"/>
