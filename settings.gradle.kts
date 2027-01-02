@@ -40,3 +40,4 @@ project(":termux-terminal-emulator").projectDir = file("termux-terminal-emulator
 // am.apk (the `am` command's Java code) from the vendored termux-am source (termux/TermuxAm), built for ai.picodev
 include(":termux-am")
 project(":termux-am").projectDir = file("termux-am-build")
+include(":analytics-core")
