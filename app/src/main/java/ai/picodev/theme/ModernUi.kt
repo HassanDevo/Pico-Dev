@@ -62,6 +62,8 @@ internal object ModernUi {
         private set
     var compact by mutableStateOf(true)
         private set
+    var controlChips by mutableStateOf(false)
+        private set
     var economical = false
         private set
 
@@ -89,6 +91,7 @@ internal object ModernUi {
         marker = Marker.entries.firstOrNull { it.name == savedMarker } ?: Marker.HIDDEN
         monochromeFilters = prefs.getBoolean("chat_monochrome_filters", false)
         compact = prefs.getBoolean("chat_compact_agents", true)
+        controlChips = prefs.getBoolean("chat_control_chips", false)
     }
 
     fun useEffects(value: Boolean) {
@@ -129,5 +132,10 @@ internal object ModernUi {
     fun useCompactPicker(value: Boolean) {
         compact = value
         prefs.edit().putBoolean("chat_compact_agents", value).apply()
+    }
+
+    fun showControlChips(value: Boolean) {
+        controlChips = value
+        prefs.edit().putBoolean("chat_control_chips", value).apply()
     }
 }

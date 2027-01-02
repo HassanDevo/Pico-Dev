@@ -34,6 +34,7 @@ internal class ComposerChoices(val model: ChatAnchor, val attach: ChatAnchor, va
     var controlsOpen by mutableStateOf(false)
     var controlsButton by mutableStateOf<ControlsButtonState?>(null)
     var attachOpen by mutableStateOf(false)
+    var contextChip by mutableStateOf<ChatAnchor?>(null)
 }
 
 internal val LocalComposerChoices = compositionLocalOf<ComposerChoices?> { null }

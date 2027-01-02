@@ -14,6 +14,7 @@ import ai.picodev.domain.model.ChoiceOption
 import ai.picodev.domain.model.ChoiceQuestion
 import ai.picodev.domain.model.ChoiceQuestionnaire
 import ai.picodev.domain.model.MessageRole
+import ai.picodev.domain.model.RequestUsage
 import ai.picodev.domain.model.TokenUsage
 import ai.picodev.domain.model.ToolCall
 import ai.picodev.domain.model.ToolType
@@ -64,6 +65,11 @@ class CodexTranscript(
         var completedAt: Long? = null
         /** Its big outputs came cut (a history page's preview): opening its card reads it whole ([applyFullItem]). */
         var detailPending = false
+        val compactionFailed: Boolean get() = when (json.str("status")) {
+            "failed", "interrupted", "cancelled", "canceled" -> true
+            else -> json.o("error") != null
+        }
+        val compacted: Boolean get() = type == "contextCompaction" && completed && !compactionFailed
     }
 
     class Turn(val id: String) {
@@ -83,6 +89,7 @@ class CodexTranscript(
         var plan: List<Pair<String, String>>? = null
         /** Token use of this turn (live turns only: history has none). */
         var usage: TokenUsage? = null
+        var requestUsage: RequestUsage? = null
         /** Thread total before this turn's first model request. */
         var usageBase: JsonObject? = null
     }
@@ -179,6 +186,10 @@ class CodexTranscript(
     /** The model of the chat (Codex does not say per reply). */
     var model: String? = null
 
+    /** Updated independently of message rendering, including while a turn is still in progress. */
+    var requestUsage: RequestUsage? = null
+        private set
+
     val isTurnActive: Boolean get() = awaitingStart || turns.values.any { it.status == "inProgress" }
 
     /** The running turn's id, if any (steer, interrupt). */
@@ -188,6 +199,7 @@ class CodexTranscript(
 
     fun reset(id: String) {
         threadId = id
+        requestUsage = null
         activeCommands.clear()
         turns.clear()
         made = HashMap()
@@ -232,7 +244,15 @@ class CodexTranscript(
         }
         for (t in stored) {
             val turn = turnOf(t)
-            previous[turn.id]?.let { p -> turn.usage = p.usage; turn.model = p.model }
+            previous[turn.id]?.let { p ->
+                turn.usage = p.usage
+                turn.usageBase = p.usageBase
+                turn.model = p.model
+                // A newly learned compaction supersedes the old reading, even in the same turn.
+                if (turn.items.values.none { it.compacted && p.items[it.id]?.compacted != true }) {
+                    turn.requestUsage = p.requestUsage
+                }
+            }
             turns[turn.id] = turn
         }
         if (active) {
@@ -271,6 +291,7 @@ class CodexTranscript(
         val seen = turns.values.flatMap { t -> t.items.values.mapNotNull { it.json.str("clientId") } }.toSet()
         localPrompts.keys.removeAll(seen)
         for (t in turns.values) finishStreaming(t, t.status == "inProgress")
+        requestUsage = turns.values.lastOrNull { it.requestUsage != null }?.requestUsage
         reconcileCommands()
     }
 
@@ -281,7 +302,12 @@ class CodexTranscript(
         for (it in t.a("items").orEmpty()) {
             val o = it.obj() ?: continue
             val item = itemOf(o)
-            item.completed = turn.hasCompleteHistory || item.completedAt != null
+            item.completed = item.completedAt != null || (turn.hasCompleteHistory &&
+                (item.type != "contextCompaction" || turn.status == "completed"))
+            if (item.type == "contextCompaction" && !item.completed && turn.status == "inProgress") {
+                item.streaming = true
+            }
+            if (item.compacted) turn.requestUsage = RequestUsage(compacted = true)
             turn.items[item.id] = item
         }
         return turn
@@ -435,6 +461,7 @@ class CodexTranscript(
                 val id = o.str("id") ?: return false
                 val existing = t.items[id]
                 val completed = method == "item/completed"
+                val firstCompletion = completed && existing?.completed != true
                 if (t.hasCompleteHistory && existing == null) return false
                 if (!completed && existing?.completed == true) return false
                 if (existing == null) t.items[id] = itemOf(o) else fillFromJson(existing, o)
@@ -442,6 +469,10 @@ class CodexTranscript(
                 it.completed = completed
                 it.streaming = !completed
                 updateCommand(t, it)
+                if (it.compacted && firstCompletion && turns.values.lastOrNull() === t) {
+                    t.requestUsage = RequestUsage(compacted = true)
+                    requestUsage = t.requestUsage
+                }
                 if (it.type == "userMessage") {
                     it.json.str("clientId")?.let { cid -> localPrompts.remove(cid) }
                 }
@@ -492,6 +523,17 @@ class CodexTranscript(
                 // only a turn already known: on resume Codex repeats the last usage of an old turn
                 val t = turns[turnId ?: return false] ?: return false
                 val usage = p.o("tokenUsage") ?: return false
+                val live = t.status == "inProgress"
+                if (turns.values.lastOrNull() === t && (live || t.requestUsage == null)) {
+                    val latest = usage.o("last")?.let {
+                        codexRequestUsage(it, usage.long("modelContextWindow"), p.long("timestampMs"), t.model ?: model)
+                    }
+                    if (latest != null && latest != t.requestUsage?.copy(atMs = null)) {
+                        // A replay for a finished turn must never acquire a fresh hit time.
+                        t.requestUsage = if (live && latest.atMs == null) latest.copy(atMs = System.currentTimeMillis()) else latest
+                        requestUsage = t.requestUsage
+                    }
+                }
                 val total = usage.o("total") ?: return false
                 if (t.usageBase == null) {
                     // the total before this request is the total minus this request
@@ -531,7 +573,12 @@ class CodexTranscript(
             m.model?.let { t.model = it }
             m.durationMs?.let { if (t.durationMs == null || t.durationMs == 0L) t.durationMs = it }
             m.usage?.takeIf { it.totalTokens > 0 }?.let { t.usage = it.copy(model = t.model ?: it.model) }
+            val last = m.lastRequest ?: continue
+            // A live event may have arrived while the metadata request was in flight.
+            val seen = t.requestUsage?.atMs ?: 0
+            if (seen == 0L || (last.atMs ?: 0) > seen) t.requestUsage = last
         }
+        requestUsage = turns.values.lastOrNull { it.requestUsage != null }?.requestUsage
     }
 
     /** Codex says the thread is idle: nothing can still be running (a lost turn/completed would otherwise spin forever). */

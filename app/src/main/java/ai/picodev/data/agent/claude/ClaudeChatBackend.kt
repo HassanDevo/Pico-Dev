@@ -178,6 +178,15 @@ class ClaudeChatBackend(
 
     private val _contextUsage = MutableStateFlow<ClaudeContextUsage?>(null)
     val contextUsage: StateFlow<ClaudeContextUsage?> = _contextUsage.asStateFlow()
+    private val usageRevision = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var previousModelReading: ClaudeTranscript.CacheInfo? = null
+
+    private fun clearUsage() {
+        usageRevision.incrementAndGet()
+        previousModelReading = _cacheInfo.value ?: previousModelReading
+        _contextUsage.value = null
+        _cacheInfo.value = null
+    }
 
     private val _rateLimits = MutableStateFlow<Map<String, ClaudeUnifiedWindow>>(emptyMap())
     val rateLimits: StateFlow<Map<String, ClaudeUnifiedWindow>> = _rateLimits.asStateFlow()
@@ -290,8 +299,6 @@ class ClaudeChatBackend(
         )
         showConversation(conv, loading = false)
         applyChatDefaults()
-        _cacheInfo.value = null
-        _contextUsage.value = null
         backendScope.launch(worker) {
             detachLocked()
             transcript.reset(id)
@@ -854,6 +861,7 @@ class ClaudeChatBackend(
     }
 
     private fun setSelectedModel(modelId: String) {
+        if (modelId != _selectedModelId.value) clearUsage()
         _selectedModelId.value = modelId
         val conv = store.currentConversation.value
         if (conv != null && conv.agent == AgentKind.CLAUDE) store.currentConversation.value = conv.copy(modelId = modelId)
@@ -1170,11 +1178,19 @@ class ClaudeChatBackend(
     }
 
     fun refreshContextUsage() {
+        val chat = store.currentConversation.value?.takeIf { it.agent == kind }?.id ?: return
+        val model = _selectedModelId.value
+        val revision = usageRevision.incrementAndGet()
         backendScope.launch(worker) {
-            if (!processLive || socket == null) return@launch
+            if (!processLive || attachedId != chat || revision != usageRevision.get()) return@launch
+            val connection = socket ?: return@launch
+            val generation = loadGeneration
             request(ClaudeControlRequestBody(subtype = "get_context_usage"))?.response?.let {
+                if (revision != usageRevision.get() || model != _selectedModelId.value ||
+                    connection !== socket || generation != loadGeneration || attachedId != chat ||
+                    store.currentConversation.value?.id != chat) return@launch
                 _contextUsage.value = runCatching { ClaudeJson.decodeFromJsonElement<ClaudeContextUsage>(it) }.getOrNull()
-                    ?.withRealWindow(contextLengthOf(_selectedModelId.value))
+                    ?.withRealWindow(contextLengthOf(model))
             }
         }
     }
@@ -1518,6 +1534,7 @@ class ClaudeChatBackend(
     // ------------------------------------------------------------------ socket
 
     private fun showConversation(conv: Conversation, loading: Boolean) {
+        clearUsage()
         // the chat being left keeps its controls for when it is opened again (its process may still run with them)
         store.currentConversation.value?.takeIf { it.agent == AgentKind.CLAUDE && it.id != conv.id }?.let { prev ->
             synchronized(chatControls) { chatControls[prev.id] = ChatControls(_selectedModelId.value, _effort.value, _thinkingEnabled.value) }
@@ -1819,7 +1836,7 @@ class ClaudeChatBackend(
                 val data = frame.data
                 val isReply = data?.get("type")?.jsonPrimitive?.contentOrNull == "control_response"
                 if (isReply) deliverReply(data!!)
-                val type = if (data != null && !isReply) transcript.applyLive(data) else ""
+                val type = if (data != null && !isReply) transcript.applyLive(data, replay = replayUntilSeq != null) else ""
                 // a queued message was delivered (its replay, or command_lifecycle started / completed / cancelled)
                 when (type) {
                     "command_lifecycle" -> {
@@ -1898,6 +1915,7 @@ class ClaudeChatBackend(
                             } else endCompactingNotice()
                         }
                         "compact_boundary" -> {
+                            clearUsage()
                             endCompactingNotice()
                             // the chat's first message (with the app's global context) was summarized away: resend it next time
                             ai.picodev.data.context.GlobalContext.forget(attachedId ?: store.currentConversation.value?.id)
@@ -1921,7 +1939,10 @@ class ClaudeChatBackend(
                         if (!st.live && transcript.isTurnActive && !awaitingProcess) transcript.endTurn()
                         if (replayUntilSeq != null && st.next_seq - 1 <= lastSeq) finishReplay()
                         // a running process may use other settings than this app last showed for the chat
-                        if (st.live) backendScope.launch(worker) { syncApplied() }
+                        if (st.live) backendScope.launch(worker) {
+                            syncApplied()
+                            if (attachedId == store.currentConversation.value?.id) refreshContextUsage()
+                        }
                     }
                     "spawned" -> {
                         // only when the start-up notice is already shown (a slow start)
@@ -2087,7 +2108,11 @@ class ClaudeChatBackend(
             processLive && socket != null && !transcript.hasPending()
         }?.let { QueueTurn(id, it) }
         _pendingPermissions.value = transcript.pendingList().filter { it.toolName != "AskUserQuestion" }
-        _cacheInfo.value = transcript.cacheInfo
+        // Switching models does not replace this transcript. Do not republish the previous
+        // model's cache on every stream delta or permission notification.
+        val reading = transcript.cacheInfo?.takeUnless { it === previousModelReading }
+        if (reading?.compacted == true && _cacheInfo.value?.compacted != true) clearUsage()
+        _cacheInfo.value = reading
         // identity check: each rate-limit event builds a new map, so only the dropped one stays hidden
         if (transcript.rateLimits.isNotEmpty() && transcript.rateLimits !== supersededLimits) _rateLimits.value = transcript.rateLimits
         if (transcript.sessionCostUsd > 0) _sessionCost.value = transcript.sessionCostUsd

@@ -1802,6 +1802,7 @@ fun ChatScreen(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val folderActions = ai.picodev.ui.drawer.rememberFolderActions(viewModel, snackbarHostState, newChat)
 
     val newChat: () -> Unit = {
         navigation.rememberMainChat()
@@ -1837,6 +1838,8 @@ fun ChatScreen(
             val shortcuts = eligibleHeaderItems(chatHeaderItems, onNavigateToNotes != null, onNavigateToFiles != null, isInFloatingWindow)
             ChatHeader(
                 title = displayedChatTitle, project = displayedProjectName, canChooseProject = canChooseProject,
+                folderDraft = chat?.takeIf { newChatEmpty && !it.readOnly && it.id.isNotBlank() &&
+                    (it.parentConversationId == null || it.parentConversationId == it.id) },
                 pinTarget = chat?.takeIf { !newChatEmpty && !it.readOnly && !isInFloatingWindow },
                 menuTarget = (listedConversation ?: chat)?.takeIf {
                     !newChatEmpty && it.id.isNotBlank() && ai.picodev.ui.drawer.conversationHasActions(it)
@@ -2567,6 +2570,7 @@ fun ChatScreen(
             ))
         } else ChatInputBar(
             accessories = chatAccessories,
+            showControlChips = ai.picodev.theme.ModernUi.controlChips,
             pickerVisible = showModelSelector || showAttachmentSelector,
             restoreEditor = windowVisible && !showSettingsDialog && !showAttachFromFiles,
             agent = currentConv?.agent ?: newChatAgent,
@@ -3542,12 +3546,14 @@ fun ChatScreen(
     }
 
     CompositionLocalProvider(
+        ai.picodev.ui.drawer.LocalFolderActions provides folderActions,
         LocalFileLinkHandler provides fileLinkHandler,
         ai.picodev.ui.components.LocalChatWorkspace provides currentConv?.workspaceUri?.takeIf { it.isNotBlank() }?.let { ai.picodev.data.remote.HostFileUri.toPath(it) },
         androidx.compose.ui.platform.LocalUriHandler provides safeUriHandler,
         ai.picodev.ui.components.LocalSnackbarHostState provides snackbarHostState
     ) {
         EtaSurface(LocalChatScheme.current) {
+            if (windowVisible) ai.picodev.ui.drawer.FolderDialogs(folderActions)
             val settingsSlide = LocalDrawerSlide.current.takeIf { navigation.pane == ai.picodev.AppViewMode.CHAT }
             // Keep the same glass backing until Settings actually covers the drawer.
             val settingsCoverPage = settingsSlide?.covered ?: showSettingsDialog
@@ -3720,7 +3726,8 @@ fun ChatScreen(
         ai.picodev.ui.claude.ClaudeUsageDialog(viewModel.claudeAccount, viewModel.claudeBackend) { showClaudeUsage = false }
     }
     if (isAgyChat) {
-        AgyContextDropdown(showAgyContext, agyContextUsage?.usage, currentModel.contextLimit, agyCompact) { showAgyContext = false }
+        AgyContextDropdown(showAgyContext, agyContextUsage?.usage, currentModel.contextLimit, agyCompact,
+            hasMessages = messages.isNotEmpty()) { showAgyContext = false }
     } else if (isClaudeChat) {
         ai.picodev.ui.claude.ClaudeContextDropdown(showClaudeContext, viewModel.claudeBackend) { showClaudeContext = false }
     }

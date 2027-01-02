@@ -71,6 +71,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val authPreferences = AuthPreferences(application)
     private val authPrefs get() = authPreferences
     private val store = ai.picodev.data.agent.ChatSessionStore()
+    private val folderState = lazy { ai.picodev.data.folders.FolderController(this, viewModelScope) }
+    internal val chatFolders by folderState
     val agyBackend: ai.picodev.data.agent.agy.AgyChatBackend = ai.picodev.data.agent.agy.AgyChatBackend(
         application = application,
         backendScope = viewModelScope,
@@ -266,6 +268,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val isFreshChat = cur == null || cur.isEmptyDraft(messages.value, dmHandoff.value)
         if (isFreshChat && cur?.agent != agent) {
             startNewChat(useSharedDraft = cur == null || cur.id == store.newChatDraftId.value)
+            if (cur != null && folderState.isInitialized()) {
+                store.currentConversation.value?.takeIf { it.agent == agent }?.let {
+                    chatFolders.adopted(cur.agent, cur.id, it.id, agent)
+                }
+            }
             if (linked != null) {
                 teams.unlinkEmptyChat(cur.id)
                 store.currentConversation.value?.takeIf { it.agent == agent }?.let { teams.linkEmptyChat(it.id, linked) }
@@ -353,7 +360,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun clearPendingLoginUrl() = agyBackend.clearPendingLoginUrl()
     val agyLoginIssue = agyBackend.agyLoginIssue
     fun clearAgyLoginIssue() = agyBackend.clearAgyLoginIssue()
-    fun onDrawerOpened() = agyBackend.onDrawerOpened()
+    fun onDrawerOpened() {
+        agyBackend.onDrawerOpened()
+        if (isCodexActive) codexBackend.onDrawerOpened()
+    }
     fun cancelAgyLogin() = agyBackend.cancelAgyLogin()
     fun checkAgyAuthStatus(userInitiated: Boolean = false) = agyBackend.checkAgyAuthStatus(userInitiated)
     fun loginToAgyHub(force: Boolean = false) = agyBackend.loginToAgyHub(force)
@@ -2524,6 +2534,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        store.beforeThreadMoved = { agent, from, to ->
+            if (folderState.isInitialized()) chatFolders.beforePublish(agent, from, to)
+        }
         store.bindQueue(viewModelScope, messageQueue::finished, messageQueue::rekey)
         viewModelScope.launch {
             store.currentConversation.collect {

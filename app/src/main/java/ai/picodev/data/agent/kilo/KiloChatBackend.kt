@@ -572,6 +572,7 @@ class KiloChatBackend(
                     client.get("/integration").getOrNull().obj().a("data")?.let { list ->
                         _connectedProviders.value = list.mapNotNull { it.obj() }
                             .filter { it.a("connections").orEmpty().isNotEmpty() }
+                            .filter { (it.str("id") ?: "") !in setOf("opencode", "opencode-go") }
                             .map { it.str("name") ?: it.str("id").orEmpty() }
                     }
                     client.customProviders().getOrNull()?.let { list ->
@@ -579,7 +580,7 @@ class KiloChatBackend(
                     }
                     val providerNames = client.get("/provider").getOrNull().obj().a("data").orEmpty()
                         .mapNotNull { p -> p.obj()?.let { OpenCodeProviderInfo(it.str("id") ?: return@mapNotNull null, it.str("name") ?: it.str("id")!!) } }
-                        .filter { it.id != "opencode" }
+                        .filter { it.id !in setOf("opencode", "opencode-go") }
                     if (providerNames.isNotEmpty() || attempt == 3) _providers.value = providerNames
                     val names = providerNames.associate { it.id to it.name }
                     val default = client.get("/model/default").getOrNull().obj().o("data")
@@ -588,7 +589,7 @@ class KiloChatBackend(
                     if (modelsRefreshSeq.get() != seq) return@launch
                     val res = modelRes.getOrNull()
                     val list = res?.obj()?.a("data").orEmpty().mapNotNull { it.obj() }
-                        .filter { (it.str("type") ?: "chat") == "chat" && it.bool("enabled") != false && it.str("status") != "deprecated" && it.str("providerID") != "opencode" }
+                        .filter { (it.str("type") ?: "chat") == "chat" && it.bool("enabled") != false && it.str("status") != "deprecated" && it.str("providerID") !in setOf("opencode", "opencode-go") }
                         .map { m ->
                             val provider = m.str("providerID").orEmpty()
                             val id = "$provider/${m.str("id")}"
@@ -1161,7 +1162,7 @@ class KiloChatBackend(
         }
     }
 
-    private fun adoptSession(oldId: String, serverId: String, conv: Conversation, dir: String?) {
+    private suspend fun adoptSession(oldId: String, serverId: String, conv: Conversation, dir: String?) {
         if (oldId == serverId) return
         val workspace = dir?.takeIf { it.isNotBlank() }?.let { "file://$it" } ?: conv.workspaceUri
         val adopted = conv.copy(id = serverId, sessionId = serverId, workspaceUri = workspace)
@@ -1183,6 +1184,7 @@ class KiloChatBackend(
             attachedId = serverId
             transcript.sessionId = serverId
         }
+        store.beforeThreadMoved(kind, oldId, serverId)
         store.onThreadMoved(kind, oldId, serverId)
         publishConversations()
     }

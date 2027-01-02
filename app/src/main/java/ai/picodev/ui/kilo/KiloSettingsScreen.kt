@@ -84,7 +84,36 @@ fun KiloSettingsScreen(
             KiloMcpPage(backend, onOpenRea, onOpenReaGroups, onOpenSculta)
         }
         KiloSettingsPage.SERVER -> KiloServerPage(backend)
-        KiloSettingsPage.PROVIDERS -> KiloProvidersPage(backend)
+        KiloSettingsPage.PROVIDERS -> Column(
+            Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AgentTarget(L.opencode.settings.kiloCli)
+            ai.picodev.ui.agents.AgentTimeoutCard(
+                seconds = backend.prefs.responseTimeoutSec.collectAsState().value,
+                presets = listOf(90, 180, 300, 600, 900, 1800, 0),
+                zeroLabel = L.common.off,
+                accent = AgentKind.KILO_CLI.accent(),
+                subtitle = L.opencode.settings.responseTimeoutHint,
+                onSelect = { sec -> backend.prefs.setResponseTimeoutSec(sec) },
+                modifier = Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.agents.timeout.responseTimeout, keywords = "timeout")
+            )
+            ClaudeCard(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.agents.provider, keywords = "manual add custom endpoint")) {
+                val baseUrlState = remember { mutableStateOf(backend.prefs.manualBaseUrl.value) }
+                val apiKeyState = remember { mutableStateOf(backend.prefs.manualApiKey.value) }
+                val modelsState = remember { mutableStateOf(backend.prefs.manualModels.value) }
+                Text("Add manually (OpenAI/Anthropic-compatible)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(value = baseUrlState.value, onValueChange = { baseUrlState.value = it }, label = { Text("Base URL") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.material3.OutlinedTextField(value = apiKeyState.value, onValueChange = { apiKeyState.value = it }, label = { Text("API key") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.material3.OutlinedTextField(value = modelsState.value, onValueChange = { modelsState.value = it }, label = { Text("Model IDs (comma separated)") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.material3.Button(onClick = { backend.prefs.setManualEndpoint(baseUrlState.value, apiKeyState.value, modelsState.value) }) { Text("Save") }
+            }
+            KiloProvidersPage(backend)
+        }
         KiloSettingsPage.PERMISSIONS -> KiloPermissionsPage(backend)
     }
 }
@@ -158,85 +187,6 @@ private fun KiloServerPage(backend: KiloChatBackend) {
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
             )
-        }
-    }
-}
-
-@Composable
-private fun KiloProvidersPage(backend: KiloChatBackend) {
-    val model by backend.prefs.model.collectAsState()
-    val providers by backend.providers.collectAsState()
-    val connected by backend.connectedProviders.collectAsState()
-    val responseTimeoutSec by backend.prefs.responseTimeoutSec.collectAsState()
-
-    Column(
-        Modifier.fillMaxSize().settingsScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        AgentTarget(L.opencode.settings.kiloCli)
-        ai.picodev.ui.agents.AgentTimeoutCard(
-            seconds = responseTimeoutSec,
-            presets = listOf(90, 180, 300, 600, 900, 1800, 0),
-            zeroLabel = L.common.off,
-            accent = AgentKind.KILO_CLI.accent(),
-            subtitle = L.opencode.settings.responseTimeoutHint,
-            onSelect = { sec -> backend.prefs.setResponseTimeoutSec(sec) },
-            modifier = Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.agents.timeout.responseTimeout, keywords = "timeout")
-        )
-        ClaudeCard(Modifier.searchableSetting(SettingsSection.KILO_CLI_PAGE, L.settings.agents.provider, keywords = "manual add custom endpoint")) {
-            val baseUrlState = remember { mutableStateOf(backend.prefs.manualBaseUrl.value) }
-            val apiKeyState = remember { mutableStateOf(backend.prefs.manualApiKey.value) }
-            val modelsState = remember { mutableStateOf(backend.prefs.manualModels.value) }
-            Text("Add manually (OpenAI/Anthropic-compatible)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
-            androidx.compose.material3.OutlinedTextField(value = baseUrlState.value, onValueChange = { baseUrlState.value = it }, label = { Text("Base URL") }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            androidx.compose.material3.OutlinedTextField(value = apiKeyState.value, onValueChange = { apiKeyState.value = it }, label = { Text("API key") }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            androidx.compose.material3.OutlinedTextField(value = modelsState.value, onValueChange = { modelsState.value = it }, label = { Text("Model IDs (comma separated)") }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
-            androidx.compose.material3.Button(onClick = { backend.prefs.setManualEndpoint(baseUrlState.value, apiKeyState.value, modelsState.value) }) { Text("Save") }
-        }
-        ClaudeCard(Modifier.searchableSetting(
-            SettingsSection.KILO_CLI_PAGE, L.settings.agents.provider,
-            keywords = "providers auto free models api key", page = "PROVIDERS"
-        )) {
-            Text(L.settings.agents.provider, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = model.isBlank(),
-                    onClick = { backend.prefs.setModel("") },
-                    label = { Text("Auto Free") }
-                )
-            }
-            Text(
-                "Auto Free is the default provider: no API key is needed.",
-                fontSize = 11.5.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                modifier = Modifier.padding(top = 6.dp)
-            )
-            if (providers.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                providers.forEach { p ->
-                    val active = p.name in connected
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                            Text(p.id, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
-                        }
-                        if (active) Text(
-                            "Connected",
-                            fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
         }
     }
 }

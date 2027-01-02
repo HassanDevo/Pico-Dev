@@ -1,6 +1,10 @@
 package ai.picodev.ui.drawer
 
 import ai.picodev.domain.model.AgentKind
+import ai.picodev.domain.model.ChatGrouping
+import ai.picodev.domain.model.ChatFolderIndex
+import ai.picodev.data.folders.FolderStyle
+import ai.picodev.ui.drawer.LocalFolderActions
 import ai.picodev.i18n.L
 import ai.picodev.theme.ModernUi
 import ai.picodev.ui.components.*
@@ -51,11 +55,14 @@ internal fun ChatHistoryFilters(
     folders: HistoryFolders,
     filter: HistoryFilter,
     onFilter: (HistoryFilter) -> Unit,
-    grouped: Boolean,
+    grouping: ChatGrouping,
+    categories: ChatFolderIndex,
+    style: FolderStyle,
     archived: Boolean,
-    onToggleGrouping: () -> Unit,
+    onGrouping: (ChatGrouping) -> Unit,
     onToggleArchive: () -> Unit
 ) {
+    val actions = LocalFolderActions.current
     val source = filter.source
     val title = when (source) {
         HistorySource.All -> L.drawer.chatHistoryDrawer.allChats
@@ -92,14 +99,32 @@ internal fun ChatHistoryFilters(
                 }
             }
             ChatMenuDivider()
-            ChatMenuRow(
-                if (grouped) L.drawer.chatHistoryDrawer.disableWorkspaceGrouping else L.drawer.chatHistoryDrawer.groupByWorkspace,
-                Icons.Outlined.FolderOpen, active = grouped
-            ) { pick(onToggleGrouping) }
+            ChatMenuRow(L.folders.grouping, Icons.Outlined.FolderOpen, active = grouping != ChatGrouping.DATE) {
+                pick { onGrouping(if (grouping == ChatGrouping.DATE) ChatGrouping.FOLDER else ChatGrouping.DATE) }
+            }
+            ChatGrouping.entries.forEach { mode ->
+                if (mode == ChatGrouping.DATE) return@forEach
+                ChatMenuRow(mode.name, Icons.Outlined.Folder, active = grouping == mode) { pick { onGrouping(mode) } }
+            }
+            if (actions != null) ChatMenuRow(L.folders.manage, Icons.Outlined.FolderCopy) { pick { actions.manage() } }
             ChatMenuRow(
                 if (archived) L.drawer.chatHistoryDrawer.showChats else L.drawer.chatHistoryDrawer.showArchivedChats,
                 Icons.Outlined.Archive, active = archived
             ) { pick(onToggleArchive) }
+        }
+        if (actions != null && (style.filter || filter.category != null)) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                FilterTitle((categories.byId[filter.category]?.name ?: L.folders.all), Modifier.weight(1f), primary = false) { pick ->
+                    fun select(id: String?) = pick { onFilter(filter.copy(category = id)) }
+                    FilterOption(L.folders.all, filter.category == null, { select(null) }) { Icon(Icons.Outlined.FolderCopy, null, Modifier.size(20.dp)) }
+                    FilterOption(L.drawer.chatHistoryDrawer.general, filter.category == NO_FOLDER, { select(NO_FOLDER) }) { Icon(Icons.Outlined.FolderOpen, null, Modifier.size(20.dp)) }
+                    categories.folders.forEach { f ->
+                        FilterOption(f.name, filter.category == f.id, { select(f.id) }) { Icon(Icons.Outlined.Folder, null, Modifier.size(20.dp)) }
+                    }
+                    ChatMenuDivider()
+                    ChatMenuRow(L.folders.manage, Icons.Outlined.FolderCopy) { pick { actions.manage() } }
+                }
+            }
         }
         if (folders.labels.isNotEmpty() || filter.folder != null) {
             val label = when (val key = filter.folder) {

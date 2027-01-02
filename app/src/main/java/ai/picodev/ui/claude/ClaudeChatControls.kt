@@ -1,8 +1,12 @@
 package ai.picodev.ui.claude
 
 import ai.picodev.ui.components.AgentControlMenu
+import ai.picodev.domain.model.RequestUsage
+import ai.picodev.ui.components.UsageActions
+import ai.picodev.ui.components.hasChatMessages
+import ai.picodev.ui.components.rememberUsageControls
 import ai.picodev.ui.components.ContextDropdown
-import ai.picodev.ui.components.ContextMeter
+import ai.picodev.ui.components.ContextReading
 import ai.picodev.ui.components.ContextTokenRow
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import ai.picodev.ui.models.ModelPickerPanel
@@ -129,8 +133,6 @@ fun ClaudeControlsStrip(
     val mode by backend.permissionMode.collectAsState()
     val effort by backend.effort.collectAsState()
     val thinking by backend.thinkingEnabled.collectAsState()
-    val cache by backend.cacheInfo.collectAsState()
-    val context by backend.contextUsage.collectAsState()
     val limits by backend.rateLimits.collectAsState()
     val modelInfos by backend.modelInfos.collectAsState()
     val selectedModel by backend.selectedModelId.collectAsState()
@@ -144,16 +146,7 @@ fun ClaudeControlsStrip(
     // a custom provider's model has none of Claude's model options
     val custom = ClaudeChatBackend.providerOf(selectedModel).isNotEmpty()
     val info = if (custom) null else modelInfos.find { it.value == selectedModel } ?: modelInfos.firstOrNull()
-    var showCache by remember { mutableStateOf(false) }
-
-    // re-evaluate the cache timer every 30 s
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000)
-            now = System.currentTimeMillis()
-        }
-    }
+    val controls = rememberUsageControls(claudeUsage(backend), hasChatMessages(backend.messages), onOpenContext)
 
     val running = subagents.count { it.isRunning }
     AgentControlMenu(
@@ -181,7 +174,7 @@ fun ClaudeControlsStrip(
         if (levels.isNotEmpty()) {
             val applied = if (effort == null && appliedEffort != null) " (${effortLabel(appliedEffort)})" else ""
             Choice(
-                L.claude.chatControls.effort, Icons.Outlined.Speed, effortLabel(effort) + applied, ClaudeAccent,
+                L.claude.chatControls.effort, Icons.Outlined.Speed, effortLabel(effort) + applied, ClaudeAccent, effortChip = true,
                 options = listOf<String?>(null) + levels, selected = effort,
                 label = ::effortLabel, select = { backend.setEffort(it) }
             )
@@ -199,21 +192,8 @@ fun ClaudeControlsStrip(
                 }
             }
         }
-        cache?.let { c ->
-            val left = c.anchorMs + c.ttlMs - now
-            val warm = !c.compacted && c.ttlMs > 0 && left > 0
-            Action(
-                L.claude.chatControls.promptCache, Icons.Outlined.Timer,
-                if (warm) L.claude.chatControls.cacheValueM((left + 59_999) / 60_000) else L.claude.chatControls.cacheCold,
-                if (warm) QuotaGreen else MaterialTheme.colorScheme.onSurfaceVariant
-            ) { showCache = true }
-        }
-        context?.let { ctx ->
-            val pct = ctx.percentage
-            Action(L.local.chatUi.context, Icons.Outlined.DataUsage, "${pct.toInt()}%", usageColor(pct / 100.0)) {
-                onOpenContext()
-            }
-        }
+        UsageActions(controls)
+        if (showingChips) return@AgentControlMenu
         val planUsage by account.usage.collectAsState()
         val groups = remember(planUsage, limits) { ClaudeQuotaGroups.groups(planUsage, limits) }
         if (!custom) QuotaControls(QuotaAgent.CLAUDE, groups, ClaudeAccent) {
@@ -226,28 +206,6 @@ fun ClaudeControlsStrip(
         limits["five_hour"]?.takeIf { !custom }?.let { w ->
             Action(L.claude.chatControls.usage, Icons.Outlined.Bolt, "5h · ${(w.utilization * 100).toInt()}%", usageColor(w.utilization))
         }
-    }
-
-
-    if (showCache) {
-        val c = cache
-        AlertDialog(
-            onDismissRequest = { showCache = false },
-            title = { Text(L.claude.chatControls.promptCache, fontWeight = FontWeight.Bold) },
-            text = {
-                val left = c?.let { it.anchorMs + it.ttlMs - now } ?: 0
-                Text(
-                    when {
-                        c == null -> L.claude.chatControls.noCacheInformationYet
-                        c.compacted -> L.claude.chatControls.theConversationWasCompactedSoYour
-                        left > 0 -> L.claude.chatControls.cacheWarmAboutValueMinLeft((left + 59_999) / 60_000, if (c.ttlMs >= 3_600_000) L.claude.chatControls.oneHour else L.claude.chatControls.fiveMinute)
-                        else -> L.claude.chatControls.thePromptCacheHasLikelyExpired(compactTokens(c.recacheTokens))
-                    },
-                    fontSize = 13.5.sp
-                )
-            },
-            confirmButton = { TextButton(onClick = { showCache = false }) { Text(L.common.ok) } }
-        )
     }
 }
 
@@ -492,21 +450,37 @@ fun ClaudeModelPicker(
     }
 }
 
+/** A closed process has no /context RPC. Its last request is an estimate until the CLI responds. */
+@Composable
+private fun claudeUsage(backend: ClaudeChatBackend): RequestUsage {
+    val selected by backend.selectedModelId.collectAsState()
+    val infos by backend.modelInfos.collectAsState()
+    val cache by backend.cacheInfo.collectAsState()
+    val context by backend.contextUsage.collectAsState()
+    val resolved = infos.find { it.value == selected }?.resolvedModel
+    val reading = cache?.takeIf {
+        it.model == null || selected == "default" || resolved == it.model ||
+            ClaudeChatBackend.rawModel(selected) == it.model || (resolved == null && !selected.startsWith("@"))
+    }
+    val exact = context?.totalTokens?.takeIf { it > 0 }
+    return RequestUsage(
+        used = exact ?: reading?.let { it.recacheTokens + it.output } ?: 0,
+        window = context?.maxTokens?.takeIf { it > 0 } ?: backend.contextLengthOf(selected),
+        cacheRead = reading?.read ?: 0, cacheWrite = reading?.written ?: 0,
+        atMs = reading?.anchorMs, ttlMs = reading?.ttlMs ?: 0, model = selected,
+        compacted = reading?.compacted == true, estimated = exact == null
+    )
+}
+
 /** Context window usage of the open chat (the `/context` command). */
 @Composable
 fun ClaudeContextDropdown(expanded: Boolean, backend: ClaudeChatBackend, onDismiss: () -> Unit) {
     ContextDropdown(expanded, onDismiss, onRefresh = { backend.refreshContextUsage() }) {
         val ctx by backend.contextUsage.collectAsState()
         LaunchedEffect(backend) { backend.refreshContextUsage() }
+        ContextReading(claudeUsage(backend), hasChatMessages(backend.messages))
         val c = ctx
-        if (c == null) {
-            Text(L.claude.chatControls.contextUsageShowsOnceThisChat, fontSize = 13.sp)
-        } else {
-            ContextMeter(
-                L.claude.chatControls.compacttokensOfCompacttokens2TokensUsed(
-                    compactTokens(c.totalTokens), compactTokens(c.maxTokens), c.percentage.toInt()
-                ), c.percentage / 100.0
-            )
+        if (c != null) {
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             c.categories.forEach { category ->
                 ContextTokenRow(category.name, compactTokens(category.tokens))

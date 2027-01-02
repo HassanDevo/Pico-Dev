@@ -19,6 +19,7 @@ import ai.picodev.domain.model.AiModel
 import ai.picodev.domain.model.ChatAttachment
 import ai.picodev.domain.model.ChatMessage
 import ai.picodev.domain.model.Conversation
+import ai.picodev.domain.model.RequestUsage
 import ai.picodev.domain.model.ToolCall
 import ai.picodev.data.agent.claude.isBridgeUnreachable
 import kotlinx.coroutines.CoroutineScope
@@ -138,6 +139,16 @@ class OpenCodeChatBackend(
     private val _selectedModelId = MutableStateFlow(prefs.model.value)
     /** "provider/model" of the chat on screen (blank until OpenCode's default is known). */
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
+    private val modelWindows = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val lastRequest = MutableStateFlow<Pair<String, RequestUsage>?>(null)
+    val contextUsage = combine(lastRequest, currentConversation, selectedModelId, modelWindows) { request, chat, selected, windows ->
+        val reading = request?.takeIf { chat?.agent == kind && chat.id == it.first }?.second
+        val model = selected.ifBlank { reading?.model.orEmpty() }
+        val reported = reading?.model
+        val matches = reported.isNullOrBlank() || reported == model ||
+            ('/' !in reported && reported == model.substringAfter('/'))
+        (reading?.takeIf { matches } ?: RequestUsage()).copy(model = model, window = windows[model] ?: 0)
+    }.stateIn(backendScope, SharingStarted.Eagerly, RequestUsage())
     private val _providers = MutableStateFlow<List<OpenCodeProviderInfo>>(emptyList())
     val providers: StateFlow<List<OpenCodeProviderInfo>> = _providers.asStateFlow()
 
@@ -390,6 +401,7 @@ class OpenCodeChatBackend(
     /** OpenCode was turned off: stop everything and forget its chats. */
     fun stop() {
         loopJob?.cancel(); loopJob = null
+        modelWindows.value = emptyMap()
         eventsJob?.cancel(); eventsJob = null
         modelsJob?.cancel(); modelsJob = null
         agentsJob?.cancel(); agentsJob = null
@@ -409,6 +421,7 @@ class OpenCodeChatBackend(
 
     /** Leaves the chat on screen (another agent's chat opens). */
     fun detach() {
+        lastRequest.value = null
         _isStreaming.value = false
         _isLoadingConversation.value = false
         _pendingPermissions.value = emptyList()
@@ -576,6 +589,15 @@ class OpenCodeChatBackend(
                     val modelRes = client.get("/model")
                     if (modelsRefreshSeq.get() != seq) return@launch
                     val res = modelRes.getOrNull()
+                    // Include hidden and disabled models. An existing session can still use one.
+                    res?.obj()?.a("data")?.let { data ->
+                        modelWindows.value = data.mapNotNull { item ->
+                            val m = item.obj() ?: return@mapNotNull null
+                            val id = OpenCodeTranscript.modelRef(m) ?: return@mapNotNull null
+                            val limit = m.o("limit").long("context")?.takeIf { it > 0 } ?: return@mapNotNull null
+                            id to limit
+                        }.toMap()
+                    }
                     val list = res?.obj()?.a("data").orEmpty().mapNotNull { it.obj() }
                         .filter { (it.str("type") ?: "chat") == "chat" && it.bool("enabled") != false && it.str("status") != "deprecated" }
                         .map { m ->
@@ -1830,6 +1852,7 @@ class OpenCodeChatBackend(
         val id = attachedId ?: return
         val messages = ai.picodev.ui.chat.ChatPerf.emit { transcript.toChatMessages(id) }
         if (store.currentConversation.value?.id != id) return
+        lastRequest.value = transcript.requestUsage?.let { id to it }
         _messages.value = messages
         _pendingPermissions.value = transcript.pendingPermissions.values.toList()
         _isStreaming.value = transcript.isTurnActive
