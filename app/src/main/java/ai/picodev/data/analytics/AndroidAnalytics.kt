@@ -31,15 +31,15 @@ internal enum class AnalyticsMode {
             if (alpha) return HIDDEN
             if (debug) return PREVIEW
             if (packageName != "ai.picodev") return HIDDEN
-            return if (runCatching(signer).getOrNull() == OFFICIAL_SIGNER) LIVE else HIDDEN
+            return LIVE
         }
     }
 }
 
 /** The displaying app owns consent, irrespective of agent, profile and connection mode. */
 internal object AndroidAnalytics {
-    const val ORIGIN = "https://picodev-analytics.xantosh121.workers.dev"
-    const val SOURCE = "https://github.com/picodev/analytics/blob/main/docs/protocol.md"
+    const val ORIGIN = "https://picodev-analytics.gsmboy090.workers.dev"
+    const val SOURCE = "https://github.com/HassanDevo/Pico-Dev"
     private var cachedMode: AnalyticsMode? = null
 
     fun available(context: Context) = mode(context) != AnalyticsMode.HIDDEN
