@@ -185,7 +185,6 @@ internal fun SideQuestionSheet(
                     }
                 }
             }
-            if (waiting && target.agent == AgentKind.CODEX) controller.codex?.let { CodexSideRequests(it) }
             state.failure?.let { failure ->
                 Text(when (failure) {
                     SideFailure.STOPPED -> L.chat.btw.stopped
@@ -243,25 +242,6 @@ private fun SideAnswerMarkdown(text: String) = key(text) {
             }
         }
     }
-}
-
-@Composable
-private fun CodexSideRequests(side: ai.picodev.data.agent.side.CodexSideChat) {
-    val requests = side.requests.collectAsState().value ?: return
-    val approvals = ai.picodev.ui.codex.codexApprovalItems(requests.pending.filterNot { it.isQuestion },
-        side.backend, requests.messages, side = true)
-    val modifier = Modifier.heightIn(max = 260.dp)
-    if (approvals.isNotEmpty()) {
-        ai.picodev.ui.agents.AgentApprovalPanel(approvals, modifier)
-        return
-    }
-    val expected = requests.pending.firstOrNull { it.isQuestion } ?: return
-    val question = ai.picodev.ui.agents.findPendingQuestion(AgentKind.CODEX, requests.messages) ?: return
-    ai.picodev.ui.agents.AgentQuestionPanel(question,
-        onSubmit = { answers, _ -> side.backend.submitChoices(question.toolCall, answers, expected) },
-        onSkip = { side.backend.submitChoices(question.toolCall, it, expected) },
-        onCancel = { side.backend.cancelChoices(question.toolCall, expected) },
-        modifier = modifier)
 }
 
 @Composable

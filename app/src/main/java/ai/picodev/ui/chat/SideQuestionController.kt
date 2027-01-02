@@ -77,7 +77,6 @@ internal data class SideState(
 internal class SideQuestionController(
     private val scope: CoroutineScope,
     private val current: () -> SideTarget?,
-    val codex: CodexSideChat? = null,
     private val ask: suspend (SideTarget, String, List<SideExchange>, () -> Boolean) -> SideAnswer = SideQuestions::ask
 ) {
     private val mutable = MutableStateFlow(SideState())
